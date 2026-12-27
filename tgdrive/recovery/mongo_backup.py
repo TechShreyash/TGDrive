@@ -30,6 +30,8 @@ from tgdrive.recovery.schedule import (
     retry_seconds,
     timestamp,
 )
+from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
+from tgdrive.recovery.storage_check import StorageCheck
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
@@ -211,6 +213,8 @@ class MongoProtection:
         self._retry_at = 0.0
         self._failures = 0
         self._send_failures: dict[str, int] = {}
+        self._requested = False
+        self._check: asyncio.Task | None = None
         self.recovery_required = False
         self.recovery_error = None
 
@@ -402,7 +406,8 @@ class MongoProtection:
             "last_success_at": self._last_success_at,
         }
         journal = getattr(getattr(self, "replica", None), "journal", None)
-        saved = journal.get_many({"config": {}, "status": {}}) if journal else {}
+        defaults = {"config": {}, "status": {}, "restore_test": None}
+        saved = journal.get_many(defaults) if journal else {}
         enabled = bool(saved.get("config", {}).get("enabled"))
         independent = saved.get("status", {}) if enabled else {}
         # MongoDB ownership above does not establish Telegram backup confirmation.
@@ -439,7 +444,11 @@ class MongoProtection:
                 else None,
             }
         result["summary"] = self._summary(
-            revision, saved.get("status", {}), result["backup_error"], enabled
+            revision,
+            saved.get("status", {}),
+            result["backup_error"],
+            enabled,
+            saved.get("restore_test"),
         )
         if error:
             result["error"] = error
@@ -455,7 +464,7 @@ class MongoProtection:
             ),
         )
 
-    def _summary(self, revision, channel_status, error, enabled):
+    def _summary(self, revision, channel_status, error, enabled, test):
         """Answer one question: what could be restored if MongoDB were lost now?"""
         saved_revision, saved_at = self._last_point(channel_status)
         pending = max(0, revision - saved_revision)
@@ -474,7 +483,12 @@ class MongoProtection:
             "unprotected_changes": pending,
             "error": error,
             "late": late,
-            "needs_attention": bool(error) or late or stopped,
+            # The newest weekly test that opens the pinned backup.
+            "restore_test": test,
+            "needs_attention": bool(error)
+            or late
+            or stopped
+            or bool(test and not test["ok"]),
         }
 
     def history(self, *, limit=None):
@@ -518,7 +532,10 @@ class MongoProtection:
         """Decide from memory whether this drive needs a new restore point now."""
         if self.replica is not None and self.replica.blocked:
             return False
-        if (self._latest_backup or {}).get("status") in {"pending", "interrupted"}:
+        if self._requested or (self._latest_backup or {}).get("status") in {
+            "pending",
+            "interrupted",
+        }:
             return True
         config, status = self._channel_state()
         now = time.time()
@@ -544,6 +561,17 @@ class MongoProtection:
 
     def confirmed_revision(self) -> int:
         return self._last_success_revision
+
+    def last_restore_point(self) -> float:
+        """Return when the newest restore point was confirmed, or 0."""
+        return self._last_point(self._channel_state()[1])[1]
+
+    def request_backup(self):
+        """Make a new backup at the next look, whatever the schedule says."""
+        self._requested = True
+
+    def drive_id(self):
+        return self.backend.db.catalog.find_one({"_id": "catalog"})["drive_id"]
 
     def _restore_identity(self):
         """Return the ID of the restore that made this drive, if there was one."""
@@ -776,7 +804,7 @@ class MongoProtection:
             )
         await asyncio.to_thread(self._prune_confirmed_files, previous_files, row["id"])
         await self._prune_history(row["_id"])
-        self._last_error = None
+        self._last_error, self._requested = None, False
         logger.info(
             "Drive backup saved and pinned: revision %s, trigger %s",
             row.get("revision"),
@@ -848,22 +876,20 @@ class MongoProtection:
         pinned = await self._read_pin(client, channel, current)
         if pinned is None:
             return
-        drive_id, revision = pinned
-        catalog = await asyncio.to_thread(
-            self.backend.db.catalog.find_one, {"_id": "catalog"}
-        )
-        if drive_id is None and first:
+        if pinned["drive_id"] is None and first:
             return
-        if drive_id == catalog["drive_id"] and (first or revision <= row["revision"]):
+        if pinned["drive_id"] == await asyncio.to_thread(self.drive_id) and (
+            first or pinned["revision"] <= row["revision"]
+        ):
             return
         logger.warning("The storage channel has a pinned backup of another drive")
         raise PinConflict(_PIN_CONFLICT)
 
     async def _read_pin(self, client, channel, message_id):
-        """Return the pinned backup's drive and revision.
+        """Open a pinned backup and return its drive, revision and file count.
 
         ``None`` means that it is not a TGDrive backup, and an empty drive that
-        this installation's key cannot open it.
+        this installation cannot open it. Nothing is kept or changed.
         """
         message = await client.get_messages(channel, message_ids=message_id)
         document = getattr(message, "document", None)
@@ -886,12 +912,27 @@ class MongoProtection:
                     replica.key(),
                     outstanding_bytes=self._remaining_staging_bytes(),
                 )
-            except SettingsProblem:
-                return None, 0
-            return bundle["catalog"]["drive_id"], bundle["catalog"]["revision"]
+            except RecoveryResourceLimit:
+                raise
+            except SettingsProblem, ValueError:
+                return {"drive_id": None, "revision": None, "files": None}
+            return {
+                "drive_id": bundle["catalog"]["drive_id"],
+                "revision": bundle["catalog"]["revision"],
+                "files": bundle["file_count"],
+            }
         finally:
             path.unlink(missing_ok=True)
             await _worker(replica._discard_staged, bundle)
+
+    async def read_current_pin(self):
+        """Open the newest pinned backup, or return ``None`` when there is none."""
+        channel = self.settings.storage_channel
+        async with self.pool.lease() as client:
+            message_id = await client.get_pinned_message_id(channel)
+            if message_id is None:
+                return None
+            return await self._read_pin(client, channel, message_id)
 
     async def _prune_history(self, current):
         """Drop the oldest finished rows; the files in Telegram stay."""
@@ -961,6 +1002,9 @@ class MongoProtection:
     def start(self, store):
         if self._task is None:
             self._task = asyncio.create_task(self._loop(store), name="mongodb-backup")
+            self._check = asyncio.create_task(
+                StorageCheck(self).run(store), name="storage-check"
+            )
         return self._task
 
     async def _load_progress(self):
@@ -1018,6 +1062,10 @@ class MongoProtection:
 
     async def stop(self, store):
         self._stop.set()
+        if self._check:
+            self._check.cancel()
+            await asyncio.gather(self._check, return_exceptions=True)
+            self._check = None
         if self._task:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)

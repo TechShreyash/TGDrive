@@ -718,7 +718,9 @@ def test_database_status_distinguishes_independent_backup_evidence(
         "last_success_at": None,
         "error": saved_status["error"] if enabled else None,
     }
-    journal.get_many.assert_called_once_with({"config": {}, "status": {}})
+    journal.get_many.assert_called_once_with(
+        {"config": {}, "status": {}, "restore_test": None}
+    )
 
 
 def test_database_status_retains_independent_confirmation_without_history_lookup(

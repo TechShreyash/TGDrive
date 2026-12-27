@@ -213,7 +213,8 @@ class Transport:
 
     async def download(self, channel, message_id, destination, *, outstanding_bytes=0):
         identity = message_id or self.remote.pins[channel]
-        content = self.remote.messages[channel, identity]
+        # A message without content stands for one that TGDrive did not send.
+        content = self.remote.messages.get((channel, identity), b"{")
         if content.startswith(b"{"):
             raise ReplicaTransportError("Different filename.", "REPLICA_DOCUMENT_TYPE")
         destination.parent.mkdir(parents=True, exist_ok=True)

@@ -78,7 +78,7 @@ class Channel:
         self._step("sent")
         return SimpleNamespace(id=identity)
 
-    async def get_messages(self, _channel, *, message_ids):
+    async def get_messages(self, _channel, *, message_ids) -> Any:
         name, content = self.messages[message_ids]
         return SimpleNamespace(
             id=message_ids,
@@ -451,6 +451,7 @@ async def test_status_says_what_could_be_restored_now(drive, channel, clock):
         "unprotected_changes": 0,
         "error": None,
         "late": False,
+        "restore_test": None,
         "needs_attention": False,
     }
     store.create_folder("/", "New")

@@ -446,21 +446,19 @@ class ChannelReplica:
                 status=409,
             )
         transport = self.factory(self.settings, token)
+        previous = None
         try:
             await transport.start()
             await transport.inspect(self.settings.storage_channel)
             target = await transport.inspect(channel)
             pinned = await transport.pinned_message(channel)
-            point = await _worker(self.journal.get, "restore_point", {})
+            point = await _worker(self.journal.get, "restore_point", {}) or {}
             if pinned is not None and not (
                 point.get("backup_channel") == channel
                 and point.get("backup_message_id") == pinned
             ):
-                raise SettingsProblem(
-                    "The destination already has a pinned message. Use a new dedicated "
-                    "private channel, or inspect its existing recovery point instead "
-                    "of overwriting it.",
-                    status=409,
+                previous = await self._recovery.read_own_backup(
+                    transport, channel, pinned
                 )
             config = {
                 "channel": channel,
@@ -477,16 +475,29 @@ class ChannelReplica:
                 protected_revision=0,
                 last_success_at=None,
             )
+            if previous is not None:
+                await _worker(
+                    self._recovery.remember_staged_mapping,
+                    previous,
+                    previous["catalog"],
+                    channel,
+                )
             await _worker(
                 self.report,
                 "info",
                 "Private channels and backup bot verified. "
-                "Initial synchronization scheduled.",
+                + (
+                    "The files that this channel already holds are used again. "
+                    if previous is not None
+                    else ""
+                )
+                + "Initial synchronization scheduled.",
             )
             self.start()
             self._wake.set()
         finally:
             await transport.close()
+            await _worker(self._discard_staged, previous)
         return await _worker(self.status)
 
     def start(self):
