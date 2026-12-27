@@ -22,6 +22,7 @@ from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.settings.managed_settings import (
     ManagedClient,
     ManagedDocument,
+    ManagedMainBot,
     PrivateModel,
     SettingsProblem,
     apply_document,
@@ -38,6 +39,7 @@ from tgdrive.telegram.channel_state import (
 from tgdrive.telegram.client_identity import IdentityCache, account_identity
 from tgdrive.telegram.client_pool import ClientStatus
 from tgdrive.telegram.connection_errors import connection_problem
+from tgdrive.telegram.main_bot import PERMISSIONS_HELP, bot_id, main_bot_status
 
 logger = logging.getLogger(__name__)
 _PREFLIGHT_LOG = logging.getLogger("tgdrive.private_telegram_preflight")
@@ -52,6 +54,15 @@ class ClientChange(PrivateModel):
     kind: Literal["bot", "user"]
     enabled: bool = True
     credential: SecretStr | None = None
+
+
+class MainBotChange(PrivateModel):
+    """Omitted fields stay as they are."""
+
+    credential: SecretStr | None = None
+    enabled: bool | None = None
+    # How many pending imports the owner agreed to cancel.
+    cancel_imports: int = Field(default=0, ge=0)
 
 
 class ConnectionVerifier(Protocol):
@@ -73,6 +84,7 @@ class SettingsChange(PrivateModel):
     api_id: int | None = Field(default=None, gt=0, le=2147483647)
     api_hash: SecretStr | None = None
     clients: list[ClientChange] | None = Field(default=None, min_length=1)
+    main_bot: MainBotChange | None = None
 
 
 async def verify_connection(
@@ -126,10 +138,14 @@ async def verify_connection(
                 raise SettingsProblem(
                     "This account does not have an active Telegram Premium subscription"
                 )
-            chat, full_chat = await fetch_channel_state(client, channel)
+            try:
+                chat, full_chat = await fetch_channel_state(client, channel)
+            except ValueError:
+                chat = full_chat = None  # Telethon cannot find a channel not joined.
             if chat is None or not getattr(chat, "broadcast", False):
                 raise SettingsProblem(
-                    "The account cannot access the configured storage channel"
+                    "The account cannot access the configured storage channel",
+                    code="CHANNEL_RIGHTS",
                 )
             problem = storage_channel_problem(chat, full_chat)
             if problem is not None:
@@ -144,7 +160,8 @@ async def verify_connection(
             ):
                 raise SettingsProblem(
                     "Storage bots need the required channel administrator permissions; "
-                    "Premium accounts need permission to post."
+                    "Premium accounts need permission to post.",
+                    code="CHANNEL_RIGHTS",
                 )
             runtime_name = (
                 f"storage-bot-{account.id}"
@@ -235,6 +252,7 @@ class ConnectionManager:
         self._checks: dict[str, dict[str, Any]] = {}
         self._checks_revision: int | None = None
         self._check_tasks: set[asyncio.Task] = set()
+        self._main_bot_check: asyncio.Task | None = None
         self._refresh_not_before = 0.0
 
     def login_api(self) -> tuple[int, SecretStr, int]:
@@ -427,6 +445,11 @@ class ConnectionManager:
                 )
                 if callable(retry) and revision == self._applied_revision:
                     await retry()
+                main_bot = getattr(self.runtime, "main_bot", None)
+                if main_bot is not None:
+                    self._main_bot_check = asyncio.create_task(main_bot.check())
+                    self._check_tasks.add(self._main_bot_check)
+                    self._main_bot_check.add_done_callback(self._check_tasks.discard)
                 gate = asyncio.Semaphore(2)
                 for position, row in enumerate(rows, 1):
                     if not row.enabled:
@@ -624,10 +647,14 @@ class ConnectionManager:
         names = [row["runtime_name"] for row in active if row["runtime_name"]] + [
             name for row in rows if (name := _runtime_name(row)) is not None
         ]
+        main_bot = main_bot_status(self.runtime, self.settings)
+        token = self.settings.main_bot_token_value
+        if token:
+            names += [f"bot-mode-{bot_id(token)}", f"storage-bot-{bot_id(token)}"]
         cached_names = {}
         with suppress(Exception):
             cached_names = await asyncio.to_thread(self.identity_cache.read_many, names)
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             self._snapshot,
             revision,
             api_id,
@@ -636,6 +663,36 @@ class ConnectionManager:
             active,
             cached_names,
         )
+        document = await asyncio.to_thread(
+            read_document, self.settings.resolved_data_dir
+        )
+        saved = document is not None and document.main_bot is not None
+        view = self._main_bot_view(main_bot, token, rows, cached_names)
+        return result | {"main_bot": view | {"saved": saved}}
+
+    def _main_bot_view(self, status, token, rows, cached_names):
+        view = dict(status)
+        shared = None
+        if token:
+            identity = bot_id(token)
+            if not (view["display_name"] or view["username"]):
+                for prefix in ("storage-bot-", "bot-mode-"):
+                    view |= cached_names.get(prefix + identity, {})
+            shared = next(
+                (
+                    row.id
+                    for row in rows
+                    if row.kind == "bot"
+                    and bot_id(row.credential.get_secret_value()) == identity
+                ),
+                None,
+            )
+        checking = self._main_bot_check is not None and not self._main_bot_check.done()
+        return view | {
+            "storage_client_id": shared,
+            "checking": checking,
+            "pending_imports": self._pending_bot_imports(),
+        }
 
     def _snapshot(
         self,
@@ -737,6 +794,111 @@ class ConnectionManager:
         )
         return result
 
+    def _share_token(
+        self,
+        change: SettingsChange,
+        existing: list[ManagedClient],
+        rows: list[ManagedClient],
+    ) -> tuple[ManagedMainBot | None, list[ManagedClient]]:
+        """Give the Main Bot and its Storage Bot one token when they are one bot.
+
+        Returns the Main Bot to save, or None when this change leaves it alone.
+        """
+        current = self.settings.main_bot_token_value
+        enabled = self.settings.managed_main_bot_enabled
+        if change.main_bot is not None:
+            requested = change.main_bot
+            if requested.credential is None and current is None:
+                raise SettingsProblem("Add a token for the Main Bot first.")
+            try:
+                main_bot = ManagedMainBot(
+                    credential=requested.credential or SecretStr(current or ""),
+                    enabled=enabled if requested.enabled is None else requested.enabled,
+                )
+            except ValidationError:
+                raise SettingsProblem(
+                    "Enter the complete bot token from BotFather."
+                ) from None
+            if requested.credential is None:
+                return main_bot, rows
+            token = main_bot.credential.get_secret_value()
+            return main_bot, [
+                row.model_copy(update={"credential": SecretStr(token)})
+                if row.kind == "bot"
+                and bot_id(row.credential.get_secret_value()) == bot_id(token)
+                else row
+                for row in rows
+            ]
+        prior = {row.id: row.credential for row in existing}
+        for row in rows:
+            token = row.credential.get_secret_value()
+            if (
+                current
+                and row.kind == "bot"
+                and row.credential != prior.get(row.id)
+                and token != current
+                and bot_id(token) == bot_id(current)
+            ):
+                return ManagedMainBot(credential=row.credential, enabled=enabled), rows
+        return None, rows
+
+    def _leaves_main_bot(self, main_bot: ManagedMainBot) -> bool:
+        """Whether the bot serving now would stop, along with its imports."""
+        current = self.settings.main_bot_token_value
+        return bool(
+            current
+            and self.settings.managed_main_bot_enabled
+            and not (
+                main_bot.enabled
+                and bot_id(main_bot.credential.get_secret_value()) == bot_id(current)
+            )
+        )
+
+    def _ensure_main_bot_allowed(
+        self, main_bot: ManagedMainBot, cancel_imports: int
+    ) -> None:
+        token = main_bot.credential.get_secret_value()
+        replica = getattr(self.runtime, "replica", None)
+        backup_token = replica.backup_bot_token() if replica is not None else None
+        if main_bot.enabled and backup_token and bot_id(backup_token) == bot_id(token):
+            raise SettingsProblem(
+                "This is your Channel Backup bot. Use a different bot as the Main "
+                "Bot, so that the backup stays independent.",
+                code="REPLICA_SAME_BOT",
+                status=409,
+            )
+        pending = self._pending_bot_imports()
+        if self._leaves_main_bot(main_bot) and pending > cancel_imports:
+            raise SettingsProblem(
+                "Only the current bot can read the files it received. This would "
+                f"cancel {pending} pending bot import{'' if pending == 1 else 's'}.",
+                code="MAIN_BOT_IMPORTS_PENDING",
+                status=409,
+            )
+
+    def _pending_bot_imports(self) -> int:
+        return getattr(getattr(self.runtime, "main_bot", None), "pending_imports", 0)
+
+    async def _verify_main_bot(self, document: ManagedDocument, token: str) -> str:
+        try:
+            return await self.verifier(
+                document.api_id,
+                document.api_hash.get_secret_value(),
+                ManagedClient(
+                    id="main-bot",
+                    label="Main Bot",
+                    kind="bot",
+                    credential=SecretStr(token),
+                ),
+                self.settings.storage_channel,
+                identity_cache=self.identity_cache,
+                require_pin=False,
+            )
+        except SettingsProblem as problem:
+            if problem.code != "CHANNEL_RIGHTS":
+                raise
+            raise SettingsProblem(PERMISSIONS_HELP, code="CHANNEL_RIGHTS") from None
+
     async def _credential_repair(
         self, document: ManagedDocument, existing: list[ManagedClient], api_id, api_hash
     ) -> dict[str, str] | None:
@@ -801,6 +963,11 @@ class ConnectionManager:
                             else None,
                         )
                     )
+            main_bot, rows = self._share_token(change, existing, rows)
+            cancel_imports = change.main_bot.cancel_imports if change.main_bot else 0
+            saved = await asyncio.to_thread(
+                read_document, self.settings.resolved_data_dir
+            )
             try:
                 document = ManagedDocument(
                     revision=revision + 1,
@@ -809,6 +976,7 @@ class ConnectionManager:
                     if change.api_hash is not None
                     else api_hash,
                     clients=rows,
+                    main_bot=main_bot or (saved and saved.main_bot),
                 )
             except ValidationError:
                 raise SettingsProblem(
@@ -832,6 +1000,8 @@ class ConnectionManager:
                     if row.kind == "user" and row.enabled
                 ),
             )
+            if document.main_bot is not None:
+                effective["MAIN_BOT_TOKEN"] = document.main_bot.credential
             try:
                 Settings(_env_file=None, **effective)
             except ValidationError:
@@ -839,23 +1009,35 @@ class ConnectionManager:
                     "These connections cannot satisfy the current configuration. "
                     "Check the configured storage credentials."
                 ) from None
+            if main_bot is not None:
+                await asyncio.to_thread(
+                    self._ensure_main_bot_allowed, main_bot, cancel_imports
+                )
             repair = None
             addition = _adds_only(document, existing, api_id, api_hash)
-            try:
-                await asyncio.to_thread(self._ensure_idle, include_work=not addition)
-            except SettingsProblem:
-                repair = await self._credential_repair(
-                    document, existing, api_id, api_hash
-                )
-                if repair is None:
-                    raise
+            if main_bot is not None and (
+                rows == existing
+                and (document.api_id, document.api_hash) == (api_id, api_hash)
+            ):
+                repair = {}  # Storage clients keep working, so nothing has to wait.
+            else:
+                try:
+                    await asyncio.to_thread(
+                        self._ensure_idle, include_work=not addition
+                    )
+                except SettingsProblem:
+                    repair = await self._credential_repair(
+                        document, existing, api_id, api_hash
+                    )
+                    if repair is None:
+                        raise
             # Verify replacements before saving; retain unchanged connections
             # during a same-account repair. Running clients are not replaced here.
             gate = asyncio.Semaphore(2)
 
             async def verify(row: ManagedClient) -> str | None:
                 if not row.enabled:
-                    return row.runtime_name
+                    return _runtime_name(row)
                 if repair is not None and row.id not in repair:
                     return row.runtime_name
                 async with gate:
@@ -868,11 +1050,26 @@ class ConnectionManager:
                         require_pin=False,
                     )
 
+            checks = [verify(row) for row in rows]
+            # Turning a bot off must work even when Telegram refuses its token.
+            if (
+                main_bot is not None
+                and (
+                    main_bot.enabled
+                    or (change.main_bot is None or change.main_bot.credential)
+                )
+                and not any(
+                    row.enabled
+                    and row.credential == main_bot.credential
+                    and (repair is None or row.id in repair)
+                    for row in rows
+                )
+            ):
+                token = main_bot.credential.get_secret_value()
+                checks.append(self._verify_main_bot(document, token))
             try:
                 async with asyncio.timeout(90):
-                    results = await asyncio.gather(
-                        *(verify(row) for row in rows), return_exceptions=True
-                    )
+                    results = await asyncio.gather(*checks, return_exceptions=True)
                     for result in results:
                         if isinstance(result, asyncio.CancelledError):
                             raise result
@@ -889,6 +1086,7 @@ class ConnectionManager:
                                 status=503,
                             )
                         names.append(result)
+                    del names[len(rows) :]
             except TimeoutError:
                 raise SettingsProblem(
                     "Telegram verification timed out. No changes were saved.",
@@ -914,16 +1112,27 @@ class ConnectionManager:
                 row.runtime_name = name
             if repair is None:
                 await asyncio.to_thread(self._ensure_idle, include_work=not addition)
+            if main_bot is not None:
+                await asyncio.to_thread(
+                    self._ensure_main_bot_allowed, main_bot, cancel_imports
+                )
 
             async def commit_and_apply() -> None:
+                live_bot = getattr(self.runtime, "main_bot", None)
+                leaving = main_bot is not None and self._leaves_main_bot(main_bot)
                 await asyncio.to_thread(
                     save_document, self.settings.resolved_data_dir, document, revision
                 )
                 self._saved_revision = document.revision
+                if live_bot is not None and leaving:
+                    # Its settings and connection stay until its imports are settled.
+                    await live_bot.retire()
                 try:
                     await self._apply(document)
                 except Exception:
                     logger.exception("Saved connections could not be applied live")
+                if live_bot is not None:
+                    await live_bot.apply()
 
             await journalled(commit_and_apply)()
             return await self.snapshot()

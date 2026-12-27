@@ -200,9 +200,12 @@ covered in [connection management](architecture.md#connection-management).
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
 | `GET /api/v1/settings` | Redacted configuration, running clients, job/catalog `stats` and recovery state | Never calls Telegram |
-| `PATCH /api/v1/settings` | `expected_revision`, optional `api_id`, `api_hash`, `clients` (the full desired list) | `409 SETTINGS_CONFLICT`, `409 SETTINGS_BUSY`, `422 SETTINGS_INVALID`, `503 SETTINGS_PREFLIGHT_FAILED` |
+| `PATCH /api/v1/settings` | `expected_revision`, optional `api_id`, `api_hash`, `clients` (the full desired list), `main_bot` | `409 SETTINGS_CONFLICT`, `409 SETTINGS_BUSY`, `409 MAIN_BOT_IMPORTS_PENDING`, `409 REPLICA_SAME_BOT`, `422 SETTINGS_INVALID`, `422 CHANNEL_RIGHTS`, `503 SETTINGS_PREFLIGHT_FAILED` |
 | `POST /api/v1/settings/refresh` | Re-check saved accounts and channel access in the background | `202` |
-| `GET`, `PATCH /api/v1/settings/bot-mode` | Bot upload folder, `site_url` and `encrypt` | `no-store` |
+| `GET`, `PATCH /api/v1/settings/bot-mode` | Bot import `folder_path`, `site_url`, `encrypt` and `avoid_temporary_copies` | `no-store`. `PATCH` changes only the fields sent. `main_bot` has its `state`, `error` and names. `allowed_users` is `null` for public demo visitors |
+| `PUT /api/v1/settings/bot-mode/allowed-users/{user_id}` | Add an Allowed User: optional `name`, up to 64 characters | Returns the settings. The first change saves the list, which then replaces `TELEGRAM_ADMIN_IDS` |
+| `PATCH /api/v1/settings/bot-mode/allowed-users/{user_id}` | Change an Allowed User's nickname: optional `name` | Returns the settings. `404` if they are no longer allowed; it never adds anyone |
+| `DELETE /api/v1/settings/bot-mode/allowed-users/{user_id}` | Remove an Allowed User and stop their queued imports | Returns the settings; repeating it is harmless |
 | `POST /api/v1/settings/premium-login/start` | `expected_revision`, `phone`, `label` | Returns `challenge_id`; FloodWait sets `Retry-After` |
 | `POST /api/v1/settings/premium-login/verify` | `challenge_id` plus `code` or `password` | `410 TELEGRAM_LOGIN_EXPIRED` |
 | `DELETE /api/v1/settings/premium-login/{challenge_id}` | Cancel an unfinished login | |
@@ -211,6 +214,18 @@ In `clients`, keep an existing row's `id` and omit `credential` to keep its secr
 omit a row to remove it. Limits: 50 rows, at least one enabled bot, labels 1–80
 characters. Account errors include `TELEGRAM_CREDENTIALS_REVOKED`,
 `TELEGRAM_CHANNEL_ACCESS` and `TELEGRAM_ACCOUNT_REMOVED`.
+
+`main_bot` describes the Main Bot: `state` (`connected`, `reconnecting`,
+`credentials_revoked`, `missing_permissions`, `unavailable`, `off` or
+`not_configured`),
+`error` with what to fix, `display_name`, `username`, `saved` (false while
+`MAIN_BOT_TOKEN` applies), `checking`, and `storage_client_id` when it is also a
+row in `clients`. To change it, send `credential` to replace its token, `enabled`
+to turn it on or off, or both; omitted fields stay as they are. A token for the
+same bot also updates that row, and the reverse. Turning it off or switching to a
+different bot cancels its `pending_imports`: `409 MAIN_BOT_IMPORTS_PENDING` changes
+nothing until `cancel_imports` is at least that number. The token is never
+returned.
 
 `revision` identifies the saved configuration and `applied_revision` identifies
 the configuration the pool exposes in `active_clients`, including accounts
@@ -497,7 +512,7 @@ All routes are **Owner**.
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
 | `POST /api/v1/jobs/cancel` | `{"ids": [...]}`: cancel up to 1,000 jobs, or receipts without a job | One result per ID; see below. `422` for an empty or longer list |
-| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions, and for jobs that a restart ended with `interrupted_upload_recovery: "start_again"` |
+| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions, for jobs that a restart ended with `interrupted_upload_recovery: "start_again"`, and for bot imports that must be sent again |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
 
@@ -526,6 +541,7 @@ structural stage fields so clients do not need to match display prose:
 - `wait_reason`: nullable reason when waiting (`telegram_reconnect`, `staging_space`, `source_queue`, `retry_backoff`, `file_selection`, `backup_check`, `active_uploads`, `password_required`, `intake_review`, or `intake_cleanup`)
 - `workspace_kind`: nullable workspace type (`archive`, `extract`, `pdf_password`, or `torrent`)
 - `is_waiting`, `is_byte_transfer`, `is_terminal`, `is_retryable`: booleans derived from lifecycle state
+- `retry_help`: what to do when a failed bot import cannot be retried and `error` does not already say so
 
 Treat unknown phases as normal; rates
 and ETAs cover only the current phase. An upload whose `complete` request returned a

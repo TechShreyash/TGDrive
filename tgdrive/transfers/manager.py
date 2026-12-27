@@ -896,6 +896,8 @@ class TransferManager:
             return record
         if record.requires_new_upload:
             raise ValueError(record.error or "Start a new transfer.")
+        if refusal := record.retry_refusal:
+            raise ValueError(refusal)
         guidance = await self._refresh_interrupted_upload_recovery(record)
         if guidance == "original_required":
             raise ValueError(
@@ -941,7 +943,18 @@ class TransferManager:
             intake = getattr(self, "_bot_intake", None)
             if intake is not None:
                 intake.wake()
-            return
+                return
+            if context.get("kind") != "upload":
+                if context.get("cancel_requested") and not record.terminal:
+                    # Only its bot could remove what was sent, and it is off.
+                    await self.registry.update(
+                        record.id,
+                        status=TransferStatus.ERROR,
+                        error="Cancelling could not be confirmed. "
+                        "Check your drive before sending the file again.",
+                    )
+                return
+            # A received file uploads through the storage clients, without its bot.
         if context.get("source_kind") in {"archive", "extract", "pdf_password"}:
             from tgdrive.transfers.archives import spawn_archive
 

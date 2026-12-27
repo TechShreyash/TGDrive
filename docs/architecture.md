@@ -85,7 +85,7 @@ modules from their owning package; package initializers do not load services.
 | `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), worker threads (`workers.py`), volume check (`container_storage.py`), security, errors and deployment policy |
 | `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`), direct lookup of fixed paths (`routing.py`) and compression (`compression.py`) |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
-| `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
+| `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity, Main Bot lifecycle (`main_bot.py`), bot commands/mode and best-effort chat progress (`bot_chat.py`) |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
 | `media/` | `TelegramMediaPort` (`port.py`), `BlockCache`, 1..N range delivery, shared cache, scheduling, previews, readers and thumbnails |
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
@@ -234,9 +234,15 @@ players ask for the rest from the next process. Ownership is released as soon as
 the last writer has stopped.
 Recovery of unfinished uploads still requires their local staged bytes.
 The reconnect loop retries Telegram startup when the storage connection or main
-bot is unavailable. A main bot lifecycle failure leaves the drive ready when
-storage is already available. Bot retries reuse the bot instance and registered
-handlers. A failed reconnect attempt waits 30 seconds before the next attempt.
+bot is unavailable. A Main Bot lifecycle failure leaves the drive ready when
+storage is already available. `MainBot` (`telegram/main_bot.py`) owns that
+lifecycle. It starts the bot, checks its storage channel permissions before it
+listens, follows a token saved in Connections, and reports the status shown there.
+A new token for the same bot keeps the instance and its pending imports. Before a
+different bot replaces it, or it is turned off, `BotMode.retire()` stops intake,
+cancels its imports and removes its temporary copies while it is still connected.
+The change is saved first, so a failed save cancels nothing. Retries reuse the bot instance and registered handlers.
+A failed attempt waits 30 seconds, or longer when Telegram asks for it.
 Automatic initialization runs only under the ownership lock and refuses saved
 drive records or recovery state. The catalog, channel binding and initial
 connection settings commit in one transaction. The first catalog open checks the
@@ -645,8 +651,13 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
 | Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
 
-Bot intake persists source account/chat/message identity, destination ID and
-encryption mode before acknowledging the queue. The resource governor adjusts
+Bot intake persists source account/chat/message identity, destination ID,
+encryption mode and the temporary-copy choice before acknowledging the queue.
+Allowed Users live in the `bot-preferences` settings record, which backups carry.
+The bot reads that record before it listens, then checks every message and every
+import that has not started against the current list. A never-saved list falls
+back to `TELEGRAM_ADMIN_IDS`; see
+[ADR 0006](adr/0006-saved-main-bot-settings-override-environment.md). The resource governor adjusts
 shared background admission from measured CPU use and capacity, memory
 headroom, disk reserve, Telegram lanes and preview contention. One slot starts
 available. A sustained queue with headroom increases capacity incrementally.
@@ -657,9 +668,32 @@ use it, so they never wait behind an upload to Telegram. Checksums have their ow
 limit of two at a time. Per-operation limits and staging
 reservations still apply. Waiting bot jobs reserve staging only at admission.
 
+Chat feedback never runs inside an import. `ImportChats` reads the saved import
+records and gives each chat one progress message, then one summary. Its Telegram
+calls, rate limits and retries are separate for each chat, so a refused or slow
+message cannot change an import's state, timing or account cooldown. Edits are 5
+seconds apart at first and 30 seconds in long batches; each rate limit doubles the
+time. Every message has a fixed request identity, so sending it again after a lost
+reply returns the same message. Its buttons
+act only on that chat's imports. `TransferRecord.retry_refusal` decides whether a
+bot import can be retried, for the chat, the retry route and `is_retryable`; the
+Main Bot supplies the part a record cannot know, such as a removed sender. Receiving
+and uploading each count for half of an encrypted import; the shown size is
+derived from the same value. The current message ID, batch start and archived
+counts are kept in the `bot_chats` collection, which backups leave out. After a
+restart, the settled records and that state produce the summary of files to send
+again.
+
+The bot also receives messages sent while TGDrive was not running. The client holds
+them until the account and its storage channel permissions are verified. Turning the
+bot on, or switching to it, starts with new messages instead. Telegram can deliver a
+message twice after a crash; its import keeps the same identity, so nothing is saved
+or reported again.
+
 With multiple healthy storage accounts, an encrypted import of **20 MiB** or more
-can use a tagged temporary plaintext copy in the existing private storage channel.
-Smaller files are read through the main bot alone. TGDrive
+can use a tagged temporary plaintext copy in the existing private storage channel,
+unless the owner turned those copies off before the file was sent. Smaller files are
+read through the Main Bot alone. TGDrive
 journals dispatch, exact channel/message identity and the cleanup obligation.
 Pooled data uses the ordinary adaptive block window at background priority
 and skips both memory and disk media caches. The normal upload path publishes
@@ -668,7 +702,7 @@ deletion. Confirmed copies retry independently of the main queue. After
 restart only a previously successful import can retry deletion of its temporary
 copy. Unverified copies and leftover copies from unsuccessful imports stay in
 place for owner review. Unresolved copies cause later imports to read from the
-main bot's private source until cleanup succeeds or the owner acknowledges review.
+Main Bot's private source until cleanup succeeds or the owner acknowledges review.
 Legacy journaled copies use their saved channel.
 
 Preview intent applies to origin metadata and read admission and to configured

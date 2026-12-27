@@ -212,8 +212,7 @@ Open `.env` in a text editor and fill in:
 | --- | --- |
 | `MONGODB_URI` | Your private Atlas/replica-set connection URI. Leave it unchanged with [MongoDB on the same server](#mongodb-on-the-same-server) |
 | `API_ID` / `API_HASH` | From Telegram's API page |
-| `MAIN_BOT_TOKEN` | Your bot's token |
-| `TELEGRAM_ADMIN_IDS` | Your numeric Telegram user ID, not `@username`; comma-separate multiple users. [Find your ID](#find-your-telegram-user-id) |
+| `MAIN_BOT_TOKEN` | Your bot's token. Change it later in **Connections** |
 | `STORAGE_CHANNEL` | Your channel's negative numeric ID |
 | `ADMIN_PASSWORD` | A unique web password: 12 characters minimum, 15+ recommended |
 | `ENCRYPTION_KEY` | Generate the 64-character key below. [Save a copy off the server](#save-your-encryption-key). |
@@ -252,26 +251,6 @@ Keep `.env` private. Remove placeholder angle brackets, single-quote values
 containing `$`, and open the file in an editor to make changes. Leave
 `SESSION_SECRET` unset for a new installation so TGDrive can generate and retain
 it. [Optional settings and hashed passwords](reference.md#configuration).
-
-<a name="find-your-telegram-user-id"></a>
-
-<details>
-<summary>Find your numeric Telegram user ID</summary>
-
-Before first startup:
-
-1. Send `/start` privately to your new bot; it does not need to reply.
-2. Open `https://api.telegram.org/bot<YOUR_BOT_TOKEN>/getUpdates`, replacing the
-   placeholder with your token.
-3. Find your message in `result` and copy **`message.from.id`** into
-   `TELEGRAM_ADMIN_IDS`. Use the sender's ID, not the bot/channel ID.
-
-Keep this token-bearing URL and its response private. If `result` is empty,
-send a fresh message and refresh; use a bot not already running elsewhere.
-For multiple allowed users, repeat with each user and comma-separate their IDs.
-Only listed users can send files to this bot.
-
-</details>
 
 ## 4. Start locally
 
@@ -384,6 +363,13 @@ test tag that you can reuse across builds.
 5. [Create and confirm a backup](backup-recovery.md#how-backups-work), then
    [save the off-host recovery material](backup-recovery.md#save-off-host-recovery-material).
 
+<a name="find-your-telegram-user-id"></a>
+
+6. To save files by sending them to your bot, send it any message in Telegram.
+   It replies with your numeric Telegram user ID. Open **Settings → Bot
+   imports**, enter that ID and choose **Add user**. No one can send files to the
+   bot until you do. [Bot access and saving options](configuration.md#telegram-bot-access)
+
 You're ready to [use TGDrive](README.md#use-tgdrive). For larger transfers, review
 [upload and disk budgets](configuration.md#transfer-limits).
 
@@ -426,7 +412,7 @@ The encryption key cannot be changed when moving to another server.
 
 ## Additional bots and Premium accounts
 
-After setup, add bots through **Connections → Add storage bot**.
+After setup, add bots through **Connections → Add Storage Bot**.
 First add each bot as a channel administrator with **Post Messages** and
 **Delete Messages** and **Edit Messages** in the same channel, including pin
 permission for any account that publishes backups.

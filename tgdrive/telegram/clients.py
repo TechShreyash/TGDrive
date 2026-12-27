@@ -36,6 +36,7 @@ from telethon.errors import (
     RandomIdDuplicateError,
     RPCError,
 )
+from telethon.extensions import html
 from telethon.sessions import StringSession
 
 from tgdrive.core import encryption
@@ -188,8 +189,9 @@ class Client:
 
     _download_block_cache: _BlockCache
     download_part_sample: tuple[float, float] | None = None
-    # Bot messages are held while this account still has to be verified.
+    # Bot messages are held while this account or its access has to be verified.
     _bot_ready = True
+    _bot_accepts = False
     _bot_handler: Callable[[Any], Awaitable[None]] | None = None
     _download_timeout_floor = 5.0
     _download_reassignment_interval = 1.0
@@ -295,7 +297,6 @@ class Client:
                         await self._identity_pool.defer_client(self.name, deadline)
                 self._start_identity_refresh(seed=me, deadline=deadline)
                 self.connection_error = None
-                self._release_messages()
                 self._connection_task = asyncio.create_task(
                     self._watch_connection(), name=f"telegram-repair-{self.name}"
                 )
@@ -421,7 +422,8 @@ class Client:
                             )
                 else:
                     self.connection_error = None
-                    self._release_messages()
+                    if self._bot_accepts:
+                        self.accept_messages()
                     if self._identity_pool is not None:
                         await self._identity_pool._notify_leases()
                     log.info("Telegram transport restored for %s", self.name)
@@ -625,10 +627,24 @@ class Client:
             self._identity_task = None
         self.identity_retry_at = None
         self._bot_ready = self._bot_handler is None
+        self._bot_accepts = False
         for task in tuple(self._held_tasks):
             task.cancel()
         await asyncio.gather(*self._held_tasks, return_exceptions=True)
         await self._disconnect_transport()
+
+    async def renew_token(self, token: str) -> None:
+        """Adopt a new token for this same bot, reconnecting only if it must."""
+        self._token = token
+        if self._connection_task is None:
+            return  # The next start signs in with it.
+        if self.is_connected:
+            with suppress(Exception):
+                async with asyncio.timeout(20):
+                    await self._check_account()
+                    return
+        await self.stop()
+        await self.start()
 
     async def _defer_read(self, error: FloodWaitError | FloodPremiumWaitError) -> None:
         deadline = time.time() + max(1, error.seconds) + 0.25
@@ -640,11 +656,62 @@ class Client:
             with suppress(Exception):
                 await asyncio.to_thread(cache.defer, self.name, deadline)
 
-    async def reply_to(
-        self, chat_id: int, message_id: int, text: str, *, parse_mode: str
+    async def set_commands(self, commands: Sequence[tuple[str, str]]) -> None:
+        """Fill Telegram's own command menu for private chats with this bot."""
+        await self.native(
+            functions.bots.SetBotCommandsRequest(
+                scope=types.BotCommandScopeUsers(),
+                lang_code="",
+                commands=[types.BotCommand(name, text) for name, text in commands],
+            )
+        )
+
+    async def send_chat(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        random_id: int,
+        buttons: Any = None,
+        silent: bool = False,
+    ) -> int:
+        """Send a message and return its ID.
+
+        The same ``random_id`` again returns that one message, also after its
+        first reply was lost.
+        """
+        plain, entities = html.parse(text)
+        result: Any = await self.native(
+            functions.messages.SendMessageRequest(
+                peer=await self.native.get_input_entity(chat_id),
+                message=plain,
+                entities=entities,
+                reply_markup=self.native.build_reply_markup(buttons),
+                silent=silent,
+                no_webpage=True,
+                random_id=random_id,
+            )
+        )
+        if isinstance(result, types.UpdateShortSentMessage):
+            return result.id
+        for update in result.updates:
+            if (
+                isinstance(update, types.UpdateMessageID)
+                and update.random_id == random_id
+            ):
+                return update.id
+        raise RuntimeError("Telegram did not return the message it sent")
+
+    async def edit_chat(
+        self, chat_id: int, message_id: int, text: str, *, buttons: Any = None
     ) -> None:
-        await self.native.send_message(
-            chat_id, text, reply_to=message_id, parse_mode=parse_mode
+        await self.native.edit_message(
+            chat_id,
+            message_id,
+            text,
+            buttons=buttons,
+            parse_mode="html",
+            link_preview=False,
         )
 
     @overload
@@ -1607,7 +1674,7 @@ class Client:
                 self._held_messages.append(event)
                 return
             message = TelegramMessage(self, event.message)
-            if event.sender_id not in mode.settings.telegram_admin_ids:
+            if not mode.allows(event.sender_id):
                 await mode._unauthorized(self, message)
                 return
             words = message.text.split()
@@ -1626,12 +1693,23 @@ class Client:
             else:
                 await mode._folder_query(self, message)
 
+        async def press(event: Any) -> None:
+            if self._bot_ready and event.is_private:
+                await mode._button(self, event)
+
         self._bot_handler = dispatch
         self.native.add_event_handler(dispatch, events.NewMessage(incoming=True))
+        self.native.add_event_handler(press, events.CallbackQuery())
 
-    def _release_messages(self) -> None:
-        """Handle the messages that arrived before this account was verified."""
-        self._bot_ready = True
+    async def skip_missed_messages(self) -> None:
+        """Begin with new messages, not with those sent while the bot was off."""
+        session = self.native.session
+        if isinstance(session, SessionFile):
+            await asyncio.to_thread(session.forget_updates)
+
+    def accept_messages(self) -> None:
+        """Handle new messages, beginning with those that arrived meanwhile."""
+        self._bot_ready = self._bot_accepts = True
         handler = self._bot_handler
         if handler is None:
             return
@@ -1700,7 +1778,7 @@ def build_client_pool(settings: Settings) -> ClientPool:
 def build_bot_mode_client(settings: Settings) -> Client | None:
     """Create the separate update-receiving bot only when bot mode is configured."""
     token = settings.main_bot_token_value
-    if not token:
+    if not token or not settings.managed_main_bot_enabled:
         return None
     return Client(
         name="tgdrive-main-bot", settings=settings, bot_token=token, updates=True
