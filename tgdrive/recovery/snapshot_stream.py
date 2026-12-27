@@ -33,6 +33,7 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
+from tgdrive.storage.deletion_batches import listed_deletions
 
 IO_CHUNK_BYTES = 64 * 1024
 # MongoDB keeps one consistent view for about five minutes. Reading many rows per
@@ -130,6 +131,7 @@ def _capture(backend, stream, settings, max_records, max_database_bytes):
     stream.json(datetime.now(UTC).isoformat(timespec="seconds"))
     stream.write(b',"complete":true,"database":{')
     with backend.client.start_session(snapshot=True) as session:
+        filters = {"deletions": listed_deletions(backend.db, session)}
         for index, name in enumerate(COLLECTIONS):
             if index:
                 stream.write(b",")
@@ -138,7 +140,7 @@ def _capture(backend, stream, settings, max_records, max_database_bytes):
             if name != "sessions":
                 cursor = (
                     backend.db[name]
-                    .find({}, session=session)
+                    .find(filters.get(name, {}), session=session)
                     .batch_size(CURSOR_BATCH_RECORDS)
                 )
                 try:

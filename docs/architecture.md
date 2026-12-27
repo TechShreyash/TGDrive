@@ -152,7 +152,8 @@ the count. The mark survives a restart. An older version ignores it, and its tot
 lack that folder until this version counts again. Only the owner's statistics use
 the totals.
 
-Permanent deletion walks the subtree in batches. A selection is checked, named and
+Permanent deletion is [accepted at once and removes the subtree in
+batches](#permanent-deletion-intents). A selection is checked, named and
 saved as one set, so its size does not change the number of database requests.
 
 The process remembers folders, recently used file records and the list of pending
@@ -815,24 +816,43 @@ canonical contract.
 ### Permanent deletion intents
 
 Permanent deletion forgets the selected Trash subtree and retains its original
-Telegram documents. Small and older intents keep their
-inline message lists. Larger intents use companion rows covering up to 512
-distinct IDs each, including multipart pieces and posters. Preparing those rows
-and publishing the intent are one fenced transaction. A retry resumes the
-committed intent. Partial confirmations can update individual companion rows
-without replacing the full manifest.
+Telegram documents. One short transaction accepts it: it saves the intent and
+revokes the links. From then on the item is hidden and cannot be restored, moved or
+changed.
 
-Recovery snapshots validate companion rows against their parent intent and the
-retained subtree. Same-channel and independent restore continue to discard
-source deletion intents before replacing the destination catalog. Small subtrees
-are removed in a single transaction with the completion marker. For larger
-subtrees, a disposable local plan orders descendants before their parents. Each
-MongoDB transaction removes a bounded batch, expires its linked upload records,
-and updates the trash totals and remaining manifest together. A document leaves
-the manifest when its last reference in the subtree is removed. The pending root
-stays hidden while batches commit, and every committed state remains valid for
-backup. After interruption, retry rebuilds the plan from the remaining catalog.
-The final transaction removes the root and marks the intent complete.
+A selection with at most 1,000 items below its folders also lists its Telegram
+messages in that transaction. With more, the intent starts with `message_count: 0`,
+which means "not listed yet", and its job lists the messages first. Lists of more
+than 512 messages use companion rows covering up to 512 distinct IDs each. A
+subtree of at most 1,000 items is removed in a single transaction with the
+completion marker.
+
+For a larger one the job does this:
+
+1. It writes a disposable local plan of the subtree. The pending intent keeps the
+   subtree as it is.
+2. It saves the message list in small transactions and publishes it with the count.
+   Nothing is removed before that.
+3. Each transaction removes up to 1,000 items, descendants before their parents,
+   expires their upload records and updates the trash totals and the list together.
+   A document leaves the list when its last reference in the subtree is removed.
+   Between batches, other changes get their turn.
+4. The last transaction removes the root and marks the intent complete.
+
+The job can stop between any two transactions. Shutdown waits for the current one
+only. A restart or retry makes a new plan from what is left. As soon as a part is
+gone, the intent says so, and neither a failed job nor a lost job record can show
+the item again. Large folders are removed one after another.
+
+Every saved state is valid for a backup and is checked against the retained subtree.
+A backup made before the list is published leaves this intent out, so the restored
+drive has the whole item in Trash. An older version continues a removal that has
+started. It cannot start one that is not listed yet: the item stays hidden and
+complete, and the backups of that version fail until this version has finished the
+removal.
+
+Same-channel and independent restore continue to discard source deletion intents
+before replacing the destination catalog.
 
 ### Finished history
 

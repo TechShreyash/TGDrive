@@ -1893,7 +1893,8 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
         else:
             assert completed.task is None
         assert completed.status is TransferStatus.COMPLETED
-        assert completed.current == completed.total == len(message_ids)
+        # Counted in items: the folder and three files were left to remove.
+        assert completed.current == completed.total == (4 if larger_subtree else 1)
         assert reopened.pending_deletions() == []
         assert reopened.statistics()["trashed_files"] == 0
         assert reopened.message_ids(untouched) == [999]

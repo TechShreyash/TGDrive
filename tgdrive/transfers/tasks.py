@@ -770,6 +770,9 @@ class TransferRecord:
             "speed_bytes_per_second": speed,
             "eta_seconds": eta,
         }
+        if isinstance(lc, DeletionIntent) and phase == "deleting" and self.current:
+            # A large folder is removed in batches, counted in items.
+            result["percentage"] = min(100, 100 * self.current / max(1, self.total))
         result.update(
             self._structural_stage(
                 lc=lc,

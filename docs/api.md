@@ -517,7 +517,8 @@ is also the answer to an unknown or old `since` value, for example after a resta
 A job has `id`, `kind` (`upload`, `remote`, `delete`, `archive`, `extract`, …),
 `status` (`queued`, `running`, `cancelling`, `completed`, `error`, `cancelled`),
 `phase`, `current`/`total`, timestamps, nullable `speed_bytes_per_second` and
-`eta_seconds`, `queue` and `telegram_parts`. Job snapshots also emit explicit
+`eta_seconds`, `queue` and `telegram_parts`. A running `delete` job of a large folder
+counts items in `current`/`total` and adds `percentage`. Job snapshots also emit explicit
 structural stage fields so clients do not need to match display prose:
 
 - `stage_kind`: `upload`, `workspace`, `url_import`, `bot_intake`, or `delete`

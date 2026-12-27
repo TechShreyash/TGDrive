@@ -18,6 +18,7 @@ from tgdrive.recovery.backup import BackupError
 from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.recovery.staged_snapshot import stage_snapshot, validate_snapshot
 from tgdrive.replication.replica_settings import credentials_from_snapshot
+from tgdrive.storage import catalog_deletions
 from tgdrive.storage.mongo import MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
 
@@ -109,6 +110,61 @@ def staged_source(source, tmp_path):
     )
     snapshot_stream.decrypt_snapshot(encrypted, plaintext, KEY, settings)
     return stage_snapshot(plaintext, tmp_path / "captured.sqlite")
+
+
+def test_a_backup_holds_a_large_deletion_only_once_its_messages_are_listed(
+    source, tmp_path, monkeypatch
+):
+    """Restored too early, the whole item is in Trash; it is never half a deletion."""
+    _settings, backend, store, _session = source
+    monkeypatch.setattr(catalog_deletions, "LISTED_AT_ONCE", 2)
+    monkeypatch.setattr(catalog_deletions, "_MANIFEST_ROWS", 1)
+    monkeypatch.setattr(store._graph, "_batch_size", 2)
+    folder = "/" + store.create_folder("/", "Large")["id"]
+    for number in (100, 700, 1300, 1900):
+        store.add_file(folder, f"{number}.txt", number, 1)
+    [other] = [store.add_file("/", "Other.txt", 42, 1)["id"]]
+    store.set_trashed_many([folder, "/" + other], True)
+    large, small = store.begin_deletions([folder, "/" + other])
+
+    class Stopped(Exception):
+        pass
+
+    def copied(name):
+        directory = tmp_path / name
+        directory.mkdir()
+        staged = staged_source(source, directory)
+        return staged.counters, list(staged.records("deletions"))
+
+    def stop_when(reached):
+        def report(removed, _items):
+            if reached(removed):
+                raise Stopped
+
+        with pytest.raises(Stopped):
+            store.finish_deletion(large["id"], report=report)
+
+    files = {"files": 1, "folders": 0, "total_bytes": 3}
+    whole = files | {"trashed_files": 5, "trashed_bytes": 5}
+    counters, deletions = copied("accepted")
+    assert counters == whole
+    assert [row["_id"] for row in deletions] == [small["id"]]
+
+    batches = backend.db.deletions
+    stop_when(lambda _removed: batches.count_documents({"bucket": {"$gt": 0}}) == 2)
+    counters, deletions = copied("listing")
+    assert counters == whole
+    assert [row["_id"] for row in deletions] == [small["id"]]
+
+    stop_when(lambda removed: removed)
+    counters, deletions = copied("removing")
+    assert counters == files | {"trashed_files": 3, "trashed_bytes": 3}
+    listed = [row for row in deletions if row.get("intent_id") == large["id"]]
+    assert len(listed) == 2
+    assert {row["_id"] for row in deletions if "state" in row} == {
+        large["id"],
+        small["id"],
+    }
 
 
 def test_staged_export_retains_existing_v2_mapping_contract(source, tmp_path):

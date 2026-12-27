@@ -702,11 +702,9 @@ class MongoStore:
     def fail_deletion(self, intent_id, error):
         return self._deletions.fail_deletion(intent_id, error)
 
-    def finish_deletion(self, intent_id, *, return_messages=True):
+    def finish_deletion(self, intent_id, **options):
         """Forget a trashed subtree while retaining its Telegram documents."""
-        return self._deletions.finish_deletion(
-            intent_id, return_messages=return_messages
-        )
+        return self._deletions.finish_deletion(intent_id, **options)
 
     # ------------------------------------------------------ export / stats
 
