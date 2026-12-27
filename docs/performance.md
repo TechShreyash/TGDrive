@@ -41,6 +41,23 @@ Upgrade the resource limiting the affected stage. Device intake still depends
 on your uplink; shared downloads use server upload bandwidth and each viewer's
 connection. [Choosing server capacity](performance-tuning.md#what-a-server-upgrade-changes).
 
+## Find out what is slow
+
+`GET /api/v1/performance?include=timings` shows where time went in the last five
+minutes. Every duration is in milliseconds, with a count, an average and a maximum.
+
+| Field | Meaning | If it is high |
+| --- | --- | --- |
+| `database.startup_round_trip_ms` | Time for one MongoDB answer, measured at startup | Run MongoDB on the same server or in the same region. TGDrive logs a warning above 10 ms |
+| `database.commands` | Every MongoDB command | Same, or the database server is too small |
+| `database.ownership_valid_seconds` | Time left before writes pause, without another renewal | A value near 0 means that MongoDB does not answer |
+| `write_lock` | How long changes waited for each other, and how long each took | A large import or move is running. A change above 5 seconds is logged |
+| `event_loop_delay` | How late the server reacted | The CPU is overloaded, or a task blocks every request. Freezes above 250 ms are logged |
+| `threads` | Waiting time for the worker threads of reads, writes and password checks | Too much work at once, usually because of a slow disk or database |
+| `routes` | Requests per route: time to the first byte, server errors and database work | Look at the database numbers of the slow route first |
+
+Route names never contain file names, IDs or share tokens.
+
 ## Automatic tuning
 
 The resource governor sizes budgets at startup, then re-measures the server every

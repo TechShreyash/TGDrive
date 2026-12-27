@@ -459,9 +459,14 @@ Use **Redeploy** to pull the newest image under your configured tag. Turn off
 Git auto-deploy to update on your own schedule. Preserve the existing Coolify
 application, variables and volumes when switching to the image-based Compose
 file. Older installations using `/compose.prebuilt.yaml` can keep that path.
-Only one TGDrive container can use a drive at a time. A Docker Compose application
-stops the old container before it starts the new one, so expect about a minute without
-the app.
+Only one container can own a drive. A Docker Compose application stops the old
+container before it starts the new one. The new container answers
+its health check at once and shows a **TGDrive is starting** page. It waits up to
+65 seconds for the old container to stop, then opens the drive. If the old one is
+still running after that, the new one exits and its restart policy tries again.
+Expect a short break rather than a zero-downtime update.
+A normal stop takes less than 30 seconds. A container that is killed earlier keeps
+its ownership for up to a minute, and the next one has to wait for that.
 [Coolify Compose guide](https://coolify.io/docs/applications/builds/docker-compose).
 
 ### Coolify with a manually built image

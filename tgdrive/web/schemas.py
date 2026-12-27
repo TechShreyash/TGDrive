@@ -6,6 +6,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StrictBool, model_validator
 
+from tgdrive.storage.catalog_common import MAX_CURSOR_LENGTH
+
 
 class RequestModel(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
@@ -20,6 +22,7 @@ class LoginRequest(RequestModel):
 class DirectoryRequest(RequestModel):
     path: str = Field(min_length=1)
     auth: str | None = Field(default=None, max_length=512)
+    cursor: str | None = Field(default=None, max_length=MAX_CURSOR_LENGTH)
 
 
 class FolderCreateRequest(RequestModel):

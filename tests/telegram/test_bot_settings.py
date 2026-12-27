@@ -81,6 +81,36 @@ async def test_forwarding_creates_dedicated_default_once_for_all_admins(bot_setu
     assert (await restarted.snapshot())["folder_path"] == path
 
 
+async def test_folder_names_are_found_without_reading_folder_contents(
+    bot_setup, monkeypatch
+):
+    service, _, store = bot_setup
+    outer = store.create_folder("/", "Inbox")
+    inner = store.create_folder("/" + outer["id"], "Phone")
+    default = store.create_folder("/", DEFAULT_FOLDER_NAME.upper())
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("A folder label must not load whole folders")
+
+    monkeypatch.setattr(store, "get_directory", refuse)
+    monkeypatch.setattr(store, "list_directory", refuse)
+    # Without a chosen folder, the default is found whatever its letter case is.
+    snapshot = await service.snapshot()
+    assert snapshot["resolved_path"] == "/" + default["id"]
+    path = f"/{outer['id']}/{inner['id']}"
+    saved = await service.save(BotUploadPreferences(folder_path=path))
+    assert saved["available"] and saved["folder_label"] == "My Files / Inbox / Phone"
+    assert await service.destination() == (path, "My Files / Inbox / Phone")
+
+    store.set_trashed(path, True)
+    assert (await service.snapshot())["available"] is False
+    with pytest.raises(SettingsProblem, match="moved or deleted"):
+        await service.destination()
+    stored = store.add_file("/" + outer["id"], "note.txt", 123, 4)
+    with pytest.raises(SettingsProblem, match="Choose an existing folder"):
+        await service.save(BotUploadPreferences(folder_path="/" + stored["id"]))
+
+
 async def test_website_change_applies_to_next_import_without_restart(bot_setup):
     service, bot, store = bot_setup
     folder = store.create_folder("/", "Incoming")
@@ -368,7 +398,7 @@ async def test_bot_destination_validation_stays_cancellable_before_commit(
     folder = store.create_folder("/", "Selected")
     await service.snapshot()
     entered, release, finished = (threading.Event() for _ in range(3))
-    original = store.get_directory
+    original = store.upload_destination
 
     def read(path):
         entered.set()
@@ -378,7 +408,7 @@ async def test_bot_destination_validation_stays_cancellable_before_commit(
         finally:
             finished.set()
 
-    monkeypatch.setattr(store, "get_directory", read)
+    monkeypatch.setattr(store, "upload_destination", read)
     task = asyncio.create_task(
         service.save(BotUploadPreferences(folder_path="/" + folder["id"]))
     )

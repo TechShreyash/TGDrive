@@ -57,6 +57,12 @@ Selected thumbnail and preload catalog rechecks share a process-local pacer to
 reduce competition with browsing. This is not a global database-operation cap
 or a reservation of capacity for owner requests.
 
+Blocking work runs in three separate groups of threads: 32 for database reads,
+disk and other short work, 4 for job and settings writes, and 2 for password
+hashing. Only one catalog write runs at a time, so waiting writes stay in
+their own group and do not hold up reads. MongoDB allows 40 connections to match.
+Threads and connections start only when they are needed.
+
 Run **one installation and one FastAPI worker per drive**. Background work runs
 inside that process without Redis or a separate task broker. Accepted server
 jobs continue without the browser while TGDrive stays running. Here, **durable**
@@ -73,8 +79,8 @@ modules from their owning package; package initializers do not load services.
 
 | Package | Responsibility |
 | --- | --- |
-| `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), security, errors and deployment policy |
-| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards and share links |
+| `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), worker threads (`workers.py`), volume check (`container_storage.py`), security, errors and deployment policy |
+| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`) and compression (`compression.py`) |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
 | `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
@@ -82,7 +88,7 @@ modules from their owning package; package initializers do not load services.
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
 | `recovery/` | Complete database backups, staged snapshots and website archive restore |
 | `replication/` | V2-only independent channel copies, metadata-only journal and recovery activation |
-| `observability/` | Resource metrics, traffic, history and performance endpoints (including staging/disk stats) |
+| `observability/` | Resource metrics, traffic, history, performance endpoints (including staging/disk stats) and time spent in the database, locks, threads and event loop (`server_timings.py`) |
 
 Frontend canonical seams live in `website/src/`: `app/location.ts` (URL/history sync),
 `shared/usePolledResource.ts` and `shared/useFreshnessClock.ts`, `features/files/driveListing.ts`
@@ -165,15 +171,29 @@ an uncertain acknowledgement, retrying with the same operation ID is safe.
 
 | Event | Behavior |
 | --- | --- |
-| Startup | Validate required MongoDB configuration and connectivity, acquire ownership, initialize a pristine database or load the existing catalog, start clients/jobs |
+| Startup | Open the web port with a starting page, validate required MongoDB configuration and connectivity, acquire ownership, initialize a pristine database or load the existing catalog, start clients/jobs |
 | Invalid/unreachable MongoDB | Reject startup; saved local recovery settings do not bypass database access |
 | Missing catalog with prior state | Preserve it for explicit owner recovery; never replace it with an empty drive |
-| Lost ownership | Stop admitting writes; repair and restart safely |
-| Shutdown | Persist interrupted work, stop tasks, release resources/ownership |
+| Lost ownership | Refuse writes, then stop so the restart policy starts a new process |
+| Shutdown | End media streams, persist interrupted work, stop writers, release database ownership, then close Telegram and local files |
 | Reinstall | Reuse the same MongoDB database and deployment identity |
 
 The ownership lease is a renewable lock that permits one installation to write. It
-renews in the background and is checked inside writes.
+renews in the background and is checked inside writes. A new process waits up to
+65 seconds for the previous one, both for this lease and for the lock on
+`DATA_DIR`. Until the drive is open, the container answers `/healthz` with
+`starting`, shows a page that reloads itself, and answers every other request
+with `503` and code `STARTING`: nobody can sign in or reach a share before
+ownership and recovery state are known. Saved sign-ins are read again after
+ownership is acquired.
+
+Slow Telegram logins do not keep the drive closed. After 10 seconds the catalog
+opens and the storage accounts keep connecting in the background. The Main Bot
+always starts in the background; bot imports begin once it is ready.
+
+A stop gives open requests 10 seconds. Media streams end after 2 seconds, and
+players ask for the rest from the next process. Ownership is released as soon as
+the last writer has stopped.
 Recovery of unfinished uploads still requires their local staged bytes.
 The reconnect loop retries Telegram startup when the storage connection or main
 bot is unavailable. A main bot lifecycle failure leaves the drive ready when

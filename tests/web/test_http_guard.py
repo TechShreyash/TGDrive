@@ -96,7 +96,7 @@ async def invoke(
 def make_guard(app: Any, limit: int = 16) -> tuple[Any, list[tuple[bytes, bytes]]]:
     sessions = SessionManager(b"s" * 48, 3600)
     guard = UploadGuardMiddleware(
-        app, sessions=sessions, upload_limit=limit, max_concurrent=1
+        app, sessions=sessions, upload_limit=limit, max_concurrent=lambda: 1
     )
     cookie = f"{SESSION_COOKIE}={sessions.create()}".encode()
     return guard, [(b"cookie", cookie)]
@@ -287,3 +287,41 @@ async def test_alt_svc_policy_passes_non_http_scope_and_messages_unchanged():
 
     await SecurityHeadersMiddleware(app, secure=True)(scope, receive, send)
     assert sent == [accept] and sent[0] is accept
+
+
+@pytest.mark.asyncio
+async def test_upload_limit_follows_the_setting_while_running():
+    limit = 1
+    active, release = 0, asyncio.Event()
+    two = asyncio.Event()
+
+    async def app(scope, receive, send):
+        nonlocal active
+        active += 1
+        if active == 2:
+            two.set()
+        await release.wait()
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    guard, headers = make_guard(app)
+    guard.max_concurrent = lambda: limit
+    uploads = [
+        asyncio.create_task(invoke(guard, headers=headers, chunks=[b"x"]))
+        for _ in range(2)
+    ]
+    try:
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert active == 1
+        limit = 2
+        uploads.append(
+            asyncio.create_task(invoke(guard, headers=headers, chunks=[b"x"]))
+        )
+        await asyncio.wait_for(two.wait(), 2)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert active == 2
+    finally:
+        release.set()
+    results = await asyncio.wait_for(asyncio.gather(*uploads), 5)
+    assert [messages[0]["status"] for messages, _ in results] == [200] * 3

@@ -38,7 +38,12 @@ Follow [Upgrade and rollback](#upgrade-and-rollback) before changing versions.
 
 Check **Connections** for Telegram access, **Backups** for database,
 disk and backups, and **Performance** for queues, caches and cooldowns.
-Queue times are estimates. `/health/ready` does not test a full file or public domain.
+Queue times are estimates.
+
+For an uptime monitor, watch `/health/ready`. It fails when MongoDB or Telegram is
+unavailable or the drive needs recovery. It does not test a full file or public
+domain. Docker watches `/healthz` instead, which only says that the server can show
+its pages, so an outage does not take the whole site offline.
 
 Accepted server jobs continue with the browser closed while TGDrive, MongoDB and
 Telegram stay available. A server can keep them running while your laptop is off.
@@ -111,10 +116,10 @@ recovery screen.
 
 </details>
 
-If a running instance has lost database ownership, restoring network access
-does not reclaim its lease or resume writes. Stop competing instances, restore
-MongoDB access and restart the same deployment once. Telegram transport repair
-does not remove this ownership fence.
+When another instance takes over the database, the older one refuses every
+change, logs the reason and stops. Its restart policy starts it again, and it
+waits for ownership like any new instance. If this repeats, two deployments use
+the same database: stop one of them.
 
 ## If someone changed the Telegram channel
 
@@ -469,6 +474,11 @@ connection protocol; a response header alone does not establish it.
 <summary>External proxies and existing custom rules</summary>
 
 Traefik can append its own advertisement, so the Compose middleware ensures the final edge response carries the policy. An external CDN/proxy must preserve it, range/length headers and streaming delivery. Avoid compression of byte-addressed responses; TGDrive supplies `Content-Encoding: identity`.
+
+TGDrive compresses its own interface files and API JSON with zstd or gzip, so a
+proxy does not need to. File, stream and range responses are never compressed.
+Interface files have a content hash in their names and are cached for a year
+(`immutable`); fonts are cached for 30 days, and pages are never stored.
 
 Remove temporary custom rules once the updated app/Compose supplies the policy. Redundant routers can break when domains/services change. Coolify watches dynamic files; main proxy Compose edits need restart and must be saved through its UI.
 

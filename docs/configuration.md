@@ -143,6 +143,11 @@ After editing Docker environment values, recreate the container or redeploy.
 Restarting the existing container alone does not load the edited values.
 Saved dashboard preferences still take precedence over startup defaults.
 
+| Variable | Use |
+| --- | --- |
+| `MONGODB_URI` | The private MongoDB address. |
+| `MONGODB_URI_FILE` | Path to a file that holds the address, such as a Docker secret. Used only when `MONGODB_URI` is empty. Startup waits up to 30 seconds for the file. |
+
 MongoDB is required for every deployment. Invalid configuration or failed
 database access stops startup; no local database is substituted. A pristine
 database is initialized automatically.

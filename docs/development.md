@@ -48,7 +48,7 @@ With private configuration and an existing drive:
 ```bash
 COOKIE_SECURE=false uv run --frozen python -m uvicorn tgdrive.web.app:create_app --factory \
   --host 127.0.0.1 --port 8000 --workers 1 \
-  --timeout-graceful-shutdown 45 --no-access-log
+  --timeout-graceful-shutdown 10 --no-access-log
 ```
 
 In another terminal:

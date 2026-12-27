@@ -22,6 +22,7 @@ from pymongo.errors import PyMongoError
 from telethon.errors import RpcCallFailError, ServerError, TimedOutError
 
 from tgdrive.core.concurrency import journalled, owned_worker
+from tgdrive.core.workers import write_thread
 from tgdrive.observability.log_descriptions import BOT_CHECK_MY_FILES
 from tgdrive.observability.owner_logs import TRANSFER_AREAS, Outcome, OwnerLogs
 from tgdrive.storage.mongo import DatabaseUnavailable
@@ -874,7 +875,7 @@ class TransferRegistry:
 
     async def _write(self, operation, *args, **kwargs):
         if self._mongo_backend is not None:
-            return await asyncio.to_thread(
+            return await write_thread(
                 self._mongo_backend.write, self._mongo, operation, *args, **kwargs
             )
         return await asyncio.to_thread(getattr(self._mongo, operation), *args, **kwargs)
