@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import ClientDisconnect
 
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import ResizableSemaphore
 from tgdrive.storage.demo_files import (
     check_path,
@@ -123,7 +124,7 @@ def build_transfers_router(
         runtime = context.runtime(request)
         limiter = getattr(runtime, "chunk_receivers", None)
         if limiter is None:
-            limiter = ResizableSemaphore(settings.max_concurrent_transfers)
+            limiter = ResizableSemaphore(sizing.transfer_slots(settings))
             if hasattr(runtime, "__dict__"):
                 runtime.chunk_receivers = limiter
         return limiter

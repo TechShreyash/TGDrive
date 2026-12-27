@@ -17,6 +17,8 @@ from argon2.exceptions import InvalidHashError
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, InitSettingsSource, SettingsConfigDict
 
+from tgdrive.core import sizing
+
 logger = logging.getLogger(__name__)
 _BOT_TOKEN_RE = re.compile(r"^[1-9][0-9]{4,14}:[A-Za-z0-9_-]{20,}$")
 # Conservative document cap in binary MiB; new uploads use it for every account.
@@ -29,6 +31,21 @@ _DEPLOYMENT_ONLY_SETTINGS = frozenset(
         "DATA_BACKING_CAPACITY_DIR",
         "CACHE_BACKING_CAPACITY_DIR",
         "MONGODB_URI_FILE",
+    }
+)
+# Chosen for the server that TGDrive runs on, so a copy saved with the drive on
+# another server, or before an upgrade of this one, must not bring them back.
+_SERVER_SIZED_SETTINGS = frozenset(
+    {
+        "CACHE_DISK_BYTES",
+        "CACHE_MEMORY_BYTES",
+        "CACHE_MIN_FREE_BYTES",
+        "MAX_CONCURRENT_TRANSFERS",
+        "MAX_FILE_SIZE",
+        "MIN_FREE_BYTES",
+        "PRELOAD_MAX_JOBS",
+        "STAGING_BUDGET_BYTES",
+        "TELEGRAM_MAX_QUEUE",
     }
 )
 # A MongoDB container on the same server can write the file a moment later.
@@ -89,7 +106,7 @@ def _should_restore_setting(name: str, configured: Mapping[str, object]) -> bool
     A configured plaintext owner password also takes precedence over a saved
     password hash, so credential rotation cannot revive the previous password.
     """
-    if name in _DEPLOYMENT_ONLY_SETTINGS:
+    if name in _DEPLOYMENT_ONLY_SETTINGS or name in _SERVER_SIZED_SETTINGS:
         return False
     if configured.get(name) not in (None, ""):
         return False
@@ -222,8 +239,9 @@ class Settings(BaseSettings):
         default=None, alias="TORRENT_PORT", ge=1024, le=65535
     )
     transfer_ttl_seconds: int = Field(default=3600, alias="TRANSFER_TTL_SECONDS", ge=60)
-    max_concurrent_transfers: int = Field(
-        default=2, alias="MAX_CONCURRENT_TRANSFERS", ge=1
+    # None follows the server's size; read it through sizing.transfer_slots.
+    max_concurrent_transfers: int | None = Field(
+        default=None, alias="MAX_CONCURRENT_TRANSFERS", ge=1
     )
 
     telegram_uploads_per_bot: int = Field(
@@ -238,7 +256,11 @@ class Settings(BaseSettings):
         default=48, alias="TELEGRAM_PARTS_PER_SECOND", ge=1
     )
     telegram_media_per_bot: int = Field(default=3, alias="TELEGRAM_MEDIA_PER_BOT", ge=1)
-    telegram_max_queue: int = Field(default=256, alias="TELEGRAM_MAX_QUEUE", ge=1)
+    telegram_max_queue: int = Field(
+        default_factory=lambda: sizing.current().media_queue,
+        alias="TELEGRAM_MAX_QUEUE",
+        ge=1,
+    )
     upload_split_mib: int = Field(default=2000, alias="UPLOAD_SPLIT_MIB", ge=0, le=2000)
     upload_limit_bytes_per_second: int | None = Field(
         default=None, ge=1024, le=2**53 - 1, strict=True
@@ -255,7 +277,9 @@ class Settings(BaseSettings):
     )
     protected_free_bytes: int | None = Field(default=None, ge=0, le=2**53 - 1)
     cache_memory_bytes: int = Field(
-        default=256 * 1024**2, alias="CACHE_MEMORY_BYTES", ge=0
+        default_factory=lambda: sizing.current().cache_bytes,
+        alias="CACHE_MEMORY_BYTES",
+        ge=0,
     )
     cache_disk_bytes: int = Field(default=10 * 1024**3, alias="CACHE_DISK_BYTES", ge=0)
     cache_min_free_bytes: int = Field(
@@ -265,7 +289,11 @@ class Settings(BaseSettings):
         default=86400, alias="CACHE_TTL_SECONDS", ge=60, le=2**53 - 1
     )
     auto_preload: bool = Field(default=True, alias="AUTO_PRELOAD")
-    preload_max_jobs: int = Field(default=2, alias="PRELOAD_MAX_JOBS", ge=1)
+    preload_max_jobs: int = Field(
+        default_factory=lambda: sizing.current().preload_jobs,
+        alias="PRELOAD_MAX_JOBS",
+        ge=1,
+    )
     timezone: str = Field(default="Asia/Kolkata", alias="TIMEZONE")
 
     @field_validator("timezone")
@@ -414,9 +442,9 @@ class Settings(BaseSettings):
             file_secret_settings,
         )
 
-    @field_validator("max_file_size", mode="before")
+    @field_validator("max_file_size", "max_concurrent_transfers", mode="before")
     @classmethod
-    def optional_file_size(cls, value):
+    def optional_number(cls, value):
         return None if value in ("", None) else value
 
     @field_validator(

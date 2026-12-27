@@ -157,7 +157,7 @@ Managed live resource values are not direct dashboard preferences. Environment
 variables seed startup. Saved owner ceilings bound the
 [governor](performance.md#automatic-tuning), which updates cache and staging
 budgets, free-space reserves and the file ceiling. Configured
-concurrency ceilings remain; preloads also stay within 4 jobs per CPU and 8 total. Per-account Telegram
+concurrency ceilings remain; preloads also stay within 4 jobs per CPU. Per-account Telegram
 cooldown/recovery is separate and survives resource-only updates.
 Pacing (`TELEGRAM_PARTS_PER_SECOND`) and queue size (`TELEGRAM_MAX_QUEUE`) keep
 their startup values. `CACHE_TTL_SECONDS` seeds disk retention; the saved
@@ -169,6 +169,9 @@ The managed variable names are `CACHE_MEMORY_BYTES`,
 `MAX_FILE_SIZE`, `STAGING_BUDGET_BYTES`, `MIN_FREE_BYTES`.
 `REMOTE_DOWNLOAD_CONCURRENCY` and `SLEEP_THRESHOLD` are still accepted but have no
 effect. Use `MAX_CONCURRENT_TRANSFERS` instead of the first one.
+`CACHE_MEMORY_BYTES`, `PRELOAD_MAX_JOBS` and `TELEGRAM_MAX_QUEUE` default to
+[sizes for the server](performance.md#sizes-for-your-server). A copy of these values
+saved with the drive is not used, because it may come from another server.
 `PATCH /api/v1/settings/performance` rejects those managed names with `422`.
 It also accepts the five nullable owner byte ceilings below, saved in MongoDB.
 `null` selects Auto. Values must be strict integers up to `2^53 - 1`; cache
@@ -177,10 +180,10 @@ memory must be at least 2 MiB.
 
 | JSON key | Auto | Scope |
 | --- | --- | --- |
-| `cache_memory_limit_bytes` | 256 MiB | Retained media payload in RAM; zero disables this retention tier |
-| `cache_disk_limit_bytes` | 10 GiB | Retained media payload on disk; zero disables this retention tier |
-| `staging_limit_bytes` | 16 GiB | Temporary staging and the logical-file ceiling |
-| `stream_memory_limit_bytes` | 256 MiB | Adaptive temporary stream buffers; separate from retained RAM and total process memory |
+| `cache_memory_limit_bytes` | [Follows the server](performance.md#sizes-for-your-server) | Retained media payload in RAM; zero disables this retention tier |
+| `cache_disk_limit_bytes` | A tenth of the disk, 10–100 GiB | Retained media payload on disk; zero disables this retention tier |
+| `staging_limit_bytes` | Half of the disk, at least 16 GiB | Temporary staging and the logical-file ceiling |
+| `stream_memory_limit_bytes` | [Follows the server](performance.md#sizes-for-your-server) | Adaptive temporary stream buffers; separate from retained RAM and total process memory |
 | `protected_free_bytes` | Larger of 1 GiB and 5% of each relevant filesystem | Extra TGDrive free-space floor; zero removes that floor |
 
 `cache_ttl_seconds` is a saved strict integer from **60** to **2^53 − 1**,
@@ -188,7 +191,8 @@ default **86400** (24 hours). It measures inactivity of disposable disk chunks;
 reads refresh expiry and space pressure can evict sooner. It does not change
 RAM retention, originals or protected recovery archives.
 
-GET returns authoritative `auto_resource_limits` and `auto_free_space_reserve`.
+GET returns authoritative `auto_resource_limits` and `auto_free_space_reserve`. The
+first also names the automatic number of transfers.
 Saves retain revision/ETag conflict checks (`409`) and rollback on apply failure.
 Reductions apply immediately; expansion may wait for the five-second governor
 pass. Lowering staging preserves unchanged/shrinking admitted claims, not new
@@ -209,12 +213,12 @@ Other owner choices are saved in MongoDB:
 | Variable | Default | Meaning and bounds |
 | --- | --- | --- |
 | `AUTO_PRELOAD` | true | Enable extra bounded warming after delivered original audio/video playback bytes. Explicit downloads and unclassified range clients stay within requested ranges. Disabling it leaves adaptive response read-ahead and manual **Preload file** available. |
-| `MAX_CONCURRENT_TRANSFERS` (`max_concurrent_transfers`) | 2 | Integer `1–8`. Live **Concurrent transfers** limit in **Settings → Transfer limits**; updates URL full-speed, torrent, upload, and chunk-receiver limits without restarting while `BackgroundAdmission` pressure scaling stays active. |
+| `MAX_CONCURRENT_TRANSFERS` (`max_concurrent_transfers`) | Automatic: one for each CPU core, 2–32 | Integer `1–64`; empty or `null` is automatic. A saved 2 from v2.3 or older also becomes automatic, because those versions saved their default. Live **Concurrent transfers** limit in **Settings → Transfer limits**; updates URL full-speed, torrent, upload, and chunk-receiver limits without restarting while `BackgroundAdmission` pressure scaling stays active. |
 | `UPLOAD_SPLIT_MIB` | 2000 | TGDrive's default and maximum document size for every account, including Premium. Explicit 1–2000 values choose a smaller part size; 0 also uses 2000 MiB. Persisted plans keep their original boundaries. |
 | `TIMEZONE` | Asia/Kolkata | Installation-wide display timezone for owner and public dates/share expiry. Use a valid IANA name; the default is Asia/Kolkata (UTC+05:30). |
 
 RAM includes the asynchronous disk-write backlog. Active responses have a separate
-adaptive transient payload budget with a 32 MiB baseline, or less under a lower
+adaptive transient payload budget. It starts at a sixteenth of the ceiling and at least 32 MiB, or less under a lower
 ceiling or memory pressure, and a 2 MiB floor. Foreground waits and measured
 headroom can permit growth within the saved ceiling; unknown memory does not
 permit growth. Transport/server buffers are outside these budgets.
@@ -358,7 +362,7 @@ or [change the limits](configuration.md#transfer-limits).
 | Variable | Default | Validation and behavior |
 | --- | --- | --- |
 | `UPLOAD_SESSION_TTL_SECONDS` | 86400 | Integer at least 60; incomplete receipt idle lifetime in seconds, refreshed after each committed chunk. There is no declared upper bound in configuration. |
-| `MAX_CONCURRENT_TRANSFERS` | 2 | Integer at least 1 in env; clamped to `1–8` when seeding the live **Concurrent transfers** setting (`max_concurrent_transfers`) in **Settings → Transfer limits**. Bounds URL full-speed downloads, torrent imports, uploads, and chunk receivers via separate limiters so slow peers do not occupy local upload-preparation slots. It does not cap Telegram uploads across bots. |
+| `MAX_CONCURRENT_TRANSFERS` | Automatic | Empty, or an integer of at least 1; at most 64 is used when seeding the live **Concurrent transfers** setting (`max_concurrent_transfers`) in **Settings → Transfer limits**. Bounds URL full-speed downloads, torrent imports, uploads, and chunk receivers via separate limiters so slow peers do not occupy local upload-preparation slots. It does not cap Telegram uploads across bots. |
 | `TRANSFER_TTL_SECONDS` | 3600 | Integer, at least 60; terminal jobs become eligible for cleanup on admission or explicit pruning. Compact server-transfer history is kept separately; files are unaffected. |
 
 New documents use at most **2000 MiB (2,097,152,000 bytes)** for every account,
@@ -432,7 +436,7 @@ Public-looking addresses that only a cloud platform answers are rejected too.
 | `TGDRIVE_AUTO_SECRETS` | Standard Compose sets true in the container environment. Generates a missing `SESSION_SECRET` once for a new drive in persistent DATA_DIR. It never generates `ENCRYPTION_KEY`; existing drives must reuse their original secrets. |
 | `DATA_BACKING_CAPACITY_DIR` | Optional absolute path to an existing empty directory on the verified backing filesystem for `DATA_DIR`; deployment-only, not restored from backups. |
 | `CACHE_BACKING_CAPACITY_DIR` | Equivalent backing probe for `CACHE_DIR`; configure separately for distinct backing filesystems. |
-| `TGDRIVE_MEMORY_LIMIT` | Compose interpolation only; defaults to `2g`. Docker stops the app if it needs more memory. [Choose a size](hosting.md#choose-a-server-size). |
+| `TGDRIVE_MEMORY_LIMIT`, `MONGODB_MEMORY_LIMIT` | Compose interpolation only, for example `2g`. The default is no limit. TGDrive and the MongoDB cache of `compose.mongodb.yaml` size themselves for the limit. [Choose a size](hosting.md#choose-a-server-size). |
 | `MONGODB_PASSWORD`, `MONGODB_ROOT_PASSWORD` | Used only with `compose.mongodb.yaml`: the passwords of TGDrive's account and of the MongoDB administrator. Set both before the first start and keep them. MongoDB keeps the first values, so TGDrive cannot connect after a change. [MongoDB on the same server](setup.md#mongodb-on-the-same-server). |
 | `TGDRIVE_RESTART_POLICY` | Compose interpolation only. Laptop override defaults to no, hosted/server mode to unless-stopped. Choose deliberately; restart policies do not restart a running container merely because it is unhealthy. |
 | --workers | Must remain 1. This is a launch argument, not an environment feature for scaling the drive. |

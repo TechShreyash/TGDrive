@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import journalled
 from tgdrive.core.workers import write_thread
 from tgdrive.settings.managed_settings import SettingsProblem
@@ -32,7 +33,8 @@ class PerformancePreferences(BaseModel):
     auto_preload: bool = True
     preload_max_jobs: int = Field(default=2, ge=1)
     remote_download_concurrency: int = Field(default=2, ge=1)
-    max_concurrent_transfers: int = Field(default=2, ge=1, le=8)
+    # None follows the server's size.
+    max_concurrent_transfers: int | None = Field(default=None, ge=1, le=64)
     telegram_upload_pipeline: int = Field(default=4, ge=1)
     telegram_request_limit: int = Field(default=8, ge=1)
     telegram_parts_per_second: int = Field(default=48, ge=1)
@@ -61,10 +63,7 @@ class PerformancePreferences(BaseModel):
         return value
 
     def cache_policy(self):
-        from tgdrive.media.media_policy import (
-            AUTO_STREAM_MEMORY_LIMIT_BYTES,
-            MediaCachePolicy,
-        )
+        from tgdrive.media.media_policy import MediaCachePolicy
 
         return MediaCachePolicy(
             disk_max_bytes=self.cache_disk_bytes,
@@ -75,7 +74,7 @@ class PerformancePreferences(BaseModel):
             auto_preload=self.auto_preload,
             scratch_max_bytes=self.stream_memory_limit_bytes
             if self.stream_memory_limit_bytes is not None
-            else AUTO_STREAM_MEMORY_LIMIT_BYTES,
+            else sizing.current().stream_bytes,
         )
 
 
@@ -86,15 +85,25 @@ class PerformanceSettings:
         initial.update(
             {key: getattr(settings, key) for key in initial if hasattr(settings, key)}
         )
-        initial["max_concurrent_transfers"] = max(
-            1, min(8, int(getattr(settings, "max_concurrent_transfers", 2)))
-        )
+        transfers = getattr(settings, "max_concurrent_transfers", None)
+        self._transfers_from_environment = transfers is not None
+        initial["max_concurrent_transfers"] = transfers and min(64, transfers)
         initial["max_file_size"] = (
             settings.max_file_size or settings.staging_budget_bytes
         )
         self.value = PerformancePreferences.model_validate(initial)
         self._lock = asyncio.Lock()
         self._loaded = False
+        self._sizes = sizing.current()
+        from tgdrive.core.governor import automatic_limits
+
+        # The governor replaces these when it has measured the disks.
+        self.automatic_limits = automatic_limits({})
+
+    @property
+    def outgrown(self) -> bool:
+        """The server's size changed since these settings were applied."""
+        return self._sizes != sizing.current()
 
     def _read(self):
         backend = self.runtime.mongo
@@ -105,6 +114,11 @@ class PerformanceSettings:
 
             # Resource values are the governor's; ignore any saved copies.
             raw = {k: v for k, v in raw.items() if k not in MANAGED}
+            if raw.get("max_concurrent_transfers") == 2 and not (
+                row.get("sized") or self._transfers_from_environment
+            ):
+                # Up to v2.3 every save stored the default of 2, chosen or not.
+                del raw["max_concurrent_transfers"]
         return (
             PerformancePreferences.model_validate(self.value.model_dump() | raw)
             if raw is not None
@@ -115,12 +129,17 @@ class PerformanceSettings:
         from tgdrive.core.governor import MANAGED
 
         document = {k: v for k, v in value.model_dump().items() if k not in MANAGED}
+        if document["max_concurrent_transfers"] is None and (
+            not self._transfers_from_environment
+        ):
+            # Older versions cannot read an empty value; keep a downgrade possible.
+            del document["max_concurrent_transfers"]
         backend = self.runtime.mongo
         backend.write(
             backend.db.settings,
             "replace_one",
             {"_id": "performance-preferences"},
-            {"_id": "performance-preferences", "document": document},
+            {"_id": "performance-preferences", "document": document, "sized": True},
             upsert=True,
         )
 
@@ -140,7 +159,7 @@ class PerformanceSettings:
             while not directory.exists():
                 directory = directory.parent
             measurements = await asyncio.to_thread(measure, directory, media)
-        values = constrain(values, values, measurements)
+        values = constrain(values, values, self.automatic_limits, measurements)
         value = PerformancePreferences.model_validate(values)
         changed = {
             key
@@ -148,8 +167,11 @@ class PerformanceSettings:
             if getattr(self.settings, key, None) != item
             or getattr(self.value, key) != item
         }
+        sizes = sizing.current()
+        everything = not self._loaded or sizes != self._sizes
         for key, item in values.items():
             setattr(self.settings, key, item)
+        slots = sizing.transfer_slots(self.settings)
         if not self._loaded or changed.intersection(
             {
                 "telegram_upload_pipeline",
@@ -185,14 +207,10 @@ class PerformanceSettings:
         ):
             set_limit = getattr(limiter, "set_limit", None)
             if callable(set_limit):
-                set_limit(value.max_concurrent_transfers)
+                set_limit(slots)
         archive_slots = getattr(manager, "_archive_slots", None)
         if archive_slots is not None:
-            from tgdrive.transfers.manager import ARCHIVE_JOB_LIMIT
-
-            archive_slots.set_limit(
-                min(ARCHIVE_JOB_LIMIT, value.max_concurrent_transfers)
-            )
+            archive_slots.set_limit(sizing.archive_slots(self.settings))
         remote = getattr(manager, "remote", None) or getattr(
             self.runtime, "remote", None
         )
@@ -201,11 +219,11 @@ class PerformanceSettings:
             remote.min_free_bytes = value.min_free_bytes
             scheduler = getattr(remote, "scheduler", None)
             if scheduler is not None and (
-                not self._loaded or "max_concurrent_transfers" in changed
+                everything or "max_concurrent_transfers" in changed
             ):
-                await scheduler.configure(value.max_concurrent_transfers)
+                await scheduler.configure(slots)
         if pool is None or not hasattr(pool, "__dict__"):
-            self.value = value
+            self.value, self._sizes = value, sizes
             return
         for method, key in (
             ("set_media_per_bot", "telegram_media_per_bot"),
@@ -242,7 +260,7 @@ class PerformanceSettings:
                 set_media_cache_for(pool, cache)
             cache.deferred_writes = True
             self.runtime.preloads = PreloadManager(pool, cache=cache, policy=policy)
-        elif not self._loaded or changed.intersection(
+        elif everything or changed.intersection(
             {
                 "cache_memory_bytes",
                 "cache_disk_bytes",
@@ -254,7 +272,7 @@ class PerformanceSettings:
             }
         ):
             await manager.reconfigure(policy)
-        self.value = value
+        self.value, self._sizes = value, sizes
 
     async def initialize(self):
         async with self._lock:
@@ -285,12 +303,7 @@ class PerformanceSettings:
 
     async def snapshot(self):
         await self.initialize()
-        from tgdrive.core.governor import (
-            AUTO_FREE_SPACE_RESERVE,
-            AUTO_RESOURCE_LIMITS,
-            MANAGED,
-        )
-        from tgdrive.media.media_policy import AUTO_STREAM_MEMORY_LIMIT_BYTES
+        from tgdrive.core.governor import AUTO_FREE_SPACE_RESERVE, MANAGED
 
         return {
             key: value
@@ -298,9 +311,10 @@ class PerformanceSettings:
             if key not in MANAGED
         } | {
             "revision": self.etag(),
-            "auto_resource_limits": dict(AUTO_RESOURCE_LIMITS)
+            "auto_resource_limits": self.automatic_limits
             | {
-                "stream_memory_limit_bytes": AUTO_STREAM_MEMORY_LIMIT_BYTES,
+                "stream_memory_limit_bytes": sizing.current().stream_bytes,
+                "max_concurrent_transfers": sizing.current().transfers,
             },
             "auto_free_space_reserve": dict(AUTO_FREE_SPACE_RESERVE),
             "defaults": {

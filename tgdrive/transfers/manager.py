@@ -17,6 +17,7 @@ from weakref import WeakValueDictionary
 import aiofiles
 from fastapi import UploadFile
 
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import ResizableSemaphore, journalled, owned_worker
 from tgdrive.core.config import Settings
 from tgdrive.core.errors import (
@@ -55,8 +56,6 @@ logger = logging.getLogger(__name__)
 _worker = owned_worker
 _CHUNK_SIZE = 1024 * 1024
 _UPLOAD_CLEANUP_TIMEOUT = 1.0
-# Each archive job may use a full core and 512 MiB, so more settings never help.
-ARCHIVE_JOB_LIMIT = 2
 _MEDIA_ATTRIBUTES = (
     "document",
     "video",
@@ -181,11 +180,10 @@ class TransferManager:
         self._check_upload_allowed = check_upload_allowed
         self.cache_dir = settings.resolved_cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self._semaphore = ResizableSemaphore(settings.max_concurrent_transfers)
-        self._torrent_slots = ResizableSemaphore(settings.max_concurrent_transfers)
-        self._archive_slots = ResizableSemaphore(
-            min(ARCHIVE_JOB_LIMIT, settings.max_concurrent_transfers)
-        )
+        slots = sizing.transfer_slots(settings)
+        self._semaphore = ResizableSemaphore(slots)
+        self._torrent_slots = ResizableSemaphore(slots)
+        self._archive_slots = ResizableSemaphore(sizing.archive_slots(settings))
         self._pending_staging: dict[str, int] = {}
         self._bot_receipt_locks: WeakValueDictionary[str, asyncio.Lock] = (
             WeakValueDictionary()

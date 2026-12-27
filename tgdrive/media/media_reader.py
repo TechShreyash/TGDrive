@@ -10,6 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from tgdrive.core import sizing
 from tgdrive.core.system_resources import memory_snapshot
 from tgdrive.media.block_cache import BlockCache
 from tgdrive.media.block_index import (
@@ -17,12 +18,7 @@ from tgdrive.media.block_index import (
 )
 from tgdrive.media.media_cache import DiskMediaCache, disk_call
 from tgdrive.media.media_metadata import RecentMessages
-from tgdrive.media.media_policy import (
-    AUTO_STREAM_MEMORY_LIMIT_BYTES,
-    STREAM_MEMORY_BASELINE_BYTES,
-    MediaCachePolicy,
-    merge_ranges,
-)
+from tgdrive.media.media_policy import MediaCachePolicy, merge_ranges
 from tgdrive.media.media_scheduler import (
     MediaPriority,
     MediaPriorityScope,
@@ -135,7 +131,7 @@ class _PayloadCache(BlockCache):
 
 def _effective_memory(configured):
     """Clamp retained bytes to a quarter of available host/container memory."""
-    available = memory_snapshot()["available_bytes"]
+    available = memory_snapshot(stream_headroom=True)["stream_available_bytes"]
     return max(0, configured if available is None else min(configured, available // 4))
 
 
@@ -251,7 +247,7 @@ class MediaReadCache:
         self.effective_memory_bytes = _effective_memory(self.policy.memory_max_bytes)
         self.scratch = _ScratchBudget(
             _effective_memory(
-                min(STREAM_MEMORY_BASELINE_BYTES, self.policy.scratch_max_bytes)
+                min(sizing.current().stream_start_bytes, self.policy.scratch_max_bytes)
             )
         )
         self._stream_last_pressure = self._capacity_clock()
@@ -289,7 +285,7 @@ class MediaReadCache:
         )
         self._demand_idle = asyncio.Event()
         self._demand_idle.set()
-        self._background_slots = asyncio.Semaphore(2)
+        self._background_slots = asyncio.Semaphore(sizing.current().background_reads)
         self._foreground = {}
         self._fill_priorities: dict[Any, MediaPriorityScope] = {}
         self._active_keys = {}
@@ -436,7 +432,7 @@ class MediaReadCache:
         )
         current = self.scratch.limit * BLOCK
         ceiling = max(2 * BLOCK, self.policy.scratch_max_bytes)
-        baseline = min(ceiling, STREAM_MEMORY_BASELINE_BYTES)
+        baseline = min(ceiling, sizing.current().stream_start_bytes)
         waiting = (
             self.scratch.foreground_waiters > 0
             and self.scratch.used >= self.scratch.limit
@@ -453,7 +449,9 @@ class MediaReadCache:
         reason = "owner_ceiling" if current > ceiling else self._stream_reason
         if available is None:
             target, reason = min(target, baseline), "memory_unknown"
-        elif available < max(STREAM_MEMORY_BASELINE_BYTES, (limit or 0) // 10):
+        elif available < max(
+            sizing.current().stream_start_bytes, min((limit or 0) // 10, 2048 * BLOCK)
+        ):
             target = min(target, max(2 * BLOCK, available // (12 * BLOCK) * BLOCK))
             reason = "memory_pressure"
         elif (
@@ -467,7 +465,7 @@ class MediaReadCache:
             # new capacity, without refunding bytes already held into headroom.
             target = min(
                 ceiling,
-                current + STREAM_MEMORY_BASELINE_BYTES,
+                current + sizing.current().stream_start_bytes,
                 current + available // (12 * BLOCK) * BLOCK,
             )
             if waiting:
@@ -578,7 +576,10 @@ class MediaReadCache:
                 and self.policy.disk_max_bytes > 0
                 and not self._closed
             ):
-                budget = min(16 * BLOCK, self.effective_memory_bytes // 4)
+                budget = min(
+                    max(16 * BLOCK, self.effective_memory_bytes // 16),
+                    self.effective_memory_bytes // 4,
+                )
                 if (
                     self.deferred_writes
                     and self._pending_bytes + len(payload) <= budget
@@ -759,12 +760,12 @@ class MediaReadCache:
                 "active_streams": self._active_streams,
                 "baseline_bytes": min(
                     max(2 * BLOCK, self.policy.scratch_max_bytes),
-                    STREAM_MEMORY_BASELINE_BYTES,
+                    sizing.current().stream_start_bytes,
                 ),
                 "owner_limit_bytes": getattr(
                     self.storage_settings, "stream_memory_limit_bytes", None
                 ),
-                "automatic_limit_bytes": AUTO_STREAM_MEMORY_LIMIT_BYTES,
+                "automatic_limit_bytes": sizing.current().stream_bytes,
                 "reason": self._stream_reason,
                 "sampled_at": self._stream_sampled_at,
                 "sample_age_seconds": max(

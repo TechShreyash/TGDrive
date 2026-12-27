@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import ResizableSemaphore, journalled, owned_worker
 from tgdrive.core.errors import DriveError
 from tgdrive.core.security import safe_name
@@ -72,7 +73,7 @@ class ResumableUploads:
                 self._terminal_expiry[row["_id"]] = row["purge_at"].timestamp()
         # Held contexts and waiting tasks own locks; idle entries retain no lock.
         self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-        self.slots = ResizableSemaphore(settings.max_concurrent_transfers)
+        self.slots = ResizableSemaphore(sizing.transfer_slots(settings))
         self._creation_lock = asyncio.Lock()
         self._pending: dict[str, dict[str, Any]] = {}
         self._reconcile_finished()

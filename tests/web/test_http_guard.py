@@ -96,7 +96,7 @@ async def invoke(
 def make_guard(app: Any, limit: int = 16) -> tuple[Any, list[tuple[bytes, bytes]]]:
     sessions = SessionManager(b"s" * 48, 3600)
     guard = UploadGuardMiddleware(
-        app, sessions=sessions, upload_limit=limit, max_concurrent=lambda: 1
+        app, sessions=sessions, upload_limit=lambda: limit, max_concurrent=lambda: 1
     )
     cookie = f"{SESSION_COOKIE}={sessions.create()}".encode()
     return guard, [(b"cookie", cookie)]

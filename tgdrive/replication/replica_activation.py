@@ -873,7 +873,11 @@ def _restored_settings(settings, value, rows):
     }
     for filename, policy in credentials["preferences"].items():
         identity = filename.removesuffix(".json")
-        result[identity] = {"_id": identity, "document": policy}
+        # Keep the other fields of the row, such as who chose its sizes.
+        result[identity] = result.get(identity, {}) | {
+            "_id": identity,
+            "document": policy,
+        }
     document = dict(result.get("bootstrap", {}).get("document", {}))
     document.update(
         {

@@ -222,6 +222,10 @@ class ResizableSemaphore:
         return self._limit
 
     @property
+    def waiting(self) -> int:
+        return len(self._waiters)
+
+    @property
     def _value(self) -> int:
         return max(0, self._limit - self._active)
 

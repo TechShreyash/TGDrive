@@ -684,6 +684,6 @@ def test_cache_and_scratch_use_shared_effective_memory(
 
     monkeypatch.setattr(
         "tgdrive.media.media_reader.memory_snapshot",
-        lambda: {"available_bytes": available},
+        lambda **_options: {"stream_available_bytes": available},
     )
     assert _effective_memory(1024) == expected

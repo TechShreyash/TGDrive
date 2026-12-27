@@ -933,6 +933,20 @@ def test_recovery_restores_mongo_policies_and_keeps_previous_connections_disable
     assert not _apply(settings)
 
 
+def test_restored_preferences_keep_the_other_fields_of_their_row(settings):
+    """The row says whether the owner chose its sizes or an old version saved them."""
+    from tgdrive.replication.replica_activation import _restored_settings
+
+    manifest = {"candidate": with_saved_settings(settings), "settings_revision": 1}
+    row = {"_id": "performance-preferences", "document": {}, "sized": True}
+    restored = {
+        item["_id"]: item for item in _restored_settings(settings, manifest, [row])
+    }
+    result = restored["performance-preferences"]
+    assert result["sized"] is True
+    assert result["document"]["timezone"] == "UTC"
+
+
 def test_mongo_activation_restores_only_saved_domain_preferences(settings, monkeypatch):
     settings, backend, _value = mongo_settings(settings, monkeypatch)
     value = with_saved_settings(settings)

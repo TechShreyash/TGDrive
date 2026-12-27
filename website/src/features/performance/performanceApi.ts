@@ -15,7 +15,8 @@ export function resourceBytes(bytes: number) {
 export interface PerformancePolicy {
     timezone: string;
     auto_preload: boolean;
-    max_concurrent_transfers: number;
+    /** Empty follows the size of the server. */
+    max_concurrent_transfers: number | null;
     upload_split_mib: number;
     cache_ttl_seconds?: number;
     stream_memory_limit_bytes?: number | null;
@@ -35,6 +36,7 @@ export interface PerformancePreferences extends PerformancePolicy {
         cache_memory_limit_bytes: number;
         staging_limit_bytes: number;
         stream_memory_limit_bytes?: number;
+        max_concurrent_transfers?: number;
     };
     auto_free_space_reserve?: { minimum_bytes: number; fraction: number };
 }
@@ -64,15 +66,6 @@ export const numericPreferences: {
         help: "Expires after inactivity. Default: 24 hours (1 day). Reusing a chunk refreshes expiry; space pressure may evict it sooner.",
     },
     {
-        key: "max_concurrent_transfers",
-        label: "Concurrent transfers",
-        unit: 1,
-        min: 1,
-        max: 8,
-        appDefault: 2,
-        help: "Simultaneous URL downloads, torrent imports, and upload slots. Applies immediately without restarting.",
-    },
-    {
         key: "upload_split_mib",
         label: "File split size (MiB)",
         unit: 1,
@@ -84,6 +77,7 @@ export const numericPreferences: {
     },
 ];
 export type ResourceLimitKey =
+    | "max_concurrent_transfers"
     | "cache_disk_limit_bytes"
     | "cache_memory_limit_bytes"
     | "stream_memory_limit_bytes"
@@ -101,8 +95,18 @@ export const resourceLimits: {
     category: "cache" | "transfers";
     zeroMode?: "disabled" | "none";
     min?: number;
+    max?: number;
     advanced?: boolean;
 }[] = [
+    {
+        key: "max_concurrent_transfers",
+        label: "Concurrent transfers",
+        unit: 1,
+        unitLabel: "transfers",
+        min: 1,
+        max: 64,
+        category: "transfers",
+    },
     {
         key: "cache_disk_limit_bytes",
         label: "Media disk cache",
@@ -169,7 +173,6 @@ export function performanceCategoryKeys(
         ...(category === "cache"
             ? ["auto_preload" as const, "cache_ttl_seconds" as const]
             : [
-                  "max_concurrent_transfers" as const,
                   "upload_split_mib" as const,
                   ...speedLimits.map((item) => item.key),
               ]),
@@ -274,6 +277,7 @@ export function performanceChanges(
         unitLabel,
         zeroMode,
         min = 0,
+        max = Infinity,
     } of resourceLimits) {
         const { mode, value } = draft[key];
         let converted: number | null;
@@ -287,21 +291,30 @@ export function performanceChanges(
                 !Number.isFinite(amount) ||
                 amount <= 0 ||
                 amount < min ||
+                amount > max ||
+                (unit === 1 && !Number.isInteger(amount)) ||
                 !Number.isSafeInteger(converted) ||
                 converted <= 0
             )
                 throw new Error(
-                    min > 0
+                    unit === 1
                         ? label +
-                              " must be at least " +
+                              " must be a whole number between " +
                               min +
-                              " " +
-                              unitLabel +
+                              " and " +
+                              max +
                               "."
-                        : label +
-                              " must be a positive limit in " +
-                              unitLabel +
-                              ".",
+                        : min > 0
+                          ? label +
+                            " must be at least " +
+                            min +
+                            " " +
+                            unitLabel +
+                            "."
+                          : label +
+                            " must be a positive limit in " +
+                            unitLabel +
+                            ".",
                 );
         } else throw new Error("Choose a valid mode for " + label + ".");
         if (converted !== (saved[key] ?? null)) changes[key] = converted;
@@ -448,6 +461,14 @@ export interface AccountPerformance {
         download_bytes?: number;
     } | null;
 }
+/** Programs outside the server process, such as FFmpeg, and their memory. */
+export interface HelperMemory {
+    running: number;
+    waiting: number;
+    waiting_for: "line" | "helpers" | "memory" | null;
+    reserved_bytes: number;
+    budget_bytes: number;
+}
 export interface PerformanceSnapshot {
     reported_at?: number;
     management_stats?: StagingDiskStats;
@@ -478,6 +499,20 @@ export interface PerformanceSnapshot {
         measurements?: { sampled_at?: number };
         values: Record<string, number>;
         reasons: Record<string, string>;
+        server?: {
+            cores: number | null;
+            memory_bytes: number | null;
+            memory_shared: boolean;
+        };
+        sizes?: {
+            io_threads: number;
+            transfers: number;
+            previews: number;
+            archive_jobs: number;
+        };
+        helpers?: HelperMemory;
+        torrents?: HelperMemory;
+        limited_by?: string[];
     } | null;
     traffic?: TrafficSample & {
         started_at: number;

@@ -24,6 +24,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
+from tgdrive.core import sizing
 from tgdrive.observability.server_timings import MeasuredWriteLock
 
 
@@ -90,7 +91,7 @@ class MongoBackend:
                 connectTimeoutMS=5000,
                 socketTimeoutMS=10000,
                 timeoutMS=15000,
-                maxPoolSize=40,  # Every worker thread and the heartbeat.
+                maxPoolSize=sizing.current().database_connections,
                 minPoolSize=0,
                 retryWrites=True,
                 retryReads=True,
@@ -372,6 +373,8 @@ def bootstrap_values(settings: Any) -> dict[str, Any]:
             "DEMO_ADMIN_PASSWORD",
             "DEMO_ADMIN_PASSWORD_HASH",
             "ADMIN_PASSWORD",
+            # Belongs to the server, and older versions refuse an empty value.
+            "MAX_CONCURRENT_TRANSFERS",
             "managed_revision",
             "managed_client_ids",
             "managed_client_labels",

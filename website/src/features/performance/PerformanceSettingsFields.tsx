@@ -127,7 +127,9 @@ export function ResourceLimitField({
             : saved?.auto_resource_limits?.[definition.key];
     const automaticLabel =
         typeof automatic === "number"
-            ? "Automatic ceiling: " +
+            ? (definition.unit === 1
+                  ? "Automatic for this server: "
+                  : "Automatic ceiling: ") +
               (automatic / definition.unit).toLocaleString() +
               " " +
               definition.unitLabel
@@ -150,12 +152,14 @@ export function ResourceLimitField({
                 <SettingHelp label={definition.label}>
                     <p>
                         {definition.key === "stream_memory_limit_bytes"
-                            ? "A ceiling for temporary shared stream buffers, separate from retained RAM cache and total process memory. Automatic sizing starts around 32 MiB or lower and grows only with observed foreground waits and verified headroom. Unknown memory does not cause growth. Owned reservations drain safely after a lower ceiling."
+                            ? "A ceiling for temporary shared stream buffers, separate from retained RAM cache and total process memory. Automatic sizing starts at a small part of the ceiling and grows only with observed foreground waits and verified headroom. Unknown memory does not cause growth. Owned reservations drain safely after a lower ceiling."
                             : definition.key === "protected_free_bytes"
                               ? "Space left free on the reported media-cache and upload volumes. It is separate from outstanding upload reservations. In Docker or a VM, the visible volume may differ from the physical host."
-                              : definition.key === "staging_limit_bytes"
-                                ? "Uploads, imports and archives reserve this temporary disk space. Lowering the limit preserves existing reservations; new work must fit."
-                                : "Disposable media copies retained for future reads. Automatic selects a resource-based ceiling; custom sets your ceiling; disabled stops retention in this tier. Originals remain in Telegram. Memory cache is part of server RAM."}
+                              : definition.key === "max_concurrent_transfers"
+                                ? "Simultaneous URL downloads, torrent imports, and upload slots. Automatic follows the CPU cores of the server. Applies immediately without restarting."
+                                : definition.key === "staging_limit_bytes"
+                                  ? "Uploads, imports and archives reserve this temporary disk space. Lowering the limit preserves existing reservations; new work must fit."
+                                  : "Disposable media copies retained for future reads. Automatic selects a resource-based ceiling; custom sets your ceiling; disabled stops retention in this tier. Originals remain in Telegram. Memory cache is part of server RAM."}
                     </p>
                 </SettingHelp>
                 <p id={"limit-help-" + definition.key}>
@@ -167,9 +171,11 @@ export function ResourceLimitField({
                             ? "No additional TGDrive free-space reserve."
                             : definition.key === "protected_free_bytes"
                               ? "Minimum free space on media-cache and upload volumes."
-                              : "Maximum " +
-                                definition.unitLabel +
-                                "; automatic tuning may use less."}
+                              : definition.unit === 1
+                                ? "Maximum number at the same time."
+                                : "Maximum " +
+                                  definition.unitLabel +
+                                  "; automatic tuning may use less."}
                 </p>
             </div>
             <div className="configuration-value resource-limit-controls">
@@ -211,11 +217,18 @@ export function ResourceLimitField({
                 {value.mode === "custom" && (
                     <NumberInput
                         aria-label={
-                            definition.label + " (" + definition.unitLabel + ")"
+                            definition.unit === 1
+                                ? definition.label
+                                : definition.label +
+                                  " (" +
+                                  definition.unitLabel +
+                                  ")"
                         }
                         min={definition.min ?? 0}
+                        max={definition.max}
+                        allowDecimal={definition.unit !== 1}
                         allowNegative={false}
-                        step={definition.unitLabel === "MiB" ? 1 : 0.25}
+                        step={definition.unitLabel === "GiB" ? 0.25 : 1}
                         suffix={" " + definition.unitLabel}
                         required
                         disabled={demoMode || busy}

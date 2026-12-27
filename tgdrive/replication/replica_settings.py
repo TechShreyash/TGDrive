@@ -43,6 +43,14 @@ def _performance_defaults(settings):
     return defaults
 
 
+def _portable(model, value):
+    policy = model.model_validate(value).model_dump()
+    if policy.get("max_concurrent_transfers", 1) is None:
+        # Automatic. TGDrive 2.3 and older can only read a number or no value.
+        del policy["max_concurrent_transfers"]
+    return policy
+
+
 def collect_credentials(settings, runtime):
     """Capture saved application policies, never deployment paths or DB URI.
 
@@ -82,7 +90,7 @@ def collect_credentials(settings, runtime):
                 raw = BotUploadPreferences().model_dump()
         if model is PerformancePreferences:
             raw = _performance_defaults(settings) | raw
-        preferences[filename] = model.model_validate(raw).model_dump()
+        preferences[filename] = _portable(model, raw)
     credentials["preferences"] = preferences
     return credentials
 
@@ -126,7 +134,7 @@ def credentials_from_snapshot(settings, records):
     }
     for filename, model in POLICIES.items():
         value = defaults[filename] | rows.get(filename.removesuffix(".json"), {})
-        credentials["preferences"][filename] = model.model_validate(value).model_dump()
+        credentials["preferences"][filename] = _portable(model, value)
     validate_recovery_settings(credentials)
     return credentials
 

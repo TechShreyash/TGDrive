@@ -132,6 +132,29 @@ def test_captured_recovery_policies_ignore_later_live_policy_changes(
     assert collect_credentials(configured, runtime) != original
 
 
+def test_an_automatic_number_of_transfers_is_left_out_of_recovery_files(
+    tmp_path, mongo_backend
+):
+    """Older versions of TGDrive can read a number or nothing, but no empty value."""
+    configured = settings(tmp_path)
+    runtime = SimpleNamespace(mongo=mongo_backend)
+
+    def policy(credentials):
+        validate_recovery_settings(credentials)
+        return credentials["preferences"]["performance-preferences.json"]
+
+    automatic = collect_credentials(configured, runtime)
+    assert "max_concurrent_transfers" not in policy(automatic)
+    row = {
+        "_id": "performance-preferences",
+        "document": {"max_concurrent_transfers": None},
+    }
+    assert credentials_from_snapshot(configured, {"settings": [row]}) == automatic
+    row["document"]["max_concurrent_transfers"] = 5
+    chosen = credentials_from_snapshot(configured, {"settings": [row]})
+    assert policy(chosen)["max_concurrent_transfers"] == 5
+
+
 @pytest.mark.parametrize("raw", [{"cache_memory_bytes": -1}, {"unknown": 1}])
 def test_canonical_defaults_do_not_mask_invalid_saved_resource_values(
     tmp_path, mongo_backend, raw
