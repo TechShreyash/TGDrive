@@ -513,7 +513,7 @@ class ReplicaRecovery:
 
         Returns True when a candidate was saved for one-click restore and False
         only after a usable storage channel expressly reports no pin.
-        An incomplete or unrecognized check raises.
+        An incomplete or unrecognized check raises; the caller records it.
         """
         from tgdrive.replication.replica_transport import ReplicaTransportError
 
@@ -552,8 +552,6 @@ class ReplicaRecovery:
                 return await self.save_discovery(bundle, channel, token, key)
             except ReplicaTransportError as error:
                 if error.retry_after:
-                    await worker(replica._record_failure, error, startup_discovery=True)
-                    await worker(self.check_recovery_wait)
                     raise
                 if pinned is not None:
                     pin_error = error
@@ -568,7 +566,7 @@ class ReplicaRecovery:
                 "No storage bot is configured to verify the Telegram backup pin.",
                 "REPLICA_ACCESS",
             )
-        raise (await worker(replica._record_failure, last, startup_discovery=True))
+        raise last
 
     async def save_discovery(self, bundle, channel, token, key) -> bool:
         replica = self._replica

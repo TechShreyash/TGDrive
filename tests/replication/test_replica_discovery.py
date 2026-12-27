@@ -363,15 +363,17 @@ async def test_discovery_flood_wait_stops_other_bots_and_keeps_retry_time(tmp_pa
         replica.factory = lambda settings, access: RateLimitedDiscovery(
             remote, settings, access
         )
-        with pytest.raises(SettingsProblem, match="retry time") as skipped:
+        with pytest.raises(ReplicaTransportError, match="requested a pause") as paused:
             await replica.discover_backup()
+        # The caller records it, as at startup.
+        replica._record_failure(paused.value, startup_discovery=True)
 
         error = replica.status()["error"]
         assert error["code"] == "REPLICA_FLOOD_WAIT"
         assert error["retry_at"] > time.time()
-        replica._record_failure(skipped.value)
-        with pytest.raises(SettingsProblem, match="retry time"):
+        with pytest.raises(SettingsProblem, match="retry time") as skipped:
             await replica.discover_backup()
+        replica._record_failure(skipped.value, startup_discovery=True)
 
         assert replica.status()["error"] == error
         assert replica.journal.get("candidate") is None
@@ -564,7 +566,9 @@ async def test_discovery_stops_at_real_legacy_drive_json_marker(tmp_path):
         with pytest.raises(ReplicaTransportError) as error:
             await replica.discover_backup()
         assert error.value.code == "LEGACY_BACKUP_REQUIRES_UPGRADE"
+        replica._record_failure(error.value, startup_discovery=True)
         assert replica.status()["error"]["code"] == error.value.code
+        assert replica.backup_search_pause() is None, "Only the owner can help"
         assert replica.journal.get("candidate") is None
         assert remote.messages == before
         assert not list(configured.resolved_data_dir.glob(".replica-discover-*"))
