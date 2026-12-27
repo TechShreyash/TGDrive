@@ -41,7 +41,7 @@ async function deviceUpload() {
         const method = options.method || "GET";
         requests.push(method + " " + url);
         if (url === "/api/v1/jobs") return Response.json({ jobs });
-        if (url === "/health/live") {
+        if (url === "/healthz") {
             if (!reachable) throw new TypeError("Failed to fetch");
             return Response.json({ status: "ok" });
         }

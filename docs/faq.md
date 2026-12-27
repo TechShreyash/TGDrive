@@ -53,9 +53,9 @@ updated files. [Upload files or folders](guides/upload.md)
 
 ### Can I resume an interrupted upload?
 
-You can resume a browser upload while the same TGDrive process is running. After
-the server restarts, files it had received completely continue by themselves. Start
-a new upload for files that show **Failed**. [Recover an interrupted upload](guides/upload.md#recover-an-interrupted-upload)
+Yes, also after the server restarts. Keep the tab open, and the upload continues by
+itself. If you closed it, choose the same file again in **Transfers** within 24 hours.
+Start a new upload for files that show **Failed**. [Recover an interrupted upload](guides/upload.md#recover-an-interrupted-upload)
 
 ## Previews and sharing
 

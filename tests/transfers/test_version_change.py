@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -26,6 +27,7 @@ from tests.transfers.test_restart_points import (
     finish,
     restart_from,
 )
+from tgdrive.transfers import uploads as uploads_module
 from tgdrive.transfers.tasks import TransferStatus
 
 PREVIOUS = (
@@ -137,6 +139,43 @@ async def test_update_finishes_or_reports_the_work_of_the_previous_version(
         if index == 0:
             moments += backend.moments
     assert len(moments) > 12
+
+
+async def test_update_continues_an_upload_that_was_still_arriving(
+    tmp_path, monkeypatch
+):
+    moment, contents = previous_work()
+    monkeypatch.setattr(uploads_module, "CHUNK_SIZE", 10)
+    content = b"0123456789abcdefghijABCDEFGHIJ"
+    # The previous version saved each position after the disk had its bytes.
+    [data] = [
+        row["data"]
+        for row in moment.rows["receipts"]
+        if row["data"]["name"] == "receiving.bin"
+    ]
+    assert data["state"] == "receiving" and data["total_size"] == len(content)
+    first = {
+        "offset": 0,
+        "size": 10,
+        "sha256": hashlib.sha256(content[:10]).hexdigest(),
+    }
+    data.update(offset=10, checksums=[first], expires_at=time.time() + 60)
+    moment.staged[data["id"] + ".part"] = content[:15]
+    process = await restart_from(
+        monkeypatch, tmp_path / "updated", moment, telegram=StoppingTelegram()
+    )
+    try:
+        assert (await process.uploads.inspect(data["id"]))["offset"] == 10
+        for offset in (10, 20):
+            await process.uploads.append(
+                data["id"], offset, content[offset : offset + 10]
+            )
+        await process.uploads.complete(data["id"])
+        await finish(process)
+        process.telegram.messages.pop(900)
+        assert_exact(process, contents | {"receiving.bin": content})
+    finally:
+        await process.close()
 
 
 async def test_previous_version_can_read_every_saved_state(

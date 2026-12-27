@@ -62,6 +62,10 @@ export interface DeviceLockPort {
         work: () => Promise<T>,
         signal?: AbortSignal,
     ): Promise<T>;
+    /** Lets other tabs see that this one is open, until it closes or crashes. */
+    holdTab?(id: string): void;
+    /** Undefined when that tab is not open. `closed` ends together with it. */
+    watchTab?(id: string): Promise<{ closed: Promise<void> } | undefined>;
 }
 
 export interface RecoveryStoragePort {
@@ -84,6 +88,8 @@ export const defaultRecoveryStoragePort: RecoveryStoragePort = {
     removeItem: (key) => localStorage.removeItem(key),
 };
 
+const tabLock = (id: string) => "tgdrive.upload-tab:" + id;
+
 export const defaultDeviceLockPort: DeviceLockPort = {
     available: () => Boolean(globalThis.navigator?.locks),
     run<T>(
@@ -102,5 +108,22 @@ export const defaultDeviceLockPort: DeviceLockPort = {
             { signal },
             work,
         );
+    },
+    holdTab(id) {
+        globalThis.navigator?.locks
+            ?.request(tabLock(id), () => new Promise<void>(() => {}))
+            .catch(() => {});
+    },
+    async watchTab(id) {
+        const locks = globalThis.navigator?.locks;
+        const { held } = (await locks?.query()) ?? {};
+        if (!held?.some((lock) => lock.name === tabLock(id))) return;
+        // The browser grants this once the other tab is gone.
+        const closed = locks.request(
+            tabLock(id),
+            { mode: "shared" },
+            async () => {},
+        );
+        return { closed };
     },
 };

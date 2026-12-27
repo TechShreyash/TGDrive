@@ -447,14 +447,40 @@ again. The staged file must still have the accepted size and checksum. If it is
 missing or changed, that upload is **Failed** and needs a fresh upload; the others
 continue.
 
-A tab that still has a file whose bytes had not all arrived starts that upload again
+An upload that is still arriving continues after a restart as well. Its saved offset
+names only bytes that the disk confirmed before the save:
+
+- A planned stop flushes every unfinished upload and saves its exact offset, for up to
+  10 seconds.
+- While bytes arrive, the disk confirms them at least every 64 MiB, and the offset is
+  saved every 10 seconds. After a crash the browser therefore sends about 10 seconds
+  again, at any speed. Files up to 32 MiB skip this: after a crash they start again
+  from their first byte.
+- When TGDrive opens, it cuts the staged file to the saved offset and counts its space
+  before it admits other work. The first request for the receipt then compares the kept
+  bytes with their chunk checksums, once.
+- If the disk refuses a flush, the offset returns to the last confirmed byte, because
+  the system reports lost bytes only once.
+- If the staged file is missing, shorter, changed or expired, the receipt ends as
+  **Failed**.
+
+The saved offset can be behind the one that the browser knows. `HEAD` returns the
+server's offset, and a chunk with another offset gets `UPLOAD_OFFSET_CHANGED`, so the
+tab reads the offset, checks its file against the kept checksums and goes on.
+
+A tab whose receipt ended starts that upload again
 itself: it reads the ended receipt's job, accepts a completed one, and otherwise sends
 the file again with a new receipt, the same destination and the same folder upload. It
 does so at most three times per file, then waits for **Retry**. The replaced failed job
-is hidden in that browser; the server keeps it in the history.
+is hidden in that browser. Other devices show it as sent again once the server has the
+whole file.
 
-TGDrive saves only what this needs. A receipt is saved when it opens, about once a
-minute while bytes arrive, and when it ends. A job is saved when it is created,
+Each saved row names the tab that has the file, and that tab holds a Web Lock for as
+long as it is open. Other tabs show such rows as **Uploading in another tab**, with
+their saved progress. They ask for the original file only after that tab is closed.
+
+TGDrive saves only what this needs. A receipt is saved when it opens, every 10 seconds
+while a long upload arrives, at a planned stop, and when it ends. A job is saved when it is created,
 before each message can be published, after each part of a file with several parts,
 when it must wait for a provider, and when it ends. Stages and byte counts between
 those points are shown from memory. A database error while a job runs is temporary:
@@ -463,7 +489,8 @@ MongoDB answers.
 
 | TGDrive stops | After the restart |
 | --- | --- |
-| While the browser is still sending bytes | The upload is **Failed**, its staging is reclaimed, and the file must be sent again |
+| While the browser is still sending bytes | The upload waits for the browser and continues at its saved offset |
+| While the browser is still sending bytes, and the staged file is lost or damaged | The upload is **Failed**, its staging is reclaimed, and the file must be sent again |
 | After the upload was accepted | The upload continues and stores the file once |
 | After the file is in the catalog | The upload is **Completed** |
 | After the upload had failed | It keeps its error, its staged bytes and **Retry**; a lost connection is tried again |
@@ -548,8 +575,9 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   `Retry-After`. Unfinished browser batches have no count quota; finished browser history retains at most 30 tasks / 2,000 rows while keeping unresolved tasks.
 - A network error, HTTP 408/502/503/504/520–530 or a 404 without TGDrive's JSON
   error pauses every device upload. Files stay queued while the browser asks
-  `/health/live` after 2, 4, 8, 15 and then every 30 seconds, and at once when the
-  browser reports a connection. The queue continues after the first reply.
+  `/healthz` after 2, 4, 8, 15 and then every 30 seconds, and at once when the
+  browser reports a connection. The queue continues once the drive is open, however
+  long that takes.
 - One file retries those failures, HTTP 401, and for a known receipt HTTP 500 and
   `UPLOAD_OFFSET_CHANGED`, for about four minutes without further confirmed byte
   progress. Delays grow from 2 to 60 seconds, respecting a longer `Retry-After`.
@@ -590,7 +618,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
   They are uploaded again when Telegram reports them missing or expired.
 - Confirmed documents survive restart. Retries, and accepted uploads that continue
   after a restart, use the saved acknowledgements. An open
-  tab sends a file again whose bytes had not all arrived.
+  tab continues a file whose bytes had not all arrived.
 - File finalization does not wait for an encrypted snapshot. Completed catalog
   entries cannot be cancelled as unsent media.
 
@@ -604,7 +632,7 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Destination moved | Follow stable folder ID |
 | Receiving destination trashed | Keep receiving, but refuse to complete; restore or cancel |
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
-| Upload ended by restart before all bytes arrived | Keep its failed history, until the browser has sent the file again as a new upload. Permanent deletion of its destination can proceed. |
+| Upload ended by a restart that lost its bytes | Keep its failed history, until the browser has sent the file again as a new upload. Permanent deletion of its destination can proceed. |
 | Cancel after adding to the catalog was tried | Keep the Telegram messages. A restore point may list them. |
 | Database persistence fails | Retain staged bytes and remote identities, then try again |
 | URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |

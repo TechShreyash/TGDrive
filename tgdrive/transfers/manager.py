@@ -1316,5 +1316,10 @@ class TransferManager:
         await self.registry.acknowledge_deletion(record.id)
 
     async def close(self) -> None:
-        await self.registry.shutdown()
-        await self.remote.close()
+        uploads = getattr(self, "uploads", None)
+        try:
+            if uploads is not None:
+                await uploads.save_progress()
+        finally:
+            await self.registry.shutdown()
+            await self.remote.close()
