@@ -23,6 +23,7 @@ from bson.errors import InvalidDocument
 
 from tgdrive.core.errors import CorruptStoreError
 from tgdrive.recovery.recovery_file import (
+    NewerRecoveryFile,
     decode_recovery_object,
     validate_catalog_record,
 )
@@ -47,6 +48,30 @@ MAX_TOKEN_BYTES = MAX_VALUE_BYTES
 MAX_VALUE_ITEMS = 65_536
 MAX_NESTING = 128
 READ_BYTES = 64 * 1024
+# A part that Telegram no longer has still needs a message ID in a restored
+# catalog. These stand-ins lie far above any real channel message, so opening
+# the file reports a missing part and can never show another file's bytes.
+MISSING_MESSAGE_TOP = 2**31 - 1
+MISSING_MESSAGE_FLOOR = 2**31 - 2**24
+PREVIEW_FIELDS = ("poster", "thumbnail", "storyboard")
+# Every version 2 file holds these. Collections added later are optional.
+_FIRST_COLLECTIONS = frozenset(
+    {
+        "catalog",
+        "nodes",
+        "shares",
+        "operations",
+        "deletions",
+        "preparations",
+        "settings",
+        "identities",
+        "sessions",
+        "jobs",
+        "receipts",
+        "bot_folders",
+        "backups",
+    }
+)
 _BSON_OPTIONS = CodecOptions(tz_aware=True)
 _REQUIRED = {
     "format",
@@ -75,6 +100,7 @@ CREATE TABLE messages (node TEXT NOT NULL, message INTEGER NOT NULL,
     PRIMARY KEY(node, message));
 CREATE INDEX source_messages ON messages(message);
 CREATE TABLE mappings (source INTEGER PRIMARY KEY, destination INTEGER UNIQUE);
+CREATE TABLE missing (source INTEGER PRIMARY KEY, stand_in INTEGER UNIQUE);
 CREATE TABLE shares (id TEXT PRIMARY KEY, node TEXT NOT NULL, hash TEXT UNIQUE);
 CREATE TABLE operations (id TEXT PRIMARY KEY, node TEXT UNIQUE);
 CREATE TABLE deletions (id TEXT PRIMARY KEY, root TEXT, active INTEGER,
@@ -92,6 +118,41 @@ CREATE TABLE metadata (key TEXT PRIMARY KEY, value BLOB NOT NULL);
 
 class RecoveryResourceLimit(ValueError):
     """JSON admission exceeded a bounded decoder resource allowance."""
+
+
+def is_missing_message(message_id) -> bool:
+    return message_id >= MISSING_MESSAGE_FLOOR
+
+
+def missing_stand_in(index) -> int:
+    """Return the message ID that replaces the ``index``-th missing part."""
+    stand_in = MISSING_MESSAGE_TOP - index
+    if stand_in < MISSING_MESSAGE_FLOOR:
+        raise ValueError("Too many files are missing in Telegram to list")
+    return stand_in
+
+
+def relocate_file(node, locate):
+    """Return a node at the message IDs ``locate`` gives, without changing it.
+
+    A missing preview is left out, because TGDrive can draw a new one. A missing
+    file part keeps a stand-in, so the owner still sees which file it was.
+    """
+    if node["kind"] != "file":
+        return node
+    moved = {**node, "message_id": locate(node["message_id"])}
+    if node.get("parts"):
+        moved["parts"] = [
+            {**part, "message_id": locate(part["message_id"])} for part in node["parts"]
+        ]
+    for key in PREVIEW_FIELDS:
+        if node.get(key):
+            message = locate(node[key]["message_id"])
+            if is_missing_message(message):
+                del moved[key]
+            else:
+                moved[key] = {**node[key], "message_id": message}
+    return moved
 
 
 def _pack(value):
@@ -273,7 +334,7 @@ def _node(db, row, budget):
     if row["kind"] == "file":
         messages = [row["message_id"]]
         messages.extend(part["message_id"] for part in row.get("parts") or [])
-        for key in ("poster", "thumbnail", "storyboard"):
+        for key in PREVIEW_FIELDS:
             if row.get(key):
                 messages.append(row[key]["message_id"])
         _write_many(
@@ -366,8 +427,10 @@ def _database(parser, db, budget):
         event, name = parser.next()
         if event == "end_map":
             break
-        if event != "map_key" or name in seen or name not in COLLECTIONS:
-            raise ValueError("Duplicate or unknown recovery collection")
+        if event != "map_key" or name in seen:
+            raise ValueError("Duplicate or invalid recovery collection")
+        if name not in COLLECTIONS:
+            raise NewerRecoveryFile
         seen.add(name)
         parser.expect("start_array")
         while True:
@@ -375,8 +438,24 @@ def _database(parser, db, budget):
             if first[0] == "end_array":
                 break
             _record(db, name, parser.value(first), budget)
-    if seen != set(COLLECTIONS):
+    if not seen >= _FIRST_COLLECTIONS:
         raise ValueError("Missing recovery collection")
+
+
+def _missing(parser, db, budget):
+    """Store the messages that had no copy when this backup was made."""
+    parser.expect("start_array")
+    index = 0
+    while True:
+        first = parser.next()
+        if first[0] == "end_array":
+            return
+        source = parser.value(first)
+        if type(source) is not int or not 0 < source <= (1 << 63) - 1:
+            raise ValueError("Invalid missing recovery message")
+        budget.check(64)
+        db.execute("INSERT INTO missing VALUES(?,?)", (source, missing_stand_in(index)))
+        index += 1
 
 
 def _replica(parser, db, budget):
@@ -390,13 +469,17 @@ def _replica(parser, db, budget):
         event, name = parser.next()
         if event == "end_map":
             break
-        if event != "map_key" or name in seen or name not in {"channel", "messages"}:
+        if event != "map_key" or name in seen:
             raise ValueError("Duplicate or invalid recovery replica field")
+        if name not in {"channel", "messages", "missing"}:
+            raise NewerRecoveryFile
         seen.add(name)
         if name == "channel":
             channel = parser.value()
             if type(channel) is not int or not -(1 << 63) <= channel < 0:
                 raise ValueError("Invalid recovery replica channel")
+        elif name == "missing":
+            _missing(parser, db, budget)
         else:
             parser.expect("start_map")
             while True:
@@ -417,7 +500,7 @@ def _replica(parser, db, budget):
                 db.execute(
                     "INSERT INTO mappings VALUES(?,?)", (int(source), destination)
                 )
-    if seen != {"channel", "messages"}:
+    if not seen >= {"channel", "messages"}:
         raise ValueError("Missing recovery replica field")
     return {"channel": channel}
 
@@ -535,6 +618,8 @@ def _validate_deletions(db, budget):
 def _validate(db, header, budget):
     from tgdrive.recovery.recovery_file import _TOKEN, _credentials
 
+    if type(header["version"]) is int and header["version"] > 2:
+        raise NewerRecoveryFile
     if (
         header["format"] != "tgdrive-backup"
         or type(header["version"]) is not int
@@ -563,15 +648,19 @@ def _validate(db, header, budget):
     if header["replica"] is not None:
         if header["replica"]["channel"] == catalog["storage_channel_id"]:
             raise ValueError("Recovery replica channel must differ from its source")
-        if (
-            db.execute(
+        # Each catalog message is either copied or listed as missing, never both.
+        if any(
+            db.execute(query + " LIMIT 1").fetchone()
+            for query in (
                 "SELECT 1 FROM messages m LEFT JOIN mappings p ON p.source=m.message "
-                "WHERE p.source IS NULL LIMIT 1"
-            ).fetchone()
-            or db.execute(
+                "LEFT JOIN missing x ON x.source=m.message "
+                "WHERE p.source IS NULL AND x.source IS NULL",
                 "SELECT 1 FROM mappings p LEFT JOIN messages m ON m.message=p.source "
-                "WHERE m.message IS NULL LIMIT 1"
-            ).fetchone()
+                "WHERE m.message IS NULL",
+                "SELECT 1 FROM missing x LEFT JOIN messages m ON m.message=x.source "
+                "WHERE m.message IS NULL",
+                "SELECT 1 FROM missing x JOIN mappings p ON p.source=x.source",
+            )
         ):
             raise ValueError("Recovery mapping does not match catalog messages")
     db.execute("INSERT INTO metadata VALUES('header',?)", (_pack(header),))
@@ -584,6 +673,13 @@ class StagedSnapshot:
     def __init__(self, path):
         self.path = Path(path)
         with closing(self._connect()) as db:
+            # An index staged by an earlier release has no list of missing files.
+            self._lists_missing = (
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='missing'"
+                ).fetchone()
+                is not None
+            )
             self.header = _unpack(
                 db.execute("SELECT value FROM metadata WHERE key='header'").fetchone()[
                     0
@@ -652,35 +748,71 @@ class StagedSnapshot:
             for (raw,) in cursor:
                 yield _unpack(raw)
 
+    @staticmethod
+    def _copy(db, source_id):
+        row = db.execute(
+            "SELECT destination FROM mappings WHERE source=?", (int(source_id),)
+        ).fetchone()
+        return row[0] if row else None
+
     def mapping(self, source_id):
         with closing(self._connect()) as db:
-            row = db.execute(
-                "SELECT destination FROM mappings WHERE source=?", (int(source_id),)
-            ).fetchone()
-        if row is None:
+            copy = self._copy(db, source_id)
+        if copy is None:
             raise KeyError(source_id)
-        return row[0]
+        return copy
 
     def _check_channel(self, channel):
         if channel is not None and self.header["replica"] != {"channel": channel}:
             raise ValueError("Requested channel has no validated recovery mapping")
 
-    @staticmethod
-    def _remap_node(db, row, channel):
-        if channel is not None and row["kind"] == "file":
+    def _locate(self, db, source_id):
+        copy = self._copy(db, source_id)
+        if copy is None and self._lists_missing:
+            row = db.execute(
+                "SELECT stand_in FROM missing WHERE source=?", (int(source_id),)
+            ).fetchone()
+            copy = row[0] if row else None
+        if copy is None:
+            raise KeyError(source_id)
+        return copy
 
-            def remap(identity):
-                return db.execute(
-                    "SELECT destination FROM mappings WHERE source=?", (identity,)
-                ).fetchone()[0]
+    def copied_documents(self, documents_in):
+        """Yield (source, destination, size) for every document with a copy."""
+        with closing(self._connect()) as db, closing(self.nodes()) as nodes:
+            for node in nodes:
+                if node["kind"] != "file":
+                    continue
+                for row in documents_in(node):
+                    copy = self._copy(db, row["message_id"])
+                    if copy is not None:
+                        yield row["message_id"], copy, row["size"]
 
-            row["message_id"] = remap(row["message_id"])
-            for part in row.get("parts") or []:
-                part["message_id"] = remap(part["message_id"])
-            for key in ("poster", "thumbnail", "storyboard"):
-                if row.get(key):
-                    row[key]["message_id"] = remap(row[key]["message_id"])
-        return row
+    def copied(self):
+        """Yield each catalog message with its confirmed copy in the replica."""
+        with (
+            closing(self._connect()) as db,
+            closing(
+                db.execute("SELECT source,destination FROM mappings ORDER BY source")
+            ) as cursor,
+        ):
+            yield from cursor
+
+    def missing(self):
+        """Yield the catalog messages that have no copy in the replica."""
+        if not self._lists_missing:
+            return
+        with (
+            closing(self._connect()) as db,
+            closing(db.execute("SELECT source FROM missing ORDER BY source")) as cursor,
+        ):
+            for (source,) in cursor:
+                yield source
+
+    def _remap_node(self, db, row, channel):
+        if channel is None:
+            return row
+        return relocate_file(row, lambda message: self._locate(db, message))
 
     def nodes(self, channel=None):
         self._check_channel(channel)
@@ -688,22 +820,20 @@ class StagedSnapshot:
             for row in rows:
                 yield self._remap_node(db, row, channel)
 
-    def node_after(self, sequence=0, channel=None):
-        """Read one node without carrying a SQLite cursor between worker threads."""
+    def nodes_after(self, sequence=0, channel=None, *, limit=1):
+        """Read some nodes without carrying a SQLite cursor between worker threads."""
         _strict_int(sequence, "sequence")
         self._check_channel(channel)
         with closing(self._connect()) as db:
-            with closing(
-                db.execute(
-                    "SELECT sequence,document FROM documents WHERE collection='nodes' "
-                    "AND sequence>? ORDER BY sequence LIMIT 1",
-                    (sequence,),
-                )
-            ) as cursor:
-                found = cursor.fetchone()
-            if found is None:
-                return None
-            return found[0], self._remap_node(db, _unpack(found[1]), channel)
+            found = db.execute(
+                "SELECT sequence,document FROM documents WHERE collection='nodes' "
+                "AND sequence>? ORDER BY sequence LIMIT ?",
+                (sequence, limit),
+            ).fetchall()
+            return [
+                (position, self._remap_node(db, _unpack(raw), channel))
+                for position, raw in found
+            ]
 
 
 def stage_snapshot(
@@ -738,12 +868,10 @@ def stage_snapshot(
                     event, name = parser.next()
                     if event == "end_map":
                         break
-                    if (
-                        event != "map_key"
-                        or name in seen
-                        or name not in _REQUIRED | {"recovery_token"}
-                    ):
-                        raise ValueError("Duplicate or unknown recovery envelope field")
+                    if event != "map_key" or name in seen:
+                        raise ValueError("Duplicate or invalid recovery envelope field")
+                    if name not in _REQUIRED | {"recovery_token"}:
+                        raise NewerRecoveryFile
                     seen.add(name)
                     if name == "database":
                         _database(parser, db, budget)
