@@ -283,6 +283,20 @@ def test_direct_visitor_mutations_reject_before_catalog_or_job_changes(visitor, 
                 "client_request_id": "forbidden-demo-url-upload",
             },
         ),
+        "links": (
+            "POST",
+            "/api/v1/transfers/links",
+            {
+                "kind": "url",
+                "path": child_path,
+                "links": [
+                    {
+                        "url": "https://example.com/no.bin",
+                        "client_request_id": "forbidden-demo-links",
+                    }
+                ],
+            },
+        ),
         "move-in": (
             "POST",
             "/api/v1/nodes/move",

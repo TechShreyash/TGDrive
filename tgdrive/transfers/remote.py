@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from email.message import Message
 from functools import partial as bind
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
-from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+from typing import TYPE_CHECKING, Any, Protocol, cast
+from urllib.parse import SplitResult, unquote, urljoin, urlsplit, urlunsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
@@ -305,6 +305,13 @@ def staged_name(name: str) -> str:
     return shorten_name(
         name, MAX_STAGED_NAME_BYTES, length=lambda text: len(os.fsencode(text))
     )
+
+
+def _literal_address(host: str) -> str | None:
+    try:
+        return str(ipaddress.ip_address(host.split("%", 1)[0]))
+    except ValueError:
+        return None
 
 
 def safe_filename(
@@ -870,7 +877,8 @@ class RemoteClient:
 
         raise AssertionError("redirect loop exhausted unexpectedly")
 
-    async def _validate_url(self, url: str) -> str:
+    def check_url(self, url: str) -> SplitResult:
+        """Refuse a link that needs no name lookup to be known as unusable."""
         if not isinstance(url, str) or not url:
             raise UnsafeRemoteURL("remote URL must be a non-empty string")
         if any(ord(character) < 0x20 for character in url):
@@ -884,26 +892,28 @@ class RemoteClient:
         if not parsed.hostname:
             raise UnsafeRemoteURL("remote URL must include a hostname")
         try:
-            port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+            _ = parsed.port
         except ValueError as error:
             raise UnsafeRemoteURL("remote URL has an invalid port") from error
 
-        host = parsed.hostname
-        try:
-            literal = ipaddress.ip_address(host.split("%", 1)[0])
-        except ValueError:
+        if (literal := _literal_address(parsed.hostname)) is None:
             try:
-                host.encode("idna")
+                parsed.hostname.encode("idna")
             except UnicodeError as error:
                 raise UnsafeRemoteURL("remote hostname is invalid") from error
+        elif not self.allow_private and address_is_forbidden(literal):
+            raise UnsafeRemoteURL("remote URL uses a non-public IP address")
+        return parsed
+
+    async def _validate_url(self, url: str) -> str:
+        parsed = self.check_url(url)
+        host = cast(str, parsed.hostname)
+        if _literal_address(host) is None:
             resolver = self._resolver
             if resolver is None:
-                raise RuntimeError("remote resolver was not initialized") from None
+                raise RuntimeError("remote resolver was not initialized")
+            port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
             await resolver.resolve(host, port, socket.AF_UNSPEC)
-        else:
-            if not self.allow_private and address_is_forbidden(str(literal)):
-                raise UnsafeRemoteURL("remote URL uses a non-public IP address")
-
         return urlunsplit(
             (
                 parsed.scheme.lower(),

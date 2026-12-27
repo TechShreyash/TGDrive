@@ -683,6 +683,7 @@ All routes are **Owner** `POST`.
 | --- | --- | --- |
 | `/api/getFileInfoFromUrl` | `{"url"}` | Name, size (`-1` unknown), content type |
 | `/api/v1/transfers/url` | `url`, `path`, `filename`, `singleThreaded`, `client_request_id` | Job `id` |
+| `/api/v1/transfers/links` | `kind`, `path`, `links`, `singleThreaded`, `select_files` | [One result for each link](#import-several-links-at-once) |
 | `/api/v1/transfers/requests/lookup` | `{"client_request_id"}` | Job snapshot |
 | `/api/v1/transfers/cancel` | `id` or `client_request_id`, not both | Cancellation snapshot |
 | `/api/startFileDownloadFromUrl` | `url`, `path`, `filename`, `singleThreaded`, `client_request_id` | Compatibility adapter for `/api/v1/transfers/url` |
@@ -707,6 +708,57 @@ cancelled start cannot be retried with that same request ID. These intents are
 process-local, not durable across restarts. Once you have a job ID, retain it
 and inspect the job after interruption; cancellation cannot undo an already
 committed upload.
+
+A start that failed before a job was made, such as during a database outage, can
+be sent again with the same request ID.
+
+### Import several links at once
+
+`POST /api/v1/transfers/links` (**Owner**) starts 1 to 100 imports for one
+folder with a single database write. Each link becomes its own job.
+
+```json
+{
+  "kind": "url",
+  "path": "/",
+  "singleThreaded": false,
+  "links": [
+    {"url": "https://example.com/a.zip", "client_request_id": "import-0001-000001"},
+    {"url": "http://192.168.1.10/b.zip", "client_request_id": "import-0001-000002"}
+  ]
+}
+```
+
+- `kind` is `url` or `torrent`. `singleThreaded` applies to every `url` link and
+  `select_files` to every `torrent` link. File names cannot be chosen here.
+- Every link needs its own `client_request_id`. The routes for one link know the
+  same IDs, so a request whose answer was lost can be sent again without a
+  second import.
+- The body can have up to 2 MiB. A link can have up to 16,384 characters.
+
+`results` has one entry for each link, in the same order:
+
+```json
+{
+  "status": "ok",
+  "results": [
+    {"client_request_id": "import-0001-000001", "status": 200, "id": "…", "data": {}},
+    {"client_request_id": "import-0001-000002", "status": 422, "code": "INVALID_LINK",
+     "error": "Remote URL uses a non-public IP address"}
+  ]
+}
+```
+
+| `status` | `code` | Meaning |
+| --- | --- | --- |
+| `200` | | The job `id` and its snapshot in `data` |
+| `409` | `REQUEST_CONFLICT`, `REQUEST_IN_PROGRESS` | The ID was cancelled, belongs to another import, or is still being accepted |
+| `422` | `INVALID_LINK` | The link can never work. Host names are checked later, in the job |
+| `429` | `TRANSFER_LIMIT_REACHED` | Too many unfinished transfers. Links at the end are left out first |
+| `503` | `REQUEST_LIMIT_REACHED` | Too many recent import requests |
+
+Problems that concern the whole request, such as a missing folder or a paused
+drive, return the usual HTTP error and start nothing.
 
 ## Torrent imports
 

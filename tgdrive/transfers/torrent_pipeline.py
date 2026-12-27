@@ -82,32 +82,48 @@ async def start_torrent(
     destination: str,
     select_files: bool = False,
 ) -> TransferRecord:
-    from tgdrive.transfers.torrent import TorrentError, available, validate_source
+    from tgdrive.transfers.torrent import validate_source
 
     validate_source(source)
-    if not available():
-        raise TorrentError(
-            "Torrent imports need aria2c on the server. "
-            "Install aria2 or update the TGDrive Docker image."
-        )
+    require_engine()
     if manager._check_upload_allowed is not None:
         await _worker(manager._check_upload_allowed)
     binding = await _worker(manager.store.upload_destination, destination)
     record = await manager.registry.create(
         "torrent_metadata",
-        context=dict(
-            kind="torrent",
-            source_kind="torrent",
-            source=source,
-            name="Torrent import",
-            destination=binding["path"],
-            destination_id=binding["id"],
-            select_files=select_files,
-        ),
+        context=torrent_context(binding, source, select_files=select_files),
     )
+    spawn_torrent(manager, record)
+    return record
+
+
+def require_engine() -> None:
+    from tgdrive.transfers.torrent import TorrentError, available
+
+    if not available():
+        raise TorrentError(
+            "Torrent imports need aria2c on the server. "
+            "Install aria2 or update the TGDrive Docker image."
+        )
+
+
+def torrent_context(
+    binding: dict[str, str], source: str, *, select_files: bool
+) -> dict[str, Any]:
+    return dict(
+        kind="torrent",
+        source_kind="torrent",
+        source=source,
+        name="Torrent import",
+        destination=binding["path"],
+        destination_id=binding["id"],
+        select_files=select_files,
+    )
+
+
+def spawn_torrent(manager: TransferManager, record: TransferRecord) -> None:
     task = manager.registry.spawn(record.id, manager._torrent_pipeline)
     task.add_done_callback(lambda _: discard_torrent_stage(manager, record))
-    return record
 
 
 async def run_torrent_pipeline(

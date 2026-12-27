@@ -1773,8 +1773,8 @@ class TransferRegistry:
     @_journalled
     async def create_group(
         self, phase: str, jobs: list[tuple[str, int, dict[str, Any]]]
-    ) -> None:
-        """Create a workspace's next child jobs in one database transaction.
+    ) -> list[TransferRecord]:
+        """Create several jobs in one database transaction and return the new ones.
 
         Each job is ``(id, total, context)``. Known IDs are kept as they are. Jobs
         at the end of the list are left out while the registry has no room.
@@ -1784,7 +1784,7 @@ class TransferRegistry:
                 raise RuntimeError("Transfer registry is shutting down")
             jobs = [job for job in jobs if job[0] not in self._records]
             if not jobs:
-                return
+                return []
             room = await self._make_room(len(jobs))
             records = [
                 self._new_record(identity, phase, total, context)
@@ -1815,6 +1815,7 @@ class TransferRegistry:
                     ) from None
                 raise
         self._schedule_prune()
+        return records
 
     async def _make_room(self, wanted: int) -> int:
         """Move the oldest finished jobs to history; return how many new ones fit."""

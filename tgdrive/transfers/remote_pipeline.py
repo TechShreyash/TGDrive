@@ -61,14 +61,20 @@ async def start_remote(
     binding = await _worker(manager.store.upload_destination, destination)
     record = await manager.registry.create(
         "checking_source",
-        context=_import_context(binding, url, filename, single_threaded),
+        context=url_import_context(
+            binding, url, filename=filename, single_threaded=single_threaded
+        ),
     )
-    _spawn(manager, record)
+    spawn_url_import(manager, record)
     return record
 
 
-def _import_context(
-    binding: dict[str, str], url: str, filename: str | None, single_threaded: bool
+def url_import_context(
+    binding: dict[str, str],
+    url: str,
+    *,
+    filename: str | None = None,
+    single_threaded: bool = False,
 ) -> dict[str, Any]:
     return dict(
         kind="remote",
@@ -85,7 +91,7 @@ def _import_context(
     )
 
 
-def _spawn(manager: TransferManager, record: TransferRecord) -> None:
+def spawn_url_import(manager: TransferManager, record: TransferRecord) -> None:
     context = record.context
     manager.registry.spawn(
         record.id,

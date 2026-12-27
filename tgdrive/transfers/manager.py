@@ -51,6 +51,7 @@ from tgdrive.transfers.tasks import (
 )
 
 if TYPE_CHECKING:
+    from tgdrive.transfers.link_imports import LinkKind
     from tgdrive.transfers.uploads import ResumableUploads
 
 logger = logging.getLogger(__name__)
@@ -572,6 +573,31 @@ class TransferManager:
             destination=destination,
             filename=filename,
             single_threaded=single_threaded,
+        )
+
+    def check_link(self, kind: LinkKind, source: str) -> None:
+        from tgdrive.transfers.link_imports import check_link
+
+        check_link(self, kind, source)
+
+    async def start_links(
+        self,
+        kind: LinkKind,
+        sources: list[str],
+        destination: str,
+        *,
+        single_threaded: bool = False,
+        select_files: bool = False,
+    ) -> list[TransferRecord]:
+        from tgdrive.transfers.link_imports import start_links
+
+        return await start_links(
+            self,
+            kind,
+            sources,
+            destination,
+            single_threaded=single_threaded,
+            select_files=select_files,
         )
 
     async def _remote_pipeline(
