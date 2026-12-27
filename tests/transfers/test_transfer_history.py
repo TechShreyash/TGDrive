@@ -5,6 +5,7 @@ import copy
 import json
 import time
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -400,13 +401,11 @@ def test_finished_history_uses_the_saved_total():
 
     backend.db.transfer_tasks.count_documents = bounded_count
     for status in ("all", "finished"):
-        page = index.numbered([], HistoryQuery(status=status, limit=2))
-        assert page is not None and page["total_tasks"] == 6
+        page = cast(Any, index.numbered([], HistoryQuery(status=status, limit=2)))
+        assert page["total_tasks"] == 6
     assert counts == []
-    page = index.numbered(
-        [], HistoryQuery(status="finished", limit=2, exclude_folders=("Photos", "gone"))
-    )
-    assert page is not None and page["total_tasks"] == 5
+    query = HistoryQuery(status="finished", limit=2, exclude_folders=("Photos", "gone"))
+    assert cast(Any, index.numbered([], query))["total_tasks"] == 5
     assert len(counts) == 1
 
 

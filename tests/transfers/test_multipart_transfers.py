@@ -6,7 +6,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -893,7 +893,8 @@ async def test_cancel_ends_a_provider_wait_before_anything_was_sent(tmp_path):
         raise FloodWaitError(request=None, capture=600)
 
     for slot in manager.pool._slots:
-        slot.client.send_staged = flooded
+        client: Any = slot.client
+        client.send_staged = flooded
     record = await manager.enqueue_upload(source, "/", "small.bin", 3)
     try:
         async with asyncio.timeout(5):

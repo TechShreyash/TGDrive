@@ -435,6 +435,7 @@ async def test_chunks_need_no_database_and_save_progress_once_a_minute(
         await uploads.append(item["id"], offset, b"x")
     assert write.call_count == 2
     row = backend.db.receipts.find_one({"_id": item["id"]})
+    assert row is not None
     assert row["data"]["offset"] == len(row["data"]["checksums"]) == 7
     assert uploads.get_unchecked(item["id"])["offset"] == 10
 
@@ -474,11 +475,13 @@ async def test_receipt_end_is_saved_later_when_the_database_is_unavailable(
     assert uploads.get_unchecked(item["id"])["state"] == "finished"
     assert uploads.reservations() == []
     receipts = backend.db.receipts
-    assert receipts.find_one({"_id": item["id"]})["data"]["state"] == "receiving"
+    row = receipts.find_one({"_id": item["id"]})
+    assert row is not None and row["data"]["state"] == "receiving"
     await manager.registry.update(record.id, status=TransferStatus.COMPLETED)
 
     await uploads.create_async("two.bin", "/", 1)
     row = receipts.find_one({"_id": item["id"]})
+    assert row is not None
     assert row["data"]["state"] == "finished" and "purge_at" in row
 
 
@@ -807,7 +810,7 @@ async def test_restart_reconciles_a_receipt_from_its_saved_job(tmp_path):
     await uploads.complete(item["id"])
     # The saved job proves the handover, so the receipt itself is not saved again.
     row = uploads._mongo.find_one({"_id": item["id"]})
-    assert row["data"]["state"] == "receiving"
+    assert row is not None and row["data"]["state"] == "receiving"
     record = manager.registry.get(item["id"])
     (await manager.registry.update(record.id, status=TransferStatus.COMPLETED))
     restarted, _ = make(tmp_path, manager=manager, staging_budget_bytes=3)

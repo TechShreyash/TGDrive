@@ -315,7 +315,7 @@ async def test_accepted_delete_recovers_existing_job_after_restart(
     manager.store.set_trashed(path, True)
     checking_channel = asyncio.Event()
 
-    async def stall(_record=None):
+    async def stall(record=None):
         checking_channel.set()
         await asyncio.Future()
 
@@ -401,7 +401,7 @@ async def test_restart_reports_persisted_failure_until_owner_retries(tmp_path):
     manager.store.set_trashed(path, True)
     checking_channel = asyncio.Event()
 
-    async def stall(_record=None):
+    async def stall(record=None):
         checking_channel.set()
         await asyncio.Future()
 
@@ -484,8 +484,8 @@ async def test_catalog_cleanup_error_reconciles_after_restart(
         registry=registry_for(tmp_path / "jobs"),
     )
     try:
+        cleanup = recovered.store.finish_deletion
         if not catalog_committed:
-            cleanup = recovered.store.finish_deletion
             monkeypatch.setattr(
                 recovered.store,
                 "finish_deletion",

@@ -231,6 +231,7 @@ async def test_torrent_retry_skips_completed_files_even_after_child_pruning(
     tmp_path, monkeypatch, restart
 ):
     calls = torrent_source(monkeypatch)
+    monkeypatch.setattr("tgdrive.transfers.tasks.UPLOAD_RETRY_DELAYS", ())
     manager, ledger = await manager_for(tmp_path)
     original = manager._upload_path
     failed = False

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -110,11 +110,13 @@ def _job_row(record: TransferRecord, queue: object) -> dict[str, object]:
     return result
 
 
-async def _add_locations(store: MongoStore, rows: list[dict[str, object]]) -> None:
+async def _add_locations(
+    context: WebContext, request: Request, rows: list[dict[str, object]]
+) -> None:
     """Read the folders of all rows together, away from the event loop."""
     located = [row for row in rows if row["kind"] in _LOCATED_KINDS]
     if located:
-        await asyncio.to_thread(enrich_locations, store, located)
+        await asyncio.to_thread(enrich_locations, context.store(request), located)
 
 
 def make_job_snapshot(context: WebContext) -> JobSnapshot:
@@ -123,7 +125,7 @@ def make_job_snapshot(context: WebContext) -> JobSnapshot:
     ) -> dict[str, object]:
         estimate = getattr(context.runtime(request).pool, "queue_estimate", None)
         row = _job_row(record, estimate(record.id) if callable(estimate) else None)
-        await _add_locations(context.store(request), [row])
+        await _add_locations(context, request, [row])
         return row
 
     return job_snapshot
@@ -206,11 +208,12 @@ def build_transfers_router(
             != "application/octet-stream"
         ):
             raise HTTPException(415, "Use application/octet-stream")
-        await check_writable(
-            check_receipt,
-            context.store(request),
-            uploads(request).get_unchecked(upload_id),
-        )
+        if restricted_writes.get():
+            await check_writable(
+                check_receipt,
+                context.store(request),
+                uploads(request).get_unchecked(upload_id),
+            )
         async with chunk_receivers(request):
             body = bytearray()
             try:
@@ -265,9 +268,10 @@ def build_transfers_router(
         since: str = Query(default="", max_length=64),
     ) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
-        store = context.store(request)
+        # The list stays available while the drive itself waits for recovery.
+        store = getattr(context.runtime(request), "store", None)
         cursor, _, catalog = since.partition(".")
-        catalog_revision = str(store.revision)
+        catalog_revision = str(getattr(store, "revision", 0))
 
         def folder_may_have_moved(record: TransferRecord) -> bool:
             return catalog != catalog_revision and _shows_location(record)
@@ -279,11 +283,11 @@ def build_transfers_router(
             record for record in changes.records if record.workspace_parent_id is None
         ]
         estimate = getattr(context.runtime(request).pool, "queue_estimates", None)
-        queues = (
-            estimate(record.id for record in records) if callable(estimate) else None
+        queues: Any = (
+            estimate(record.id for record in records) if callable(estimate) else {}
         )
-        rows = [_job_row(record, (queues or {}).get(record.id)) for record in records]
-        await _add_locations(store, rows)
+        rows = [_job_row(record, queues.get(record.id)) for record in records]
+        await _add_locations(context, request, rows)
         return {
             "jobs": rows,
             "revision": f"{changes.cursor}.{catalog_revision}",
