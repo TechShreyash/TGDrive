@@ -19,6 +19,7 @@ import {
     visibleHistory,
     type HistoryFilter,
 } from "./transferHistory";
+import { needsDeviceUpload } from "./deviceUploadStatus";
 import { transferRecordId } from "./transferTasks";
 import { transfers, type Transfer } from "./transfers";
 
@@ -50,6 +51,28 @@ export function useTransferHistory({
     useEffect(() => {
         currentItems.current = items;
     }, [items]);
+    // An upload that stops, such as when the tab with its file closes, stays on
+    // the page. The next load puts it in its place in the history.
+    const live = liveHistoryRows(items);
+    const liveKeys = useRef(new Set<string>());
+    useEffect(() => {
+        const before = liveKeys.current;
+        const now = new Set(live.map((item) => item.key));
+        liveKeys.current = now;
+        const stopped = items.filter(
+            (item) =>
+                before.has(item.key) &&
+                !now.has(item.key) &&
+                needsDeviceUpload(item),
+        );
+        if (!stopped.length || pageNumber !== 1) return;
+        const keys = new Set(stopped.map((item) => item.key));
+        setLocalItems((rows) => [
+            ...rows.filter((row) => !keys.has(row.key)),
+            ...matchHistoryTasks(stopped, query),
+        ]);
+        // oxlint-disable-next-line react-hooks/exhaustive-deps -- `live` follows from `items`
+    }, [items, pageNumber, query]);
     const manual = useManualRefresh(onNotice);
     const context = JSON.stringify([filter, pageNumber, query]);
     const loadedContext = useRef<string | null>(null);
@@ -198,7 +221,7 @@ export function useTransferHistory({
         if (visibleJobIds.has(transferRecordId(item)))
             pageItems.set(item.key, item);
     }
-    for (const item of matchHistoryTasks(liveHistoryRows(items), query))
+    for (const item of matchHistoryTasks(live, query))
         pageItems.set(item.key, item);
     const visible = visibleHistory(
         shownJobs,

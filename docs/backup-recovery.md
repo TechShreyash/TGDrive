@@ -186,7 +186,7 @@ resource requirements.
    | --- | --- |
    | **Backup found** | Check the date and file count, then choose **Restore drive**. TGDrive checks the recorded Telegram messages and lists missing files; they never stop the restore. |
    | Downloaded archive | Open **Restore backup**, select the `.tgdb` and choose **Inspect backup**. If the saved bot token was revoked, supply a working token under **Channel access changed?**. |
-   | **Telegram backup not confirmed** | Read the reason shown on the recovery screen. Check the bot's channel permissions and the original key, then restart TGDrive or inspect a saved recovery file. If Telegram has paused requests, restart after the time shown. |
+   | **Telegram backup not confirmed** | Read the reason shown on the recovery screen. Check the bot's channel permissions and the original key, then restart TGDrive or inspect a saved recovery file. After a Telegram pause or a connection problem, TGDrive checks again by itself at the time shown. |
 
 3. After inspecting a downloaded archive, check the revision and source channel
    under **Recovery copy found**. Select **Restore the database only on this
@@ -198,8 +198,8 @@ resource requirements.
 A file whose messages are gone from Telegram stays in the drive, with its name
 and folder, but it cannot be opened. TGDrive shows how many there are and their
 names; **Download report** has up to 1,000 of them. All other files are restored.
-A restore checks the first 20,000 stored messages, and the rest is checked in the
-background after the restart.
+A restore checks up to 20,000 stored messages. If the drive has more, or Telegram
+asks for a pause, the rest is checked in the background after the restart.
 
 The restored drive is written next to the old data and takes its place in one
 short step. If the server stops before that step, nothing has changed. If it stops

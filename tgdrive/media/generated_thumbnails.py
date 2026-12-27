@@ -564,7 +564,7 @@ def preview_cache_dir(cache_dir: Path) -> Path:
     return cache_dir / "previews"
 
 
-def _seal(image: bytes) -> bytes:
+def seal(image: bytes) -> bytes:
     """Encrypt an image for the disk, where it can outlive its deleted file."""
     if not encryption.configured():  # Only tests and tools run without a key.
         return image
@@ -572,7 +572,7 @@ def _seal(image: bytes) -> bytes:
     return SEAL + bytes.fromhex(nonce) + encryption.crypt(nonce, 0, image)
 
 
-def _unseal(data: bytes) -> bytes:
+def unseal(data: bytes) -> bytes:
     if data.startswith(SEAL) and encryption.configured():
         nonce = data[len(SEAL) : SEAL_BYTES].hex()
         return encryption.crypt(nonce, 0, data[SEAL_BYTES:])
@@ -593,7 +593,7 @@ def _seal_old_images(directory: Path) -> None:
             info = path.stat()
             write_checked_atomic(
                 path,
-                _seal(path.read_bytes()),
+                seal(path.read_bytes()),
                 min_free_bytes=64 * 1024**2,
                 prefix=".thumbnail-",
             )
@@ -649,7 +649,7 @@ def read(
         if path.is_symlink() or path.stat().st_size > maximum + SEAL_BYTES:
             return None
         with path.open("rb") as source:
-            data = _unseal(source.read(maximum + SEAL_BYTES + 1))
+            data = unseal(source.read(maximum + SEAL_BYTES + 1))
         if 0 < len(data) <= maximum and data.startswith(JPEG):
             _touch_lru(path)
             return data
@@ -673,7 +673,7 @@ def save(
 ) -> None:
     if not 0 < len(data) <= maximum or not data.startswith(JPEG):
         return
-    data = _seal(data)
+    data = seal(data)
     target = location(directory, channel, message, version=version)
     try:
         write_checked_atomic(
