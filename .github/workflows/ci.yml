@@ -53,10 +53,11 @@ jobs:
               if: github.event_name == 'pull_request'
               run: |
                   if git diff --quiet HEAD^1 HEAD -- \
-                    Dockerfile .dockerignore .python-version pyproject.toml uv.lock tgdrive/server.py \
+                    Dockerfile .dockerignore 'compose*.yaml' .python-version pyproject.toml uv.lock \
+                    tgdrive/server.py \
                     website/package.json website/package-lock.json website/vendor \
                     .github/workflows/ci.yml .github/workflows/container-image.yml \
-                    scripts/container_smoke.py scripts/smoke-container.sh; then
+                    scripts/container_smoke.py 'scripts/smoke-*.sh'; then
                     echo "required=false" >> "$GITHUB_OUTPUT"
                   else
                     echo "required=true" >> "$GITHUB_OUTPUT"
@@ -83,13 +84,13 @@ jobs:
                   cache-dependency-glob: uv.lock
 
             - name: Install locked dependencies
-              run: uv sync --frozen --all-groups --python 3.14.8
+              run: uv sync --frozen --all-groups
 
             - name: Ruff lint
-              run: uv run --frozen --python 3.14.8 ruff check tgdrive tests scripts
+              run: uv run --frozen ruff check tgdrive tests scripts
 
             - name: Ruff format check
-              run: uv run --frozen --python 3.14.8 ruff format --check tgdrive tests scripts
+              run: uv run --frozen ruff format --check tgdrive tests scripts
 
             - name: Set up Node.js for Python typechecking
               uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -97,13 +98,13 @@ jobs:
                   node-version: "24.22.0"
 
             - name: Python typecheck
-              run: uv run --frozen --all-groups --python 3.14.8 pyright
+              run: uv run --frozen --all-groups pyright
 
             - name: Bandit security scan
-              run: uv run --frozen --python 3.14.8 bandit -c pyproject.toml -r tgdrive
+              run: uv run --frozen bandit -c pyproject.toml -r tgdrive
 
             - name: Dependency vulnerability audit
-              run: uv run --frozen --all-groups --python 3.14.8 pip-audit --strict
+              run: uv run --frozen --all-groups pip-audit --strict
 
             - name: Frontend security smoke
               run: uv run --frozen python -m pytest tests/web/test_frontend_security.py
@@ -120,6 +121,8 @@ jobs:
               uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
               with:
                   node-version: "24.22.0"
+                  cache: npm
+                  cache-dependency-path: website/package-lock.json
 
             - name: Install locked frontend dependencies
               run: npm ci --prefix website
@@ -163,6 +166,8 @@ jobs:
               uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
               with:
                   node-version: "24.22.0"
+                  cache: npm
+                  cache-dependency-path: website/package-lock.json
 
             - name: Build application assets
               run: npm ci --prefix website && npm run build --prefix website
@@ -172,18 +177,56 @@ jobs:
                   bash scripts/with-test-mongo.sh uv run --frozen python -m pytest
                   --cov=tgdrive --cov-report=term-missing
 
+    native-media:
+        name: Native media tests
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            - name: Set up Python
+              uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+              with:
+                  python-version-file: .python-version
+
+            - name: Set up uv
+              uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+              with:
+                  version: ${{ env.UV_VERSION }}
+                  enable-cache: true
+                  cache-dependency-glob: uv.lock
+
+            - name: Install locked dependencies
+              run: uv sync --frozen
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+            - name: Choose this week's Debian packages
+              id: packages
+              run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
             # Test with the Debian tools TGDrive ships; Ubuntu's FFmpeg is older.
-            - name: Run native media tests in the runtime base image
+            - name: Build the image stage with Python and the media tools
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+              with:
+                  context: .
+                  target: system
+                  build-args: APT_REFRESH=${{ steps.packages.outputs.week }}
+                  push: false
+                  load: true
+                  tags: tgdrive-system:ci
+                  cache-from: type=gha,scope=tgdrive-image-amd64
+
+            - name: Run the native media tests
               run: |
-                  image=$(awk '$1 == "FROM" && $NF == "runtime" {print $2}' Dockerfile)
                   docker run --rm -v "$PWD:/src:ro" -w /src \
                     -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
                     -e PYTHONPATH=/src/.venv/lib/python3.14/site-packages \
-                    "$image" sh -ec '
-                      apt-get update
-                      apt-get install -y --no-install-recommends ffmpeg libarchive13t64 poppler-utils qpdf
-                      exec setpriv --reuid=1001 --regid=1001 --clear-groups python -m pytest \
-                        -W error -q -p no:cacheprovider tests/media tests/transfers/test_pdf_passwords.py'
+                    tgdrive-system:ci setpriv --reuid=1001 --regid=1001 --clear-groups \
+                    python -m pytest -W error -q -p no:cacheprovider \
+                    tests/media tests/transfers/test_pdf_passwords.py
 
     browser:
         name: Chromium end-to-end
@@ -214,14 +257,24 @@ jobs:
               uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
               with:
                   version: ${{ env.UV_VERSION }}
+                  enable-cache: true
+                  cache-dependency-glob: uv.lock
 
             - name: Set up Node.js
               uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
               with:
                   node-version: "24.22.0"
+                  cache: npm
+                  cache-dependency-path: website/package-lock.json
 
             - name: Build frontend
               run: npm ci --prefix website && npm run build --prefix website
+
+            - name: Cache the Playwright browser
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: ~/.cache/ms-playwright
+                  key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
 
             - name: Install locked browser-test environment
               run: |
@@ -288,10 +341,15 @@ jobs:
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+            - name: Choose this week's Debian packages
+              id: packages
+              run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
             - name: Build container image
               uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
               with:
                   context: .
+                  build-args: APT_REFRESH=${{ steps.packages.outputs.week }}
                   platforms: linux/${{ matrix.arch }}
                   push: false
                   load: true
@@ -301,6 +359,9 @@ jobs:
 
             - name: Run the offline smoke check on the candidate
               run: bash scripts/smoke-container.sh tgdrive:ci linux/${{ matrix.arch }}
+
+            - name: Start the bundled MongoDB and write as the app
+              run: bash scripts/smoke-mongodb.sh
 
             - name: Confirm the smoke check rejects a broken image
               if: matrix.arch == 'amd64'

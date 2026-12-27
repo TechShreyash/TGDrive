@@ -7,6 +7,10 @@ on:
                 description: Redeploy the dev application in Coolify after publishing
                 type: boolean
                 default: false
+            skip_ci_check:
+                description: "Emergency only: build even if CI has not passed for this commit"
+                type: boolean
+                default: false
 
 permissions:
     contents: read
@@ -17,13 +21,46 @@ concurrency:
 
 jobs:
     prepare:
-        name: Select the dev image package
+        name: Check CI and select the dev image package
         if: github.ref == 'refs/heads/dev'
         runs-on: ubuntu-24.04
-        timeout-minutes: 5
+        timeout-minutes: 65
+        permissions:
+            actions: read
         outputs:
             image: ${{ steps.image.outputs.name }}
         steps:
+            - name: Require a passing CI run for this commit
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  SKIP_CI_CHECK: ${{ inputs.skip_ci_check }}
+                  WAIT_SECONDS: 30
+              run: |
+                  if [ "$SKIP_CI_CHECK" = true ]; then
+                    echo '**CI was not checked for this image.**' >> "$GITHUB_STEP_SUMMARY"
+                    exit 0
+                  fi
+                  # Read the newest CI run for this exact commit. Wait up to an hour for it.
+                  for _ in {1..120}; do
+                    run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=dev&head_sha=$GITHUB_SHA&per_page=20" --jq '
+                      [.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")]
+                      | max_by(.created_at) // {status: "missing"}
+                      | "\(.status) \(.conclusion) \(.html_url)"') || run='unknown'
+                    read -r status conclusion url <<< "$run"
+                    if [ "$status" = missing ]; then
+                      echo '::error::CI has not run for this commit. Pushes that only change documentation skip it. Start the CI workflow on dev first.'
+                      exit 1
+                    elif [ "$status" = completed ] && [ "$conclusion" = success ]; then
+                      echo "CI passed: $url" >> "$GITHUB_STEP_SUMMARY"
+                      exit 0
+                    elif [ "$status" = completed ]; then
+                      echo "::error::CI ended with '$conclusion' for this commit: $url"
+                      exit 1
+                    fi
+                    sleep "$WAIT_SECONDS"
+                  done
+                  echo '::error::CI did not finish within an hour.'
+                  exit 1
             - id: image
               run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}-deployment" >> "$GITHUB_OUTPUT"
 

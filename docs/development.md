@@ -91,6 +91,9 @@ bash scripts/check.sh frontend  # Prettier, oxlint, tsc, test:viewers, Vitest, b
 bash scripts/check.sh full      # Offline CI-equivalent pass
 ```
 
+`full` also runs the [MongoDB tests](#opt-in-mongodb-replica-set-tests) when Docker
+is running. Without Docker it skips them and says so at the end.
+
 Run relevant checks for a small change (use `uv run --frozen --all-groups pyright <files>`
 for fast targeted Python typechecking while iterating). Before release, run full
 validation and [artifact verification](release.md). Coverage requires opt-in isolated MongoDB;
@@ -336,31 +339,37 @@ The [CI workflow](../.github/workflows/ci.yml) keeps routine pushes focused:
 
 | Trigger | Checks |
 | --- | --- |
-| Push to `main` | Quality/security, frontend and backend tests with isolated MongoDB and coverage |
+| Push to `main` | Quality/security, frontend, native media, and backend tests with isolated MongoDB and coverage |
 | Push to `dev` | Core checks, fast Chromium, and focused Chromium for the pushed changes |
 | Pull request | Core checks, fast Chromium, and focused Chromium for matched source changes or changed browser tests. Container-related changes also build and smoke-check the AMD64 container. |
 | Manual CI run | Core checks, plus the selected additional suite |
-| Manual Build deployment image on dev | Native AMD64 and ARM64 test images, with optional Coolify redeploy |
+| Manual Build deployment image on dev | Waits for [passing CI on that commit](#deployment-images-need-passing-ci), then builds native AMD64 and ARM64 test images, with optional Coolify redeploy |
+| Every Monday | [Weekly audit](#weekly-audit) of locked packages and published images |
 | Application version tag push | Core checks, full Chromium and GitHub source archive verification before release image publication |
 
-All Python jobs use **3.14.8**, the sole supported runtime pinned in
-`.python-version` and the Docker image. There is no older-version test matrix.
-The backend job uses Ubuntu 24.04 and the
-[disposable MongoDB harness](#opt-in-mongodb-replica-set-tests). It then runs the
-native media and PDF password tests with the Debian tools TGDrive ships.
+All Python jobs use the version in `.python-version`, which matches the Docker
+image. There is no older-version test matrix. The backend job uses Ubuntu 24.04 and
+the [disposable MongoDB harness](#opt-in-mongodb-replica-set-tests).
+
+The native media job builds the `system` stage of the Dockerfile. That stage holds
+Python and the Debian tools TGDrive ships. The job runs the media and PDF password
+tests in it, also when a backend test fails.
 
 Pushes confined to Markdown, `docs/` or `LICENSE` skip automatic CI. Every pull
 request runs CI, including documentation-only changes, so required merge checks
 can finish. Check relative guide links when preparing a release.
 
 Release pull requests should pass `Quality and security`, `Frontend behavior`,
-`Backend tests` and `Chromium end-to-end` before merging into `main`.
+`Backend tests`, `Native media tests` and `Chromium end-to-end` before merging into
+`main`.
 Repository branch protection is currently disabled; maintainers follow this
 release process without GitHub enforcing a merge gate.
-PRs that change `Dockerfile`, `.dockerignore`, `.python-version`, Python or
+PRs that change `Dockerfile`, `.dockerignore`, a Compose file, `.python-version`, Python or
 frontend manifests/locks, `website/vendor/`, `tgdrive/server.py`, the container
 smoke scripts, or the CI and container image workflows also need a passing
 `Container build (amd64)`.
+That job also starts the MongoDB service from `compose.mongodb.yaml` and writes to it
+with TGDrive's account.
 The manual `container`, `release` and `all` suites run the same check on native
 AMD64 and ARM64 runners. Application tag pushes verify the GitHub source
 archive, then build and smoke-check the local AMD64 Compose image from that
@@ -389,6 +398,38 @@ browser evidence for 14 days.
 
 This avoids rebuilding Docker images and extracted releases for every push
 while keeping installation and packaging verification available before shipping.
+
+### Deployment images need passing CI
+
+**Build deployment image** reads the newest CI run on `dev` for the exact commit. It
+waits up to an hour for a running one and stops unless CI succeeded. Pushes that
+change only documentation have no CI run, so start the CI workflow on `dev` first.
+In an emergency, select the option to build without passing CI. The run summary then
+says that CI was not checked.
+
+### Weekly audit
+
+The [weekly audit](../.github/workflows/weekly-audit.yml) checks the locked Python and
+frontend packages on `dev` and on the latest release. It also looks for Debian
+security updates that the published images lack. When a check fails, it opens an issue
+or comments on the open one. For a missing Debian update, build a new image.
+
+GitHub runs scheduled workflows from `main`, so changes to it start after a release.
+You can also start it by hand.
+
+### Debian updates in the image
+
+Each image build installs the current Debian security updates. Builds in GitHub Actions
+reuse the package layer for at most a week. A local build reuses its cached layer until
+you pass a new value:
+
+```bash
+docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml \
+  build --build-arg APT_REFRESH="$(date +%s)" app
+```
+
+The image does not unpack Mesa's graphics drivers (about 190 MB). FFmpeg needs them
+only to open a window, which TGDrive never does.
 
 ## Version baseline and dependency policy
 
