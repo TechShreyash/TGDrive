@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
-import inspect
 import logging
 import time
 from contextlib import AsyncExitStack
@@ -24,8 +23,10 @@ from tgdrive.settings.bot_settings import get_bot_settings
 from tgdrive.storage.mongo import DatabaseUnavailable, OwnershipHeld
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.bot_mode import BotMode
+from tgdrive.telegram.channel_check import check_storage_channel, probe_channel
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import build_bot_mode_client, build_client_pool
+from tgdrive.telegram.stored_messages import StoredMessageCheck
 from tgdrive.transfers.background import BackgroundAdmission
 from tgdrive.transfers.bandwidth import FileBandwidth
 from tgdrive.transfers.manager import TransferManager, restore_telegram_cooldowns
@@ -161,6 +162,9 @@ class Runtime:
         self.pool.bandwidth = self.bandwidth
         self.background = BackgroundAdmission()
         self.pool.background = self.background
+        self.pool.channel_probe = lambda client: probe_channel(
+            client, channel=self.settings.storage_channel
+        )
         cache_dir = getattr(self.pool, "media_cache_dir", None)
         if cache_dir is None:
             cache_dir = settings.resolved_data_dir / "media-cache"
@@ -206,6 +210,7 @@ class Runtime:
         self._reconnector = None
         self._channel_check_lock = asyncio.Lock()
         self._channel_verified_until = 0.0
+        self._stored_messages = StoredMessageCheck()
         self.storage_channel_error: str | None = None
         self.backup_discovery_unconfirmed = False
 
@@ -564,42 +569,26 @@ class Runtime:
                 return
             from tgdrive.settings.managed_settings import SettingsProblem
 
-            probed = False
-            for row in await self.pool.status():
-                if row.kind != "bot" or not row.healthy:
-                    continue
-                async with self.pool.lease(client_name=row.name) as client:
-                    probe = getattr(client, "storage_channel_problem", None)
-                    if not callable(probe):
-                        continue
-                    try:
-                        async with asyncio.timeout(30):
-                            pending_problem = probe(
-                                self.settings.storage_channel,
-                                require_pin=False,
-                            )
-                            if not inspect.isawaitable(pending_problem):
-                                raise TypeError("Channel probe must be asynchronous")
-                            problem = await pending_problem
-                    except Exception:
-                        self.storage_channel_error = (
-                            "Telegram storage channel could not be verified. "
-                            "Check the network, channel membership "
-                            "and bot permissions, "
-                            "then retry."
-                        )
-                        raise ConnectionError(self.storage_channel_error) from None
-                    if problem is not None:
-                        self.storage_channel_error = problem[1]
-                        raise SettingsProblem(problem[1], code=problem[0], status=409)
-                    probed = True
-            if not probed:
+            check = await check_storage_channel(
+                self.pool, self.settings.storage_channel
+            )
+            if check.problem is not None:
+                self.storage_channel_error = check.problem[1]
+                raise SettingsProblem(
+                    check.problem[1], code=check.problem[0], status=409
+                )
+            if not check.verified:
                 self.storage_channel_error = (
-                    "No healthy bot could verify the Telegram storage channel. "
+                    "Telegram storage channel could not be verified. Check the "
+                    "network, channel membership and bot permissions, then retry."
+                    if check.attempted
+                    else "No healthy bot could verify the Telegram storage channel. "
                     "Check bot tokens and connectivity, then retry."
                 )
                 raise ConnectionError(self.storage_channel_error)
-            self.storage_channel_error = None
+            self.storage_channel_error = await self._stored_messages.run(
+                self.pool, self.mongo, self.settings.storage_channel
+            )
             # Bound Telegram requests for concurrent uploads. Failed checks are
             # never cached, so fixing channel settings takes effect on retry.
             self._channel_verified_until = time.monotonic() + 30

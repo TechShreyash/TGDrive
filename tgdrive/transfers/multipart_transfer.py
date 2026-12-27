@@ -643,13 +643,15 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                     active_parts.discard(part["index"])
                     in_flight.pop(part["index"], None)
                     deadline = time.time() + exc.seconds + 0.25
-                    part["retry_at"] = deadline
                     if getattr(exc, "tgdrive_channel_flood", False):
+                        # Telegram paused sending, not this account's downloads.
                         context["channel_retry_at"] = deadline
-                    await persist()
-                    if getattr(exc, "tgdrive_channel_flood", False):
+                        await persist()
                         await manager.pool.defer_channel(deadline)
-                    await manager.pool.defer_client(part["sender"], deadline)
+                    else:
+                        part["retry_at"] = deadline
+                        await persist()
+                        await manager.pool.defer_client(part["sender"], deadline)
                     await report(waiting_phase="retry_wait")
                 except TelegramConnectionError:
                     active_parts.discard(part["index"])

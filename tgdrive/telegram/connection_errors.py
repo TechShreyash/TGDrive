@@ -56,15 +56,22 @@ def connection_problem(
             client_name=client_name,
         )
     if name in _CHANNEL_ERRORS:
-        return TelegramConnectionError(
-            f"This {account} lost access or required permissions to the storage "
-            "channel. Restore its channel membership and administrator permissions, "
-            "then open Connections, Refresh and retry. Existing files and saved "
-            "upload progress are preserved.",
-            "TELEGRAM_CHANNEL_ACCESS",
-            client_name=client_name,
-        )
+        return channel_access_error(kind, client_name=client_name)
     return None
+
+
+def channel_access_error(
+    kind: str, *, client_name: str | None = None
+) -> TelegramConnectionError:
+    account = "storage bot" if kind == "bot" else "Premium account"
+    return TelegramConnectionError(
+        f"This {account} lost access or required permissions to the storage "
+        "channel. Restore its channel membership and administrator permissions, "
+        "then open Connections, Refresh and retry. Existing files and saved "
+        "upload progress are preserved.",
+        "TELEGRAM_CHANNEL_ACCESS",
+        client_name=client_name,
+    )
 
 
 def removed_sender(client_name: str) -> TelegramConnectionError:

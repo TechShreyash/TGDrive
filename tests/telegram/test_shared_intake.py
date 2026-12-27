@@ -46,6 +46,12 @@ def mongo_backend(tmp_path, monkeypatch):
     return register_test_backend(monkeypatch, tmp_path / "data", backend)
 
 
+@pytest.fixture(autouse=True)
+def pool_small_files(monkeypatch):
+    """These checks use tiny payloads; only larger files are normally pooled."""
+    monkeypatch.setattr("tgdrive.telegram.bot_mode.SHARED_COPY_MIN_BYTES", 0)
+
+
 async def shared(tmp_path, *, payload=b"relay payload", gate=None, backend=None):
     mode, manager, original = await configured_intake(tmp_path, backend=backend)
     client: Any = original
@@ -823,6 +829,32 @@ async def test_crash_orphan_cache_blocks_are_strictly_removed_or_retained(
     finally:
         if fail:
             monkeypatch.setattr(Path, "unlink", unlink)
+        await dispose(manager)
+
+
+async def test_small_encrypted_import_skips_the_temporary_plaintext_copy(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("tgdrive.telegram.bot_mode.SHARED_COPY_MIN_BYTES", 14)
+    mode, manager, client, _, first, _, _ = await shared(tmp_path, payload=b"x" * 13)
+    copied = client.copy_media
+
+    async def upload(record, local_path, destination, file_name, size):
+        local_path.unlink()
+        await manager.registry.update(
+            record.id, status=TransferStatus.COMPLETED, phase="completed"
+        )
+
+    manager._upload_path = upload
+    try:
+        await mode.start()
+        assert mode.intake is not None
+        await settled(mode.intake)
+        assert client.downloads == [first.id]
+        copied.assert_not_awaited()
+    finally:
+        await manager.close()
+        await mode.stop()
         await dispose(manager)
 
 
