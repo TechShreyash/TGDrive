@@ -535,6 +535,7 @@ describe("a server restart that lost the received bytes", () => {
     it("shows the failure after a reload, which loses the file", async () => {
         const { server, manager } = await interruptedUpload();
         manager.setEnabled(false);
+        locks.closeTabs();
         await settle();
         server.restart();
         const reloaded = open(server);
@@ -552,6 +553,8 @@ describe("a server restart that lost the received bytes", () => {
 
     it("continues although another tab saved the interrupted job first", async () => {
         const { server, manager } = await interruptedUpload();
+        // This browser cannot tell the other tab who has the file.
+        locks.watchTab = undefined;
         const key = row(manager).key;
         manager.setEnabled(false);
         await settle();

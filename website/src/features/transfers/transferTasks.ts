@@ -27,11 +27,13 @@ export function uploadRestartFailed(
 /**
  * The server reports the receipts that a restart ended as failed. This tab
  * settles such an upload itself while it has the file, or once it is cancelled.
+ * Another open tab does the same for a file that it has.
  */
 export function settlesRestart(item: Transfer): boolean {
     return (
         !item.jobId &&
         (item.state === "cancelled" ||
+            item.sentElsewhere === true ||
             (Boolean(item.file) && item.state !== "cancelling"))
     );
 }
@@ -93,6 +95,7 @@ export function canChooseOriginal(item: Transfer): boolean {
     return (
         !item.jobId &&
         !item.historyOnly &&
+        !item.sentElsewhere &&
         !uploadRestartFailed(item) &&
         !isServerImport(item) &&
         (item.state === "awaiting_file" ||

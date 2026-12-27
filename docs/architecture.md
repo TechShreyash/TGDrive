@@ -472,7 +472,12 @@ A tab whose receipt ended starts that upload again
 itself: it reads the ended receipt's job, accepts a completed one, and otherwise sends
 the file again with a new receipt, the same destination and the same folder upload. It
 does so at most three times per file, then waits for **Retry**. The replaced failed job
-is hidden in that browser; the server keeps it in the history.
+is hidden in that browser. Other devices show it as sent again once the server has the
+whole file.
+
+Each saved row names the tab that has the file, and that tab holds a Web Lock for as
+long as it is open. Other tabs show such rows as **Uploading in another tab**, with
+their saved progress. They ask for the original file only after that tab is closed.
 
 TGDrive saves only what this needs. A receipt is saved when it opens, every 10 seconds
 while a long upload arrives, at a planned stop, and when it ends. A job is saved when it is created,
