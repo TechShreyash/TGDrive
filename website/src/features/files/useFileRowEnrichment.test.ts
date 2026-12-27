@@ -1,54 +1,38 @@
 import { describe, expect, it } from "vitest";
-import { buildShareIndex, findShareLabel } from "./useFileRowEnrichment";
-import type { DriveItem, Share } from "../../shared/types";
+import { shareLabel } from "./useFileRowEnrichment";
+import type { DriveItem } from "../../shared/types";
 
-const share = (overrides: Partial<Share>): Share =>
-    ({
-        id: "share-1",
-        token: "tok",
-        node_id: "node-1",
-        name: "docs",
-        path: "/docs/",
-        type: "folder",
-        created_at: new Date(Date.now() - 60_000).toISOString(),
-        ...overrides,
-    }) as Share;
+const item = (shared?: DriveItem["shared"]): DriveItem => ({
+    id: "file-1",
+    name: "report.pdf",
+    path: "/docs/sub/",
+    type: "file",
+    size: 100,
+    ...(shared ? { shared } : {}),
+});
 
-const item = (overrides: Partial<DriveItem>): DriveItem =>
-    ({
-        id: "file-1",
-        name: "report.pdf",
-        path: "/docs/sub/",
-        type: "file",
-        size: 100,
-        ...overrides,
-    }) as DriveItem;
-
-describe("share index enrichment", () => {
-    it("matches direct id, normalized path, and ancestor folder paths", () => {
-        const index = buildShareIndex([share({})]);
-
-        expect(
-            findShareLabel(item({ id: "node-1", path: "/other/" }), index),
-        ).toBe("Shared by Link");
-        expect(
-            findShareLabel(item({ id: "docs", name: "Docs", path: "/" }), {
-                ids: new Set(),
-                paths: index.paths,
-            }),
-        ).toBe("Shared by Link");
-        expect(findShareLabel(item({}), index)).toBe(
+describe("share labels", () => {
+    it("says whether the item or a folder above it is shared", () => {
+        expect(shareLabel(item({ by: "link", expires_at: null }))).toBe(
+            "Shared by Link",
+        );
+        expect(shareLabel(item({ by: "folder", expires_at: null }))).toBe(
             "Shared Through Parent Folder",
         );
-        expect(findShareLabel(item({ path: "/private/" }), index)).toBe("");
+        expect(shareLabel(item())).toBe("");
     });
 
-    it("excludes expired shares from the index", () => {
-        const index = buildShareIndex([
-            share({
-                expires_at: new Date(Date.now() - 1_000).toISOString(),
-            }),
-        ]);
-        expect(findShareLabel(item({}), index)).toBe("");
+    it("goes away when the last link has ended", () => {
+        const ends = (milliseconds: number) =>
+            shareLabel(
+                item({
+                    by: "link",
+                    expires_at: new Date(
+                        Date.now() + milliseconds,
+                    ).toISOString(),
+                }),
+            );
+        expect(ends(60_000)).toBe("Shared by Link");
+        expect(ends(-1_000)).toBe("");
     });
 });

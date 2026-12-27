@@ -73,7 +73,7 @@ function renderBrowser(listing: ListingViewModel) {
             createElement(FileBrowser, {
                 listing,
                 auth: "",
-                shareRefreshKey: "0",
+                refreshKey: "0",
                 thumbnailsPaused: false,
                 onClearSearch: vi.fn(),
                 onUpload: vi.fn(),

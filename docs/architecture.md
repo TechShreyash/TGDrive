@@ -157,6 +157,10 @@ database changes the catalog, so these stay correct under four rules:
 
 Revoking, trashing and moving therefore apply to the next access check, as before.
 
+The process also remembers which items have links, up to 10,000 links; above that it
+looks up the items of each page. This only draws the "Shared" label in the owner's
+listings. Access checks always read the link itself.
+
 Search hydration and shared-folder pages read one MongoDB snapshot per request,
 so their scope checks and returned records use consistent state. Separate page
 requests can observe later catalog changes.

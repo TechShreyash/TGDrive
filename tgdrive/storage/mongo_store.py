@@ -601,6 +601,10 @@ class MongoStore:
         """Whether an active link covers any of these folders."""
         return self._shares.is_public(*paths)
 
+    def mark_shared(self, items):
+        """Add ``shared`` to the listed items that an active link covers."""
+        self._shares.mark_shared(items)
+
     def list_shares(self, path=None, *, include_expired=False, token_factory=None):
         return self.list_shares_page(
             path, include_expired=include_expired, token_factory=token_factory

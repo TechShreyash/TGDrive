@@ -13,6 +13,8 @@ export interface DriveItem {
     demo_files?: boolean;
     /** Changes with the stored thumbnail; absent when there is none. */
     thumbnail_version?: string;
+    /** Owner only: an active link covers this item, itself or a folder above. */
+    shared?: { by: "link" | "folder"; expires_at: string | null };
 }
 export interface Breadcrumb {
     id: string;

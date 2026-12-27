@@ -232,6 +232,11 @@ Folders sort first. File rows include `part_count` but never message IDs or
 checksums. A file with a stored thumbnail also has `thumbnail_version`, an opaque
 value that changes with it.
 
+In the folder, search, Recent and Starred listings for the owner, an item that an
+active link covers has `shared: {"by", "expires_at"}`. `by` is `link` when the item
+has its own link and `folder` when only a folder above it has one. `expires_at` is
+when the last of these links ends, or `null` for never. Other items have no `shared`.
+
 Search ranks up to 1,000 visible matches. If more names match, `capped` is true and
 names that start with the query are always among the ranked ones. Items in Trash or
 inside a trashed folder do not count towards this limit.
