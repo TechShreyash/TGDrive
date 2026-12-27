@@ -1216,6 +1216,28 @@ async def test_rejected_directory_owner_does_not_start_log_maintenance(
     start_logs.assert_not_called()
 
 
+@pytest.mark.parametrize("temporary", [True, False])
+async def test_startup_warns_when_an_update_would_delete_the_data(
+    tmp_path, monkeypatch, caplog, temporary
+):
+    monkeypatch.setattr(runtime_module, "temporary_storage", lambda _path: temporary)
+    monkeypatch.setattr(runtime_module, "build_bot_mode_client", lambda _settings: None)
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    runtime.backup = cast(
+        MongoProtection, FakeBackup(new_store(tmp_path / "drive.json"))
+    )
+    runtime.remote = cast(RemoteClient, FakeRemote())
+    await runtime.start()
+    try:
+        assert runtime.temporary_data is temporary
+        assert ("not on a mounted volume" in caplog.text) is temporary
+        # The database double answers at once, like one on the same server.
+        assert runtime.database_round_trip is not None
+        assert "MongoDB takes" not in caplog.text
+    finally:
+        await runtime.stop()
+
+
 def test_only_the_running_drive_sets_the_encryption_key(tmp_path):
     from tgdrive.core import encryption
 

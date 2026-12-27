@@ -23,6 +23,7 @@ from tgdrive.core.concurrency import (
     owned_worker,
 )
 from tgdrive.core.config import Settings
+from tgdrive.core.container_storage import temporary_storage
 from tgdrive.media.media_reader import MediaReadCache, set_media_cache_for
 from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.observability.server_timings import measure_round_trip, warn_about_distance
@@ -243,6 +244,13 @@ class Runtime:
             return
         starting_task = asyncio.current_task()
         self._prepare_runtime_directories()
+        self.temporary_data = temporary_storage(self.settings.resolved_data_dir)
+        if self.temporary_data:
+            logger.warning(
+                "DATA_DIR is not on a mounted volume. The next update deletes "
+                "unfinished uploads, the media cache, Owner Logs and Telegram "
+                "session files. Mount a volume at the data directory."
+            )
         try:
             await self._lock_data_directory()
             self.owner_logs.start()

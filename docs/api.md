@@ -114,7 +114,7 @@ additional response fields. See [Architecture](architecture.md) and
 | `POST /api/checkPassword` | Public | `{"pass": "..."}` signs in and sets the cookie | `401` wrong password; `429` after five failures per IP (IPv6: per /64) in five minutes, or `LOGIN_BUSY` when other sign-ins take too long |
 | `POST /api/logout` | Cookie | Revokes the session and clears the cookie | |
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
-| `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues` | Does not query Telegram backup history |
+| `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues`, `temporary_data` | `temporary_data` is `true` when the data directory is not on a mounted volume, so an update of the container deletes it. Does not query Telegram backup history |
 | `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
 | `GET /health/live` | Public | `200` when HTTP answers | |
 | `GET /health/ready` | Public | `200` when MongoDB, drive admission and Telegram are ready | `503` when unavailable or recovery is required. Use this one for monitoring |

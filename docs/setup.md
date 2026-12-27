@@ -400,11 +400,8 @@ its health check at once and shows a **TGDrive is starting** page. It waits up t
 65 seconds for the old container to stop, then opens the drive. If the old one is
 still running after that, the new one exits and its restart policy tries again.
 Expect a short break rather than a zero-downtime update.
-
-TGDrive normally stops within 25 seconds. When you deploy the image without
-Compose, set the stop time (Docker's `--stop-timeout`, Coolify's stop grace
-period) to **60 seconds**. A container that is killed earlier keeps its ownership
-for up to a minute, and the next one has to wait for that.
+A normal stop takes less than 30 seconds. A container that is killed earlier keeps
+its ownership for up to a minute, and the next one has to wait for that.
 [Coolify Compose guide](https://coolify.io/docs/applications/builds/docker-compose).
 
 ### Coolify with a manually built image

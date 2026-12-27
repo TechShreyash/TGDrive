@@ -229,6 +229,7 @@ def test_revoked_client_returns_actionable_503_and_owner_status(app_client):
     assert "secret-request" not in response.text
     login(client)
     status = client.get("/api/v1/status").json()
+    assert status["temporary_data"] is False
     assert status["telegram_ready"] is False
     assert status["telegram_issues"][0]["code"] == "TELEGRAM_CREDENTIALS_REVOKED"
 
