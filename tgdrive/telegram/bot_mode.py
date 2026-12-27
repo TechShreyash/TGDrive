@@ -55,6 +55,10 @@ _TELEGRAM_TIMEOUTS = (TimeoutError, TimedOutError)
 _TELEGRAM_TIMEOUT_MESSAGE = "Telegram timed out. Try again."
 _TELEGRAM_TIMEOUT_FEEDBACK = f"<b>Upload failed</b>\n{_TELEGRAM_TIMEOUT_MESSAGE}"
 _RETRY_IMPORT_HINT = "\nOpen Transfers in TGDrive and choose Retry on this import."
+# A chat message must never hold up or fail the import it describes.
+_FEEDBACK_SECONDS = 20
+# Below this size, reading a pooled copy costs more requests than it saves.
+SHARED_COPY_MIN_BYTES = 20 * 1024 * 1024
 
 
 class _ImportFailed(Exception):
@@ -196,23 +200,42 @@ class BotMode:
     async def _feedback(
         self, message: Message, status: Message | None, text: str, buttons=None
     ) -> None:
+        """Tell the sender about an import; a failed chat message changes nothing."""
         if status is not None:
             try:
-                await status.edit_text(text, reply_markup=buttons, parse_mode="html")
+                async with asyncio.timeout(_FEEDBACK_SECONDS):
+                    await status.edit_text(
+                        text, reply_markup=buttons, parse_mode="html"
+                    )
                 return
-            except Exception:
-                logger.warning("Could not update bot upload feedback", exc_info=True)
-        await message.reply_text(
-            text, reply_markup=buttons or self._menu(), parse_mode="html"
-        )
+            except Exception as error:
+                logger.warning(
+                    "Could not update bot upload feedback (%s)", type(error).__name__
+                )
+        await self._reply(message, text, buttons or self._menu())
 
-    def _reporter(self, status: Message):
+    @staticmethod
+    async def _reply(message: Message, text: str, buttons=None) -> Message | None:
+        try:
+            async with asyncio.timeout(_FEEDBACK_SECONDS):
+                return await message.reply_text(
+                    text, reply_markup=buttons, parse_mode="html"
+                )
+        except Exception as error:
+            logger.warning(
+                "Could not send bot upload feedback (%s)", type(error).__name__
+            )
+            return None
+
+    def _reporter(self, status: Message | None):
         """Edit one status message, throttled by time, percent and FloodWait."""
         shown: tuple[str, int] | None = None
         next_at = 0.0
 
         async def report(record: Any) -> None:
             nonlocal shown, next_at
+            if status is None:
+                return
             current = _progress(record)
             if current is None or self.clock() < next_at:
                 return
@@ -473,8 +496,13 @@ class BotMode:
             raise _ImportFailed(
                 "The queued temporary-file path is invalid. Preserve it for review."
             )
-        if not record.context["bot_encrypt"] and await asyncio.to_thread(
-            self.store.has_file_operation, record.context["bot_operation_id"]
+        # Telegram can deliver a message again after a restart. An encrypted import
+        # is catalogued under its transfer ID once its upload has started.
+        encrypted = record.context["bot_encrypt"]
+        if (not encrypted or record.context.get("kind") == "receiving") and (
+            await asyncio.to_thread(
+                self.store.has_file_operation, record.id if encrypted else operation
+            )
         ):
             record.context["metadata_committed"] = True
             await self.transfers.registry.update(
@@ -606,9 +634,8 @@ class BotMode:
             if path is None:
                 raise RuntimeError("The upload destination is unavailable")
             # No reply keyboard here: inline buttons are edited in when saved.
-            status = await message.reply_text(
-                f"<b>Saving…</b>\nFolder · <code>{escape(folder_name)}</code>",
-                parse_mode="html",
+            status = await self._reply(
+                message, f"<b>Saving…</b>\nFolder · <code>{escape(folder_name)}</code>"
             )
             if encrypted:
                 item = await self._encrypted_import(
@@ -807,6 +834,7 @@ class BotMode:
             previous = record.context.get("bot_intake") or {}
             if (
                 self.intake is not None
+                and record.total >= SHARED_COPY_MIN_BYTES
                 and health is not None
                 and callable(getattr(self.client, "copy_media", None))
                 and (await health()).healthy_clients > 1

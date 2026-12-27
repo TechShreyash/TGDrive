@@ -11,6 +11,8 @@
 
 The default destination is **My Files / TGDriveBotModeFiles**. To change it, go to **Settings → Transfer limits → Bot uploads → Change folder**. [Choose who can send files to your bot](../configuration.md#telegram-bot-access)
 
+- **Files sent while TGDrive was off.** They are imported after TGDrive starts again. Telegram keeps waiting messages for a limited time, so check **My Files** after a long break.
+- **Links.** The bot does not save links. Use [New → Upload from URL](#import-from-a-url).
 - **Stop an import.** Reply to the message with **/cancel**, or choose **Cancel** in **Transfers**.
 - **Try again.** Use **Retry** while TGDrive is running if offered. After a restart, check **My Files** and send any missing attachments again.
 
@@ -19,7 +21,7 @@ The default destination is **My Files / TGDriveBotModeFiles**. To change it, go 
 <details>
 <summary>Pooled bot imports and temporary copies</summary>
 
-If the storage channel is used for pooled imports, temporary Telegram copies are plaintext. Limit channel membership to people you trust. If **Transfers** shows **Review temporary copy**, identify the tagged message before removing it. Check **My Files** before resending a file whose upload could not be confirmed.
+Encrypted imports of 20 MiB or more can use a temporary copy in the storage channel to download through several bots. These copies are plaintext. Limit channel membership to people you trust. If **Transfers** shows **Review temporary copy**, identify the tagged message before removing it. Check **My Files** before resending a file whose upload could not be confirmed.
 
 [Bot upload encryption](../reference.md#stored-file-encryption)
 

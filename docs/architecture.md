@@ -514,8 +514,9 @@ Upload receipt and publication, URL and torrent downloads, preloads and
 bot pipelines share this admission. Per-operation limits and staging
 reservations still apply. Waiting bot jobs reserve staging only at admission.
 
-With multiple healthy storage accounts, an encrypted import can use a tagged
-temporary plaintext copy in the existing private storage channel. TGDrive
+With multiple healthy storage accounts, an encrypted import of **20 MiB** or more
+can use a tagged temporary plaintext copy in the existing private storage channel.
+Smaller files are read through the main bot alone. TGDrive
 journals dispatch, exact channel/message identity and the cleanup obligation.
 Pooled data uses the ordinary adaptive block window at background priority
 and skips both memory and disk media caches. The normal upload path publishes

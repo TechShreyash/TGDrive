@@ -184,6 +184,9 @@ class Client:
 
     _download_block_cache: _BlockCache
     download_part_sample: tuple[float, float] | None = None
+    # Bot messages are held while this account still has to be verified.
+    _bot_ready = True
+    _bot_handler: Callable[[Any], Awaitable[None]] | None = None
     _download_timeout_floor = 5.0
     _download_reassignment_interval = 1.0
     _download_part_timeout = 0.0
@@ -213,6 +216,9 @@ class Client:
         self._identity_task: asyncio.Task | None = None
         self._connection_task: asyncio.Task | None = None
         self.connection_error: TelegramConnectionError | None = None
+        self._bot_ready = not updates
+        self._held_messages: deque[Any] = deque(maxlen=HELD_BOT_MESSAGES)
+        self._held_tasks: set[asyncio.Task] = set()
         self._authenticated_id: int | None = None
         self._identity_pool: ClientPool | None = None
         self._identity_next_refresh = 0.0
@@ -245,6 +251,9 @@ class Client:
             connection_retries=3,
             timeout=20,
             auto_reconnect=True,
+            # The session file remembers the last message seen, so the bot also
+            # receives what was sent while TGDrive was not running.
+            catch_up=updates,
         )
         self.native.parse_mode = ""
 
@@ -282,6 +291,7 @@ class Client:
                         await self._identity_pool.defer_client(self.name, deadline)
                 self._start_identity_refresh(seed=me, deadline=deadline)
                 self.connection_error = None
+                self._release_messages()
                 self._connection_task = asyncio.create_task(
                     self._watch_connection(), name=f"telegram-repair-{self.name}"
                 )
@@ -367,6 +377,7 @@ class Client:
                 "TELEGRAM_RECONNECTING",
                 client_name=self.name,
             )
+            self._bot_ready = False
             delay = 5.0
             while True:
                 wait = delay
@@ -406,6 +417,7 @@ class Client:
                             )
                 else:
                     self.connection_error = None
+                    self._release_messages()
                     if self._identity_pool is not None:
                         await self._identity_pool._notify_leases()
                     log.info("Telegram transport restored for %s", self.name)
@@ -608,6 +620,10 @@ class Client:
                 await self._identity_task
             self._identity_task = None
         self.identity_retry_at = None
+        self._bot_ready = self._bot_handler is None
+        for task in tuple(self._held_tasks):
+            task.cancel()
+        await asyncio.gather(*self._held_tasks, return_exceptions=True)
         await self._disconnect_transport()
 
     async def _defer_read(self, error: FloodWaitError | FloodPremiumWaitError) -> None:
@@ -1576,9 +1592,11 @@ class Client:
 
     def register_bot(self, mode: BotModeProtocol) -> None:
         async def dispatch(event: Any) -> None:
-            if getattr(self, "connection_error", None) is not None:
-                return  # Account verification must finish before bot actions resume.
             if not event.is_private:
+                return
+            if not self._bot_ready:
+                # Account verification must finish before bot actions resume.
+                self._held_messages.append(event)
                 return
             message = TelegramMessage(self, event.message)
             if event.sender_id not in mode.settings.telegram_admin_ids:
@@ -1600,7 +1618,28 @@ class Client:
             else:
                 await mode._folder_query(self, message)
 
+        self._bot_handler = dispatch
         self.native.add_event_handler(dispatch, events.NewMessage(incoming=True))
+
+    def _release_messages(self) -> None:
+        """Handle the messages that arrived before this account was verified."""
+        self._bot_ready = True
+        handler = self._bot_handler
+        if handler is None:
+            return
+        held = [self._held_messages.popleft() for _ in range(len(self._held_messages))]
+
+        async def handle() -> None:
+            for event in held:
+                try:
+                    await handler(event)
+                except Exception:
+                    log.exception("A held bot message could not be handled")
+
+        if held:
+            task = asyncio.create_task(handle(), name=f"telegram-held-{self.name}")
+            self._held_tasks.add(task)
+            task.add_done_callback(self._held_tasks.discard)
 
 
 def client_entries(settings: Settings):

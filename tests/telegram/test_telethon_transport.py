@@ -20,6 +20,7 @@ from telethon.errors import (
 from tgdrive.media import media_scheduler
 from tgdrive.media.media_scheduler import MediaScheduler
 from tgdrive.telegram import clients
+from tgdrive.telegram.bot_commands import BotCommandRouter
 from tgdrive.telegram.clients import Client, TelegramMessage
 from tgdrive.transfers.bandwidth import FileBandwidth, PayloadBudget
 
@@ -82,6 +83,46 @@ async def test_bot_transport_routes_menu_commands_and_media_captions(
     await dispatch(event)
     handlers["_unauthorized"].assert_awaited_once()
     assert sum(item.await_count for item in handlers.values()) == 2
+
+
+async def test_a_link_with_a_preview_picture_is_not_an_imported_file():
+    link = types.Message(
+        id=5,
+        peer_id=types.PeerUser(1),
+        date=None,
+        message="https://example.com/page",
+        media=types.MessageMediaWebPage(
+            types.WebPage(
+                id=1,
+                url="https://example.com/page",
+                display_url="example.com",
+                hash=0,
+                photo=types.Photo(
+                    id=2,
+                    access_hash=3,
+                    file_reference=b"",
+                    date=None,
+                    sizes=[types.PhotoSize("x", 10, 10, 100)],
+                    dc_id=2,
+                ),
+            )
+        ),
+    )
+    message = TelegramMessage(transport_client(SimpleNamespace()), link)
+    assert message.photo is None and message.document is None
+    reply = AsyncMock()
+    message.reply_text = reply  # type: ignore[method-assign]
+    router = BotCommandRouter(
+        folder_settings=cast(Any, None),
+        get_transfers=lambda: None,
+        operation_id=cast(Any, None),
+    )
+    await router.folder_query(None, message)
+    assert reply.await_args is not None
+    assert "Upload from URL" in reply.await_args.args[0]
+    message.text = "hello"
+    await router.folder_query(None, message)
+    assert "Upload from URL" not in reply.await_args.args[0]
 
 
 @pytest.mark.asyncio

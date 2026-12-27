@@ -800,3 +800,56 @@ async def test_explicit_provider_wait_is_durable_and_blocks_new_requests(tmp_pat
         await manager.close()
         await mode.stop()
         await dispose(manager)
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+async def test_replayed_message_does_not_import_a_saved_file_again(tmp_path, encrypted):
+    mode, manager, client = await configured_intake(tmp_path, encrypted=encrypted)
+    source = client.source(1)
+    try:
+        await mode.start()
+        await mode._file(mode.client, source)
+        assert mode.intake is not None
+        await settled(mode.intake)
+        record = manager.registry.list()[0]
+        assert record.status is TransferStatus.COMPLETED
+        assert record.task is not None
+        await asyncio.gather(record.task, return_exceptions=True)
+        used = client.downloads.copy(), client.copies.copy()
+        # The finished job has left the journal when Telegram repeats the message.
+        await manager.registry._remove(record.id)
+        await mode._file(mode.client, source)
+        await settled(mode.intake)
+        assert manager.registry.get(record.id).status is TransferStatus.COMPLETED
+        assert (client.downloads, client.copies) == used
+        assert len(manager.store.list_directory("/")) == 1
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+async def test_import_finishes_when_every_chat_message_is_refused(tmp_path, encrypted):
+    from telethon.errors import FloodWaitError
+
+    mode, manager, client = await configured_intake(tmp_path, encrypted=encrypted)
+    source = client.source(1)
+    refused = AsyncMock(side_effect=FloodWaitError(request=None, capture=60))
+    source.reply_text = refused
+    try:
+        await mode.start()
+        await mode._file(mode.client, source)
+        assert mode.intake is not None
+        await settled(mode.intake)
+        record = manager.registry.list()[0]
+        assert record.status is TransferStatus.COMPLETED
+        assert record.context.get("bot_retry_at") is None
+        assert len(manager.store.list_directory("/")) == 1
+        texts = [call.args[0] for call in refused.await_args_list]
+        assert len(texts) == 3 and "Queued" in texts[0] and "Saved" in texts[-1]
+        assert not any("not queued" in text or "failed" in text for text in texts)
+    finally:
+        await manager.close()
+        await mode.stop()
+        await dispose(manager)
