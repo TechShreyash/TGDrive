@@ -76,7 +76,7 @@ def install_live_snapshot(page, server):
         }
         for index in range(3)
     ]
-    page.route("**/api/v1/performance", lambda route: route.fulfill(json=snapshot))
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
 
 
 def query_bounds(route):
@@ -269,9 +269,7 @@ def test_custom_history_is_absolute_utc_and_stale_fetch_cannot_replace_new_range
     )
     assert requests[-1] == expected
     count = len(requests)
-    with page.expect_response(
-        lambda response: response.url.endswith("/api/v1/performance")
-    ):
+    with page.expect_response(lambda response: "/api/v1/performance?" in response.url):
         page.clock.fast_forward(61000)
     assert len(requests) == count
     page.wait_for_function(
