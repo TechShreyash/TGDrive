@@ -27,6 +27,7 @@ from tgdrive.core.security import (
     credential_session_key,
     demo_visitor_session_key,
 )
+from tgdrive.speedcheck.api import LOCAL_PATH
 from tgdrive.storage.demo_files import DEMO_FILES_ID
 from tgdrive.storage.mongo import bootstrap_values
 from tgdrive.web.demo_access import VISITS_PER_ADDRESS
@@ -256,6 +257,11 @@ def test_no_route_answers_without_a_session_outside_demo_mode(tmp_path, opened):
                     answer = client.request(method, path, json=body, headers=ORIGIN)
                     checked += 1
                     assert "set-cookie" not in answer.headers
+                    if route.path == LOCAL_PATH:
+                        # For a command on the server, which proves itself with a
+                        # private file instead of a session.
+                        assert answer.status_code == 403, (method, route.path)
+                        continue
                     # A file also opens with a share link, so without one the
                     # request is incomplete, unknown or refused.
                     allowed = {401, 403, 404, 422}
