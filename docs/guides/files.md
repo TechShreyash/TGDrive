@@ -100,9 +100,14 @@ Reopen the file. Choose **Play** to resume a video, or let the PDF return to you
 ## Create ZIPs and extract archives
 
 - **Create a ZIP.** Select the items, choose **Create ZIP**, enter a name, and start. You can add a password.
-- **Extract an archive.** Choose **Extract archive** from its menu and pick a destination. For a locked ZIP, enter its password. Use **Retry** in **Transfers** if the password was incorrect.
+- **Extract an archive.** Choose **Extract archive** from its menu. Pick **New folder** to put everything into a folder of its own, or **This folder** to put it next to the archive. For a locked ZIP, enter its password. Use **Retry** in **Transfers** if the password was incorrect.
 
-Follow the job in **Transfers**. It can finish with the tab closed while TGDrive stays running. After a server restart, check what was saved before retrying. Outputs in a shared folder inherit its access. [Supported archive formats](../formats.md#archive-extraction)
+Follow the job in **Transfers**. It can finish with the tab closed while TGDrive stays running. Outputs in a shared folder inherit its access. [Supported archive formats](../formats.md#archive-extraction)
+
+- **Some items were skipped.** TGDrive can't store empty files and links. It leaves them out, saves the rest, and shows how many it skipped.
+- **The extraction failed or was cancelled.** The files saved so far stay in your drive. The transfer shows how many, such as "12 of 40 files saved". Choose **Show in Folder** to open them. **Retry** adds only the missing files.
+- **The server restarted.** An unfinished extraction can't go on, and **Retry** is gone. Check what was saved, then extract the archive again. Extracting again creates new copies, so delete the first folder if you don't need it.
+- **The archive is a locked 7z or RAR.** TGDrive can only extract password-protected ZIPs. Extract it on your computer and upload the files.
 
 ## Trash and permanent deletion
 

@@ -34,10 +34,16 @@ inspect supported files before downloading.
 | Compressed TAR | `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz`, `.tbz2`, `.tar.xz`, `.txz`, `.tar.zst`, `.tzst` |
 | Single compressed file | `.gz`, `.bz2`, `.xz`, `.zst` |
 
-Extraction supports password-protected ZIPs. TGDrive rejects split archives,
-other encrypted archives, unsafe or duplicate paths, links, and empty regular
-files. Some RAR features and large dictionaries are unsupported. Docker
-includes libarchive, the reader used for extraction.
+Extraction supports password-protected ZIPs only. An encrypted 7z or RAR archive
+can't be extracted.
+
+TGDrive skips empty files, links, and special files such as pipes. **Transfers** shows
+how many were skipped. An archive that holds nothing else is refused.
+
+TGDrive refuses the whole archive if it is split or damaged, has unsafe or duplicate
+paths, or is over a [limit](api.md#archive-jobs). Some RAR features and large
+dictionaries are unsupported. Docker includes libarchive, the reader used for
+extraction.
 
 Names in ZIPs from Windows and older programs are converted: backslashes become
 folders, spaces around a name are removed, and names that are not Unicode are read

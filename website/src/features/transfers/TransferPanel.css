@@ -1340,7 +1340,8 @@
     background: var(--action);
 }
 
-.transfer-source-wait {
+.transfer-source-wait,
+.transfer-file-counts {
     grid-column: 1 / -1;
     color: var(--muted);
     font-size: 12px;

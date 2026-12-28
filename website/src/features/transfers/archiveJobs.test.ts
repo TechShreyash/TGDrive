@@ -10,6 +10,7 @@ import {
     needsDeviceUpload,
 } from "./deviceUploadStatus";
 import { transferDetails } from "./progress";
+import { projectTransferRow } from "./TransferProjection";
 import { summarizeBatches } from "./transferBatches";
 import { mergeHistory } from "./transferHistory";
 import { fromJob, type Transfer } from "./transfers";
@@ -105,6 +106,50 @@ describe("archive transfer presentation", () => {
         expect(fromJob(job({ status: "cancel_requested" })).phase).toBe(
             "Cancelling and cleaning up",
         );
+    });
+
+    it("shows what an extraction saved and skipped, and opens what it kept", () => {
+        const show = (change: Partial<Job>, hasOnLocate = true) => {
+            const item = transfer({
+                ...fromJob(job({ kind: "extract", ...change })),
+            });
+            const row = projectTransferRow(item, 1000, {
+                deviceStage: false,
+                hasOnLocate,
+            });
+            return [row.fileCounts, row.canLocate];
+        };
+        const files = (saved: number, skipped = {}) => ({
+            archive_files: { total: 40, saved, skipped },
+        });
+        expect(
+            show({ status: "completed", ...files(40, { empty: 2, link: 1 }) }),
+        ).toEqual(["3 skipped", true]);
+        expect(show({ status: "completed", ...files(40) })).toEqual(["", true]);
+        expect(show({ status: "error", ...files(12, { empty: 1 }) })).toEqual([
+            "12 of 40 files saved · 1 skipped",
+            true,
+        ]);
+        expect(show({ status: "cancelled", ...files(12) })).toEqual([
+            "12 of 40 files saved",
+            true,
+        ]);
+        expect(show({ status: "cancelled", ...files(12) }, false)).toEqual([
+            "12 of 40 files saved",
+            false,
+        ]);
+        expect(show({ status: "error", ...files(0) })).toEqual([
+            "0 of 40 files saved",
+            false,
+        ]);
+        // A job of an older version has no counts.
+        expect(show({ status: "error" })).toEqual(["", false]);
+        expect(
+            show({
+                status: "cancelled",
+                archive_files: { total: 1, saved: 1 },
+            }),
+        ).toEqual(["1 of 1 file saved", true]);
     });
 
     it("keeps archive tasks out of device receipts and browser upload speed estimates", () => {

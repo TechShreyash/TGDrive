@@ -12,6 +12,7 @@ import shutil
 import stat
 import struct
 import sys
+import time
 from collections import deque
 from contextlib import aclosing, suppress
 from functools import partial
@@ -1389,6 +1390,8 @@ async def cancel_children(manager, record):
     if pending:
         await asyncio.shield(asyncio.gather(*pending, return_exceptions=True))
     if count_saved_files(record, manager.registry.list()):
+        # Browsers ignore a row that is not newer than the one they show.
+        record.updated_at = time.time()
         await manager.registry.persist(record)
 
 

@@ -224,8 +224,8 @@ export default function ArchiveDialog({
                 </p>
                 {extracting && (
                     <p className="muted">
-                        Empty folders are kept. Split archives and empty files
-                        inside archives are unsupported.
+                        Empty folders are kept. Empty files and links are
+                        skipped. Split archives can’t be extracted.
                     </p>
                 )}
                 <ErrorNotice message={error} />

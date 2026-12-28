@@ -347,6 +347,14 @@ The retry endpoint accepts `password` when the job reports
 `archive_password_required`. Follow and control the job with the
 [job routes](#jobs). See the [archive format reference](formats.md#archive-extraction).
 
+An extract job has `archive_files` once TGDrive has checked the archive. It stays in
+the [transfer history](#transfer-history), also after a restart or a cancellation:
+
+- `total`: files that the job saves to the drive
+- `saved`: files saved so far
+- `skipped`: entries left out, by reason (`empty`, `link` or `special`). It is `{}` when
+  nothing was skipped
+
 PDF jobs require the current password for change and remove, and a new
 password for add and change. A retry may also need `new_password`. The server
 does not save these values. Input is limited to 256 MiB and output to the
@@ -361,13 +369,15 @@ smaller of the upload limit and the original size plus 4 MiB.
 | Early check | A ZIP of 8 MiB or more is refused from its directory alone, before the archive is downloaded from Telegram. This covers names, limits, unsupported compression and a missing password |
 | Metadata | 4 MiB manifest/job-plan bound; ZIP central directory at most 8 MiB, checked before allocating entry objects |
 | Concurrency | One archive or PDF job for each CPU core, at most 16 and at most **Concurrent transfers**; separate from upload limits. A job waits while the server has too little free memory |
-| Failed files | Other extracted files continue. The job then reports how many were saved; **Retry** uploads the rest. Five failures in a row stop the job |
+| Skipped entries | Empty files, symbolic links, hard links and special files, such as pipes, are left out and counted. They still count toward the entry limit. The job fails if no file is left to save |
+| Failed files | Other extracted files continue. The job then reports how many were saved; **Retry** uploads the rest and sends no file twice. Five failures in a row stop the job |
 | Worker | Separate process; 512 MiB virtual address-space (less memory on a small server) and 600-second CPU-time limits where supported. Expensive valid archives may be rejected; originals remain downloadable |
 
 While TGDrive keeps running, failed jobs keep their staged bytes for **Retry**.
 Cancel to release the space. After a restart, ZIP creation, extraction, and PDF
 password jobs that did not finish require a new operation. TGDrive reclaims the
-local workspace and keeps files already saved in My Files. See the
+local workspace and keeps files already saved in My Files; `archive_files.saved` counts
+them. See the
 [archive pipeline](architecture.md#archive-jobs).
 
 ## Resumable browser receipts

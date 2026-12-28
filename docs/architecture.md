@@ -792,6 +792,10 @@ uploads. One failed file does not stop the others. Five failures in a row stop n
 files, and a retry uploads files that failed before last. Torrent imports use the
 same runner.
 
+Entries that TGDrive cannot store are left out while the file list is made, and their
+number is kept with it. When an extraction is cancelled, or fails because of a restart,
+the parent also counts uploads that finished after it last saved its list.
+
 Archive and PDF jobs have their own limit of one for each CPU core, up to 16, and never
 more than **Concurrent transfers**. They never use upload slots.
 

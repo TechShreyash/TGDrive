@@ -442,7 +442,17 @@ def test_new_job_state_discards_an_open_archive_retry_password(server, desktop):
     expect(field).to_have_value("")
 
 
-def test_completed_extraction_opens_its_new_output_folder(server, desktop):
+@pytest.mark.parametrize(
+    ("status", "saved", "counts"),
+    [
+        ("completed", 40, "3 skipped"),
+        ("error", 12, "12 of 40 files saved · 3 skipped"),
+        ("cancelled", 12, "12 of 40 files saved · 3 skipped"),
+    ],
+)
+def test_ended_extraction_shows_its_counts_and_opens_its_output_folder(
+    server, desktop, status, saved, counts
+):
     _, page = desktop
     archive = ArchiveRequests(page)
     location_requests = []
@@ -504,15 +514,23 @@ def test_completed_extraction_opens_its_new_output_folder(server, desktop):
     row = page.locator(".transfer-page .transfer-item").filter(has_text=ZIP_NAME)
     expect(row).to_have_attribute("data-status", "uploading")
     archive.jobs[0].update(
-        status="completed",
-        phase="completed",
+        status=status,
+        phase="uploading" if status == "error" else status,
+        error="Telegram refused a file." if status == "error" else None,
+        archive_files={
+            "total": 40,
+            "saved": saved,
+            "skipped": {"empty": 2, "link": 1},
+        },
         current=8192,
         total=8192,
         destination=destination,
         location=location,
         finished_at=time.time(),
     )
-    expect(row).to_have_attribute("data-status", "completed", timeout=15000)
+    expect(row).to_have_attribute("data-status", status, timeout=15000)
+    expect(row.locator(".transfer-file-counts")).to_have_text(counts)
+    row.screenshot(path=ARTIFACTS / f"archive-counts-{status}.png")
     expect(row.locator(".transfer-location")).to_have_text(
         "My Files / Unpacked project"
     )
@@ -531,4 +549,4 @@ def test_completed_extraction_opens_its_new_output_folder(server, desktop):
         }
     ]
     assert parse_qs(urlparse(page.url).query)["path"] == [destination]
-    page.screenshot(path=ARTIFACTS / "archive-output-navigation.png")
+    page.screenshot(path=ARTIFACTS / f"archive-output-navigation-{status}.png")

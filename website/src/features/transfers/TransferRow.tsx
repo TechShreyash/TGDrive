@@ -32,7 +32,11 @@ import {
     ArchivePasswordRetryModal,
     BotIntakeReviewModal,
 } from "./TransferRowModals";
-import { botCleanupPending, uploadRestartFailed } from "./transferTasks";
+import {
+    botCleanupPending,
+    keepsSomeFiles,
+    uploadRestartFailed,
+} from "./transferTasks";
 import { transfers, type Transfer } from "./transfers";
 
 function TransferFilename({ name }: { name: string }) {
@@ -224,7 +228,7 @@ export function TransferRow({
                         </span>
                     )
                 )}
-                {item.state !== "cancelled" &&
+                {(item.state !== "cancelled" || keepsSomeFiles(item)) &&
                     item.location &&
                     row.displayLocation && (
                         <span
@@ -321,6 +325,11 @@ export function TransferRow({
                             transfers.chooseTorrentFiles(item.key, files)
                         }
                     />
+                )}
+                {row.fileCounts && (
+                    <span className="transfer-file-counts">
+                        {row.fileCounts}
+                    </span>
                 )}
                 {(item.state !== "cancelled" || botCleanupPending(item)) &&
                     phase !== "bot_intake_reviewed" &&

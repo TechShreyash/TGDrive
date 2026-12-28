@@ -330,9 +330,12 @@ async def test_cancelling_counts_uploads_the_job_had_not_listed_yet(
     try:
         job = await extract(manager, ledger, "six.zip", mixed_zip(SIX_FILES))
         job.context["archive_completed"] = [0, 1]
+        shown = job.updated_at
         await manager.cancel_job(job.id)
         assert job.status is TransferStatus.CANCELLED
+        assert job.updated_at > shown
         assert job.as_dict()["archive_files"]["saved"] == 5
+        assert manager.registry._mongo is not None
         row = manager.registry._mongo.find_one({"_id": job.id})["data"]
         assert row["lifecycle"]["archive_completed"] == [0, 1, 2, 3, 4]
     finally:
@@ -350,6 +353,7 @@ async def test_saved_count_survives_a_restart_and_history_paging(tmp_path, monke
     # A sudden stop loses the last list of saved files, and one upload was added
     # to the drive without its job being finished.
     rows = manager.registry._mongo
+    assert rows is not None
     rows.update_one(
         {"_id": job.id},
         {

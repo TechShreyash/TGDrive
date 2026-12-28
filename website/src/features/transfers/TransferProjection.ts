@@ -25,6 +25,7 @@ import {
     folderUploadLocationLabel,
     isArchiveTransfer,
     isServerImport,
+    keepsSomeFiles,
     transferInterruptionHelp,
     transferStatus,
     uploadRestartFailed,
@@ -573,6 +574,22 @@ export function projectTransferMetrics(item: Transfer, now: number) {
     };
 }
 
+/** What an extraction saved when it stopped early, and what it left out. */
+export function archiveFileCounts(item: Transfer): string {
+    if (workspaceKindOf(item) !== "extract" || !item.archiveFiles) return "";
+    const { saved, total, skipped = {} } = item.archiveFiles;
+    const left = Object.values(skipped).reduce((sum, count) => sum + count, 0);
+    const stopped = ["error", "cancelling", "cancelled"].includes(item.state);
+    return [
+        stopped && total
+            ? `${saved} of ${total} ${total === 1 ? "file" : "files"} saved`
+            : "",
+        left ? left + " skipped" : "",
+    ]
+        .filter(Boolean)
+        .join(" · ");
+}
+
 export function projectTransferRow(
     item: Transfer,
     now: number,
@@ -626,12 +643,13 @@ export function projectTransferRow(
         canCancel: canCancelRow(item),
         canLocate:
             options.hasOnLocate &&
-            item.state === "completed" &&
+            (item.state === "completed" || keepsSomeFiles(item)) &&
             item.location?.available !== false,
         canPromptForRetryPassword,
         needsOriginal: canChooseOriginal(item),
         reviewJobId: item.botIntakeReviewRequired ? item.jobId : undefined,
         interruptionHelp: transferInterruptionHelp(item),
+        fileCounts: archiveFileCounts(item),
         displayLocation,
         relativeDirectory,
         meter,
@@ -1121,6 +1139,7 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
         archivePasswordRequired: job.archive_password_required,
         pdfPasswordOperation: job.pdf_password_operation,
         torrentChoice: job.torrent_choice,
+        archiveFiles: job.archive_files,
         serverStatus: job.status,
         historyOnly: job.retained === false,
         ...(job.updated_at !== undefined

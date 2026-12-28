@@ -138,6 +138,7 @@ export interface Transfer {
     initiatedHere?: boolean;
     location?: TransferLocation;
     torrentChoice?: { path: string; size: number }[];
+    archiveFiles?: Job["archive_files"];
 }
 // Device receipts have their own slots; Telegram work never holds one.
 export const BROWSER_RECEIVE_CONCURRENCY = MAX_DEVICE_UPLOAD_CONCURRENCY;
