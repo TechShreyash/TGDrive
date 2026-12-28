@@ -37,9 +37,20 @@ def test_backup_waits_until_changes_settle():
     assert not drive.due(3, 3)
 
 
+def test_changes_from_before_a_start_do_not_settle_again():
+    """The first look comes minutes after the start."""
+    drive = Drive()
+    drive.last_backup = drive.now - MINIMUM_INTERVAL_SECONDS + 60
+    assert not drive.due(2, 1), "The time between two backups still counts"
+    drive.now += 60
+    assert drive.due(2, 1)
+    assert not drive.due(3, 1), "A new change settles as usual"
+
+
 def test_steady_changes_are_saved_about_once_an_hour():
     drive = Drive()
     saved, backups = 0, []
+    assert not drive.due(0, 0)
     for revision in range(1, 3 * 3600 // 30):
         drive.now += 30
         if drive.due(revision, saved):
@@ -52,6 +63,7 @@ def test_steady_changes_are_saved_about_once_an_hour():
 def test_recent_backup_delays_the_next_one_but_a_clock_set_back_does_not():
     drive = Drive()
     drive.last_backup = drive.now - 60
+    assert not drive.due(1, 1)
     assert not drive.due(2, 1)
     drive.now += SETTLE_SECONDS
     assert not drive.due(2, 1)
@@ -60,6 +72,7 @@ def test_recent_backup_delays_the_next_one_but_a_clock_set_back_does_not():
 
     drive = Drive()
     drive.last_backup = drive.now + 7200
+    assert not drive.due(1, 1)
     assert not drive.due(2, 1)
     drive.now += SETTLE_SECONDS
     assert drive.due(2, 1)

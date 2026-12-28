@@ -50,7 +50,7 @@ for unfinished transfers.
 
 ## How backups work
 
-1. Open **Backups**. Choose **Back Up Now** for a standalone backup.
+1. Open **Backups** and choose **Back Up Now**.
 2. Wait for **Last Confirmed Telegram Backup** to show the expected backup.
    Open the storage channel in Telegram and check that it pins the recovery
    file. Bots that publish backups need **Edit Messages** to pin them.
@@ -64,7 +64,8 @@ for unfinished transfers.
 | What you see | What it confirms |
 | --- | --- |
 | **Saved to MongoDB** | The catalog is saved in the live database. |
-| **Last Confirmed Telegram Backup** | The last confirmed point for the active backup mode. Check the actual pin before relying on automatic discovery. |
+| **Last Confirmed Telegram Backup** | The newest confirmed backup in either channel. Check the actual pin before relying on automatic discovery. |
+| **Saved in the main channel. The backup channel waits until** a time | A restore would bring back the latest changes. The backup channel gets them later, without your help. |
 | **Backup confirmed** in **Backups and recovery** | The independent channel has a verified restore point. Later changes can still be waiting for the next point. |
 | **Download backup** is available | An intact local recovery file is available. It can be an older point or have an unverified pin. |
 
@@ -86,13 +87,25 @@ stop, and at most about once an hour while the drive is busy. A drive without
 changes is also saved once a day, because settings and reading positions can
 still have changed. [Schedule setting](reference.md#persistence-and-initialization)
 
-**Back Up Now** makes one at once. A long backup continues after the button is
-ready again; **Check Again** shows its state. Recovery or paused independent
-protection can block a manual backup.
+A large drive needs more work for each backup. The time between two backups is
+therefore at least 20 times the processor time of the last one, up to one day, so
+backups use about 5 % of one processor core at most. TGDrive also makes no
+scheduled backup in the first five minutes after a start.
 
-With a backup channel, one backup covers both channels. If the backup channel is
-paused, reports an error or is more than an hour late, TGDrive makes a backup in
-the main channel without it.
+**Back Up Now** makes one at once. A long backup continues after the button is
+ready again; **Check Again** shows its state. Only an unfinished recovery blocks
+it.
+
+With a backup channel, one backup covers both channels. The main channel does not
+depend on it: **Back Up Now** saves in the main channel alone if the backup channel
+is paused, fails, or must wait for Telegram, and the page says so. The schedule
+does the same when the backup channel is paused, reports an error, must wait more
+than five minutes, or is more than an hour late. The backup channel catches up
+later. **Backups** asks for your attention if it stays behind for two days.
+
+Pausing the backup channel or stopping TGDrive ends a running backup within about
+a second. The last confirmed backup stays. An unfinished backup file is removed and
+made again later; copying to the backup channel continues where it stopped.
 
 An upload can reach 100% while verification and publication are pending. If
 pinning fails, TGDrive retains the last confirmed time and retries the same
@@ -186,7 +199,7 @@ resource requirements.
    | --- | --- |
    | **Backup found** | Check the date and file count, then choose **Restore drive**. TGDrive checks the recorded Telegram messages and lists missing files; they never stop the restore. |
    | Downloaded archive | Open **Restore backup**, select the `.tgdb` and choose **Inspect backup**. If the saved bot token was revoked, supply a working token under **Channel access changed?**. |
-   | **Telegram backup not confirmed** | Read the reason shown on the recovery screen. Check the bot's channel permissions and the original key, then restart TGDrive or inspect a saved recovery file. If Telegram has paused requests, restart after the time shown. |
+   | **Telegram backup not confirmed** | Read the reason shown on the recovery screen. Check the bot's channel permissions and the original key, then restart TGDrive or inspect a saved recovery file. After a Telegram pause or a connection problem, TGDrive checks again by itself at the time shown. |
 
 3. After inspecting a downloaded archive, check the revision and source channel
    under **Recovery copy found**. Select **Restore the database only on this
@@ -198,8 +211,8 @@ resource requirements.
 A file whose messages are gone from Telegram stays in the drive, with its name
 and folder, but it cannot be opened. TGDrive shows how many there are and their
 names; **Download report** has up to 1,000 of them. All other files are restored.
-A restore checks the first 20,000 stored messages, and the rest is checked in the
-background after the restart.
+A restore checks up to 20,000 stored messages. If the drive has more, or Telegram
+asks for a pause, the rest is checked in the background after the restart.
 
 The restored drive is written next to the old data and takes its place in one
 short step. If the server stops before that step, nothing has changed. If it stops

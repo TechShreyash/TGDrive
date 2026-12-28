@@ -596,8 +596,8 @@ class ThumbnailRebuild:
             need_storyboard = False
         return need_thumb, need_poster, need_storyboard
 
-    async def _store_assets(
-        self, source, data: dict, rendered
+    async def store_assets(
+        self, data: dict, rendered
     ) -> tuple[int, int, int, dict[str, str]]:
         payload: dict = (
             {"thumbnail": rendered} if isinstance(rendered, bytes) else dict(rendered)
@@ -736,7 +736,7 @@ class ThumbnailRebuild:
                     posters,
                     storyboards,
                     asset_failures,
-                ) = await self._store_assets(source, data, rendered)
+                ) = await self.store_assets(data, rendered)
                 asset_count = thumbs + posters + storyboards
                 self.state["thumbnails_generated"] += thumbs
                 self.state["posters_generated"] += posters

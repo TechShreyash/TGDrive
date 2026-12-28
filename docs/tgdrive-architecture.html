@@ -576,7 +576,7 @@
               <text x="488" y="1208" font-size="13" fill="var(--foreground)">• 60s Mongo lease (15s renew)</text>
               <text x="488" y="1234" font-size="13" fill="var(--foreground)">• 5s Governor (cgroup v2 + disk)</text>
               <text x="488" y="1260" font-size="13" fill="var(--foreground)">• BackgroundAdmission scaling</text>
-              <text x="488" y="1286" font-size="13" fill="var(--foreground)">• ResizableSemaphore (1–8 live)</text>
+              <text x="488" y="1286" font-size="13" fill="var(--foreground)">• ResizableSemaphore (sized live)</text>
               <text x="488" y="1312" font-size="13" fill="var(--foreground)">• ConnectionVerifier (2 probes)</text>
               <text x="488" y="1338" font-size="13" fill="var(--foreground)">• Premium 5m in-memory login</text>
               <text x="488" y="1364" font-size="13" fill="var(--foreground)">• Owner Logs (private file)</text>
@@ -649,10 +649,10 @@
               <rect x="1270" y="700" width="300" height="14" fill="var(--chart-3)" fill-opacity="0.14" />
               <text x="1288" y="701" font-size="15" font-weight="700" fill="var(--foreground)">BlockCache &amp; Previews</text>
               <text x="1288" y="736" font-size="12" class="mono" fill="var(--muted-foreground)">block_cache · previews · zip_worker</text>
-              <text x="1288" y="766" font-size="13" fill="var(--foreground)">• RAM: 256 MiB (10m idle TTL)</text>
-              <text x="1288" y="792" font-size="13" fill="var(--foreground)">• Scratch: 32–256 MiB adaptive</text>
+              <text x="1288" y="766" font-size="13" fill="var(--foreground)">• RAM: sized (10m idle TTL)</text>
+              <text x="1288" y="792" font-size="13" fill="var(--foreground)">• Scratch: adaptive, sized</text>
               <text x="1288" y="818" font-size="13" fill="var(--foreground)">• Ciphertext blocks + 32B digest</text>
-              <text x="1288" y="844" font-size="13" fill="var(--foreground)">• Previews: 512 MiB LRU (no live)</text>
+              <text x="1288" y="844" font-size="13" fill="var(--foreground)">• Previews: disk LRU (no live)</text>
               <text x="1288" y="870" font-size="13" fill="var(--foreground)">• ZIP dir worker (384 MiB VAS)</text>
               <text x="1288" y="896" font-size="13" fill="var(--foreground)">• Manual Rebuild (2 MiB/s bg)</text>
               <text x="1288" y="928" font-size="12" fill="var(--muted-foreground)">Probation → 75% protected tier</text>
@@ -735,7 +735,7 @@
               <text x="1708" y="704" font-size="12" font-weight="700" class="mono" fill="var(--warning)">DATA_DIR (/app/data)</text>
               <text x="1708" y="728" font-size="13" fill="var(--foreground)">• .instance.lock • secrets (0600)</text>
               <text x="1708" y="752" font-size="13" fill="var(--foreground)">• sessions/ (bots, user, replica)</text>
-              <text x="1708" y="776" font-size="13" fill="var(--foreground)">• media-cache/ (Auto 10 GiB, 24h)</text>
+              <text x="1708" y="776" font-size="13" fill="var(--foreground)">• media-cache/ (Auto 10–100 GiB)</text>
               <text x="1708" y="800" font-size="13" fill="var(--foreground)">• recovery-archive/ • Owner Logs</text>
 
               <line x1="1708" y1="820" x2="1992" y2="820" stroke="var(--border)" stroke-width="1" />
@@ -743,7 +743,7 @@
               <text x="1708" y="846" font-size="12" font-weight="700" class="mono" fill="var(--chart-1)">CACHE_DIR (/app/cache)</text>
               <text x="1708" y="870" font-size="13" fill="var(--foreground)">• receipts/ (8 MiB) • uploads/</text>
               <text x="1708" y="894" font-size="13" fill="var(--foreground)">• remote/ torrents/ archives/ bot/</text>
-              <text x="1708" y="918" font-size="13" fill="var(--foreground)">• previews/ (512 MiB shared LRU)</text>
+              <text x="1708" y="918" font-size="13" fill="var(--foreground)">• previews/ (shared LRU)</text>
               <text x="1708" y="942" font-size="13" fill="var(--foreground)">• mongo-backups/ (temp .tgdb)</text>
               <text x="1708" y="974" font-size="12" fill="var(--muted-foreground)">Auto reserve: max(1 GiB, 5% disk)</text>
             </g>
@@ -899,7 +899,7 @@
           <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
             <span class="w-2 h-2 rounded-full" style="background: var(--chart-3)"></span>3. Streaming, Downloads &amp; Previews (6 Steps)
           </div>
-          <p class="text-[var(--muted-foreground)] mt-1">Auth/share recheck → MediaScheduler (8:1 preview priority, 5s bridge) → Shared ciphertext BlockCache + 512 MiB preview LRU (zero live render) → MTProto fetch + AES-256-CTR decrypt + SHA-256 verify.</p>
+          <p class="text-[var(--muted-foreground)] mt-1">Auth/share recheck → MediaScheduler (8:1 preview priority, 5s bridge) → Shared ciphertext BlockCache + preview LRU on disk (zero live render) → MTProto fetch + AES-256-CTR decrypt + SHA-256 verify.</p>
         </button>
         <button class="text-left rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--chart-4)] p-3 transition-colors" data-jump-flow="catalog">
           <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
@@ -917,7 +917,7 @@
           <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
             <span class="w-2 h-2 rounded-full" style="background: var(--chart-6)"></span>6. Startup, Governor &amp; Settings (4 Steps)
           </div>
-          <p class="text-[var(--muted-foreground)] mt-1">flock + 60s/15s Mongo lease + Schema 4→5 + ENCRYPTION_KEY fingerprint → 5s Governor (cgroup v2, ResizableSemaphore 1–8) → Live ClientPool.reconfigure → Owner Logs &amp; 31d telemetry.</p>
+          <p class="text-[var(--muted-foreground)] mt-1">flock + 60s/15s Mongo lease + Schema 4→5 + ENCRYPTION_KEY fingerprint → 5s Governor (cgroup v2, core/sizing.py) → Live ClientPool.reconfigure → Owner Logs &amp; 31d telemetry.</p>
         </button>
       </div>
     </section>
@@ -1032,7 +1032,7 @@
               edges: ['e-receipt-disk'],
               badge: { x: 1606, y: 604 },
               plain: 'The server writes each 8 MiB chunk to local temporary storage, computes its checksum, flushes to disk, and records the confirmed byte offset in MongoDB so interrupted uploads resume cleanly.',
-              tech: 'tgdrive/transfers/uploads.py writes to CACHE_DIR/receipts/ under a per-upload lock and commits offset/checksums to MongoDB receipts (24h idle TTL). Staging is bounded by Auto 16 GiB ceiling + free-space reserve.'
+              tech: 'tgdrive/transfers/uploads.py writes to CACHE_DIR/receipts/ under a per-upload lock and commits offset/checksums to MongoDB receipts (24h idle TTL). Staging is bounded by Auto ceiling of half the disk (at least 16 GiB) + free-space reserve.'
             },
             {
               n: '4',
@@ -1120,7 +1120,7 @@
               edges: ['e-jobs-pool', 'e-pool-primary'],
               badge: { x: 1630, y: 432 },
               plain: 'Each staged file generates its Thumbnail/Poster/Storyboard, encrypts parts (≤2000 MiB) with AES-256-CTR, and streams them through ClientPool to the Primary Telegram Channel.',
-              tech: 'Reuses tgdrive/transfers/multipart_transfer.py and tgdrive/telegram/client_pool.py. Upload concurrency bounded by ResizableSemaphore (max_concurrent_transfers, 1–8) + BackgroundAdmission pressure scaling.'
+              tech: 'Reuses tgdrive/transfers/multipart_transfer.py and tgdrive/telegram/client_pool.py. Upload concurrency bounded by ResizableSemaphore (max_concurrent_transfers) + BackgroundAdmission pressure scaling.'
             },
             {
               n: '6',
@@ -1171,8 +1171,8 @@
               nodes: ['block-cache', 'local-disk'],
               edges: ['e-cache-disk'],
               badge: { x: 1630, y: 708 },
-              plain: 'Hot file blocks are served from RAM (256 MiB) or disk (10 GiB DATA_DIR/media-cache/) as raw ciphertext. Thumbnails, Posters, and Storyboards share a dedicated 512 MiB LRU cache with ZERO live rendering on browse.',
-              tech: 'DATA_DIR/media-cache/ stores ciphertext blocks with a 32-byte integrity digest prefix (24h idle TTL, probation→75% protected tier). CACHE_DIR/previews/ holds 512 MiB LRU. ZIP previews use a 384 MiB VAS subprocess (32 MiB read, 16-entry / 64 MiB 5m cache).'
+              plain: 'Hot file blocks are served from RAM or disk (DATA_DIR/media-cache/) as raw ciphertext. Thumbnails, Posters, and Storyboards share a dedicated LRU disk cache with ZERO live rendering on browse.',
+              tech: 'DATA_DIR/media-cache/ stores ciphertext blocks with a 32-byte integrity digest prefix (24h idle TTL, probation→75% protected tier). CACHE_DIR/previews/ holds an LRU of 512 MiB to 8 GiB. ZIP previews use a 384 MiB VAS subprocess (32 MiB read, 16-entry / 64 MiB 5m cache).'
             },
             {
               n: '5',
@@ -1190,7 +1190,7 @@
               edges: ['e-delivery-sched', 'e-app-delivery'],
               badge: { x: 402, y: 520 },
               plain: 'Fetched blocks are decrypted on-the-fly using AES-256-CTR at the exact 16-byte offset, verified against full-part SHA-256 when complete, and streamed to the viewer (with optional 8–16s ahead warming for audio/video).',
-              tech: 'tgdrive/core/encryption.py: counter = (nonce + offset // 16) mod 2^128. AUTO_PRELOAD=true warms 8–16s ahead (1–128 MiB) after ~4s delivered playback; 32–256 MiB adaptive transient scratch memory.'
+              tech: 'tgdrive/core/encryption.py: counter = (nonce + offset // 16) mod 2^128. AUTO_PRELOAD=true warms 8–16s ahead (1–128 MiB) after ~4s delivered playback; adaptive transient scratch memory.'
             }
           ]
         },
@@ -1319,7 +1319,7 @@
               edges: ['e-gov-jobs', 'e-gov-gw'],
               badge: { x: 884, y: 690 },
               plain: 'Every 5 seconds, the Governor measures container cgroup v2 CPU/RAM and disk probes to adjust cache/staging budgets and background concurrency live — shrinking immediately under pressure without cancelling active jobs.',
-              tech: 'tgdrive/core/governor.py sizes RAM cache (25% avail, Auto 256 MiB), Disk cache (50% free, Auto 10 GiB), Staging (Auto 16 GiB), Free reserve (max 1 GiB / 5%). Live max_concurrent_transfers (1–8) updates ResizableSemaphore in place.'
+              tech: 'tgdrive/core/governor.py sizes RAM cache (25% avail), Disk cache (50% free, Auto 10–100 GiB), Staging (Auto half of the disk), Free reserve (max 1 GiB / 5%) within the ceilings of core/sizing.py. Live max_concurrent_transfers updates ResizableSemaphore in place.'
             },
             {
               n: '3',
@@ -1417,7 +1417,7 @@
             'Single FastAPI worker (--workers 1); no Redis or external message broker',
             'Original Telegram messages are NEVER deleted on Trash or permanent purge',
             'Every new Telegram document ≤ 2000 MiB (even on Premium accounts)',
-            'Zero live FFmpeg/PDF rendering on browse/tile requests (512 MiB LRU cache)'
+            'Zero live FFmpeg/PDF rendering on browse/tile requests (LRU disk cache)'
           ],
           flows: ['upload', 'ingest', 'media', 'catalog', 'backup', 'lifecycle']
         },
@@ -1471,8 +1471,8 @@
           ],
           limits: [
             'MongoDB lease: 60s server-clock TTL, renewed every 15s, 45s conservative local deadline',
-            'Auto ceilings: 256 MiB RAM cache, 10 GiB disk cache, 16 GiB staging, 256 MiB stream scratch',
-            'Live max_concurrent_transfers: 1–8 (default 2) via ResizableSemaphore',
+            'Auto ceilings follow the measured server (core/sizing.py)',
+            'Live max_concurrent_transfers: automatic or 1–64 via ResizableSemaphore',
             'Telemetry: 3d minute rows → hourly fenced merge (31d total; excluded from .tgdb backups)'
           ],
           flows: ['lifecycle', 'upload', 'ingest', 'backup']
@@ -1508,7 +1508,7 @@
             'telegram/bot_mode.py & shared_intake.py (encrypted staging vs native plaintext copy)'
           ],
           limits: [
-            'URL warm links: up to 8 extra @ 64 KiB/s (32 MiB windows); parallel ranges 2→4→8 (16-resp cap)',
+            'URL warm links: up to 8 extra @ 64 KiB/s (32 MiB windows); parallel ranges 2→4→8 (shared cap)',
             'URL retries: 4 attempts (2s, 4s, 8s backoff), 120s read stall timeout',
             'aria2c: HTTP/S via loopback SSRF proxy, UDP/DHT direct, stops seeding on finish'
           ],
@@ -1554,17 +1554,17 @@
           title: 'BlockCache, Preview LRU & ZIP Worker',
           path: 'tgdrive/media/{block_cache,generated_thumbnails,archive_preview_worker,thumbnail_rebuild}.py',
           color: 'var(--chart-3)',
-          plain: 'Retains fetched ciphertext blocks in RAM and disk to serve repeat/shared viewers without hitting Telegram, serves Thumbnails/Posters/Storyboards from a 512 MiB LRU cache, and parses ZIP directories safely.',
-          why: 'Why designed this way: Caching ciphertext avoids storing plaintext media copies on disk, while the 512 MiB preview LRU guarantees zero live FFmpeg/PDF rendering when browsing folders.',
+          plain: 'Retains fetched ciphertext blocks in RAM and disk to serve repeat/shared viewers without hitting Telegram, serves Thumbnails/Posters/Storyboards from an LRU disk cache, and parses ZIP directories safely.',
+          why: 'Why designed this way: Caching ciphertext avoids storing plaintext media copies on disk, while the preview LRU on disk guarantees zero live FFmpeg/PDF rendering when browsing folders.',
           modules: [
             'block_cache.py · block_index.py · media_cache.py (RAM + DATA_DIR/media-cache/)',
-            'generated_thumbnails.py (512 MiB LRU in CACHE_DIR/previews/)',
+            'generated_thumbnails.py (LRU in CACHE_DIR/previews/)',
             'archive_preview_worker.py (isolated ZIP central-directory parser)',
             'thumbnail_rebuild.py (pausable background regeneration at 2 MiB/s)'
           ],
           limits: [
-            'RAM cache: Auto 256 MiB (10m idle TTL); Disk cache: Auto 10 GiB (24h TTL, 32B digest prefix)',
-            'Transient stream scratch: adaptive 32–256 MiB (2 MiB floor); 75% protected tier on reuse',
+            'RAM cache: sized (10m idle TTL); Disk cache: Auto 10–100 GiB (24h TTL, 32B digest prefix)',
+            'Transient stream scratch: adaptive (2 MiB floor); 75% protected tier on reuse',
             'ZIP parser: 384 MiB VAS, 10s CPU, 45s timeout, 32 MiB read cap, 16-entry / 64 MiB 5m cache',
             'Manual rebuild caps: 64 MiB/video, 256 MiB/PDF, 960s/file, yields to active transfers'
           ],
@@ -1645,15 +1645,15 @@
           title: 'Local Persistent Disk (DATA_DIR vs CACHE_DIR)',
           path: 'DATA_DIR (/app/data) & CACHE_DIR (/app/cache)',
           color: 'var(--warning)',
-          plain: 'Two separate persistent directories (must be distinct, non-nested paths): DATA_DIR holds identity, sessions, recovery state, and retained media read cache; CACHE_DIR holds active upload staging, the 512 MiB preview LRU, and temporary backups.',
+          plain: 'Two separate persistent directories (must be distinct, non-nested paths): DATA_DIR holds identity, sessions, recovery state, and retained media read cache; CACHE_DIR holds active upload staging, the preview LRU on disk, and temporary backups.',
           why: 'Why designed this way: Separating identity/read-cache from transient upload staging allows independent filesystem probes and free-space reserves so heavy uploads never corrupt sessions or recovery files.',
           modules: [
             'DATA_DIR: .instance.lock, deployment-secrets.json (0600), sessions/, media-cache/, recovery-archive/, thumbnail-rebuild.json, Owner Logs',
-            'CACHE_DIR: receipts/, uploads/, remote/, torrents/, archives/, bot-imports/, previews/ (512 MiB LRU), mongo-backups/'
+            'CACHE_DIR: receipts/, uploads/, remote/, torrents/, archives/, bot-imports/, previews/ (LRU), mongo-backups/'
           ],
           limits: [
             'Auto free-space reserve: larger of 1 GiB and 5% of each filesystem (or backing probe)',
-            'Auto media-cache: 10 GiB (24h TTL); Auto staging: 16 GiB; Previews LRU: 512 MiB',
+            'Auto media-cache: 10–100 GiB (24h TTL); Auto staging: half of the disk; Previews LRU: 512 MiB–8 GiB',
             'Unfinished staging and caches are excluded from .tgdb backups; restart cleans orphans'
           ],
           flows: ['upload', 'ingest', 'media', 'backup', 'lifecycle']

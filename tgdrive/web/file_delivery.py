@@ -18,7 +18,9 @@ from typing import Annotated, Any, cast
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
+from tgdrive.core import sizing
 from tgdrive.core.errors import DriveError
+from tgdrive.core.helper_memory import LISTING_BYTES, helpers
 from tgdrive.core.runtime import drive_admission
 from tgdrive.core.security import SESSION_COOKIE, InvalidSession, SessionManager
 from tgdrive.media.archive_preview import ArchivePreviewCache
@@ -70,7 +72,6 @@ logger = logging.getLogger(__name__)
 RECENT_WRITE_SECONDS = 600
 # A catalog lookup is reused only while nothing changed, and never for longer.
 ACCESS_LOOKUP_SECONDS = 30
-MAX_ACCESS_GRANTS = 512
 _UNKNOWN: Any = object()
 
 
@@ -95,8 +96,15 @@ async def _stored_file_missing(_request: Request, exc: Exception) -> JSONRespons
 class ZipPreviewState:
     """Bounded concurrency and cache state for ZIP/book previews."""
 
-    cache: ArchivePreviewCache = field(default_factory=ArchivePreviewCache)
-    slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
+    cache: ArchivePreviewCache = field(
+        default_factory=lambda: ArchivePreviewCache(
+            maximum=sizing.current().listing_cache_bytes,
+            entries=max(16, sizing.current().listing_cache_bytes // (4 * 1024**2)),
+        )
+    )
+    slots: asyncio.Semaphore = field(
+        default_factory=lambda: asyncio.Semaphore(2 * sizing.current().previews)
+    )
     pending_requests: int = 0
 
 
@@ -323,7 +331,7 @@ class FileDeliveryService:
         if grant is None or not self._still_valid(request, auth, grant):
             grant = await asyncio.to_thread(self._look_up, request, key[1], auth)
             self._grants[key] = grant
-            if len(self._grants) > MAX_ACCESS_GRANTS:
+            if len(self._grants) > sizing.current().access_grants:
                 self._grants.popitem(last=False)
         self._grants.move_to_end(key)
         data = grant.data
@@ -435,7 +443,7 @@ def build_file_delivery_router(
             service.record_opened(context.store(request), data["id"])
         zip_state = service.zip_state
         key = zip_state.cache.key(data, entry)
-        if zip_state.pending_requests >= 16:
+        if zip_state.pending_requests >= 16 * sizing.current().previews:
             raise HTTPException(
                 503,
                 "The ZIP preview is busy. Try again shortly.",
@@ -451,6 +459,7 @@ def build_file_delivery_router(
         request.scope[FILE_DELIVERY_CHECK] = authorize
         zip_state.pending_requests += 1
         acquired = False
+        memory = 0
 
         async def fetch(start: int, count: int) -> bytes:
             runtime = context.runtime(request)
@@ -487,8 +496,10 @@ def build_file_delivery_router(
                 if cached is not None:
                     return response(cached)
                 try:
-                    await asyncio.wait_for(zip_state.slots.acquire(), timeout=10)
-                    acquired = True
+                    async with asyncio.timeout(10):
+                        await zip_state.slots.acquire()
+                        acquired = True
+                        memory = await helpers.acquire(LISTING_BYTES)
                 except TimeoutError as exc:
                     raise HTTPException(
                         503,
@@ -522,6 +533,8 @@ def build_file_delivery_router(
                 headers={"Retry-After": "2"},
             ) from exc
         finally:
+            if memory:
+                helpers.release(memory)
             if acquired:
                 zip_state.slots.release()
             zip_state.pending_requests -= 1

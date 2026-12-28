@@ -8,6 +8,9 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from tgdrive.core import sizing
+from tgdrive.core.heap import HeapTrimmer
+from tgdrive.core.helper_memory import helpers, torrents
 from tgdrive.core.system_resources import cpu_snapshot, memory_snapshot
 from tgdrive.storage.capacity import measure_capacity
 from tgdrive.storage.mongo import DatabaseUnavailable
@@ -16,11 +19,6 @@ logger = logging.getLogger(__name__)
 
 GIB = 1024**3
 INTERVAL_SECONDS = 5
-AUTO_RESOURCE_LIMITS = {
-    "cache_disk_limit_bytes": 10 * GIB,
-    "cache_memory_limit_bytes": 256 * 1024**2,
-    "staging_limit_bytes": 16 * GIB,
-}
 AUTO_FREE_SPACE_RESERVE = {"minimum_bytes": GIB, "fraction": 0.05}
 RESOURCE_LIMITS = {
     "cache_disk_bytes": "cache_disk_limit_bytes",
@@ -35,7 +33,6 @@ CONCURRENCY = (
     "remote_download_concurrency",
     "preload_max_jobs",
 )
-CPU_BOUND = {"preload_max_jobs"}
 BYTES = (
     "cache_memory_bytes",
     "cache_disk_bytes",
@@ -99,13 +96,38 @@ def _gib(value: int) -> str:
     return f"{value / GIB:.2f} GiB"
 
 
-def constrain(values: dict, policy: dict, measurements: dict | None = None) -> dict:
+def automatic_limits(measurements: dict) -> dict[str, int]:
+    """Ceilings for this server's memory and disks, used without an owner limit."""
+    disk = measurements.get("disk_total") or 0
+    return {
+        "cache_disk_limit_bytes": sizing.disk_cache_bytes(
+            measurements.get("cache_disk_total") or disk
+        ),
+        "cache_memory_limit_bytes": sizing.current().cache_bytes,
+        "staging_limit_bytes": sizing.staging_bytes(disk),
+    }
+
+
+def memory_is_low(measurements: dict) -> bool:
+    """True when caches must give memory back before anything else starts."""
+    available = measurements.get(
+        "stream_memory_available", measurements.get("memory_available")
+    )
+    if measurements.get("helpers_need_memory"):
+        return True
+    limit = measurements.get("memory_limit") or 0
+    return available is not None and available < min(limit // 10, 2 * GIB)
+
+
+def constrain(
+    values: dict, policy: dict, automatic: dict, measurements: dict | None = None
+) -> dict:
     """Apply owner ceilings independently of pressure estimates and hysteresis."""
     values = dict(values)
     for key, limit_key in RESOURCE_LIMITS.items():
         ceiling = policy.get(limit_key)
         if ceiling is None:
-            ceiling = AUTO_RESOURCE_LIMITS[limit_key]
+            ceiling = automatic[limit_key]
         values[key] = min(values.get(key, ceiling), ceiling)
     values["max_file_size"] = min(
         values.get("max_file_size", values["staging_budget_bytes"]),
@@ -152,18 +174,19 @@ def decide(measurements: dict, previous: dict, policy: dict | None = None):
         ),
         "max_file_size": (max(1, staging_room), "fits in the staging budget"),
     }
-    if m["memory_available"] is not None:
-        targets["cache_memory_bytes"] = (
-            m["memory_available"] // 4,
-            "25% of available memory",
-        )
+    # File pages that the kernel can drop are free memory for the cache too.
+    available = m.get("stream_memory_available", m["memory_available"])
+    if m.get("helpers_need_memory"):
+        targets["cache_memory_bytes"] = (0, "given to a waiting helper program")
+    elif available is not None:
+        targets["cache_memory_bytes"] = (available // 4, "25% of available memory")
     for key, (target, why) in targets.items():
         old = values.get(key) or 0
         # Shrinking is immediate; hysteresis only suppresses small growth.
         if old == 0 or target < old or target - old > old / 10:
             values[key], reasons[key] = target, f"{why} ({_gib(target)})"
     uncapped = dict(values)
-    values = constrain(values, policy, m)
+    values = constrain(values, policy, automatic_limits(m), m)
     for key in RESOURCE_LIMITS:
         if values[key] < uncapped.get(key, values[key]):
             why = (
@@ -186,15 +209,9 @@ def decide(measurements: dict, previous: dict, policy: dict | None = None):
     for key, ceiling in ceilings.items():
         values[key] = ceiling
         reasons[key] = f"startup ceiling ({ceiling})"
-    for key in CPU_BOUND:
-        target = (
-            min(values[key], max(1, int(m["cpus"] * 4)), 8)
-            if m["cpus"]
-            else values[key]
-        )
-        if target != values[key]:
-            values[key] = target
-            reasons[key] = f"capped at 4 per CPU and 8 jobs ({target})"
+    if m["cpus"] and (jobs := max(1, int(m["cpus"] * 4))) < values["preload_max_jobs"]:
+        values["preload_max_jobs"] = jobs
+        reasons["preload_max_jobs"] = f"capped at 4 per CPU ({jobs})"
     return dict(values=values, reasons=reasons, ceilings=ceilings)
 
 
@@ -204,6 +221,7 @@ class Governor:
         self.state: dict | None = None
         self.measurements: dict = {}
         self._task: asyncio.Task | None = None
+        self._trimmer = HeapTrimmer()
 
     def _service(self):
         from tgdrive.settings.performance_preferences import get_performance_settings
@@ -252,6 +270,11 @@ class Governor:
             measure, directory, media_directory, **probes
         )
         measurements["sampled_at"] = time.time()
+        if await asyncio.to_thread(sizing.refresh):
+            logger.info("The server's size changed. %s", sizing.describe())
+        measurements["helpers_need_memory"] = helpers.needs_memory or (
+            torrents.needs_memory
+        )
         if manager is not None:
             from tgdrive.transfers.staging import staging_usage
 
@@ -268,13 +291,14 @@ class Governor:
             before = previous["values"]
             policy = {
                 key: getattr(service.value, key, None)
-                for key in (*AUTO_RESOURCE_LIMITS, "protected_free_bytes")
+                for key in (*RESOURCE_LIMITS.values(), "protected_free_bytes")
             }
+            service.automatic_limits = automatic_limits(measurements)
             report = decide(measurements, previous, policy)
             values = dict(report["values"])
             changed = sorted(k for k, v in values.items() if before.get(k) != v)
             uploads = values.pop("telegram_uploads_per_bot")
-            if any(
+            if getattr(service, "outgrown", False) or any(
                 getattr(self.settings, k, None) != v
                 or getattr(service.value, k, None) != v
                 for k, v in values.items()
@@ -313,6 +337,9 @@ class Governor:
                     "; ".join(parts),
                 )
 
+        await asyncio.to_thread(
+            self._trimmer.trim_if_grown, pressure=memory_is_low(measurements)
+        )
         background = getattr(self.runtime, "background", None)
         if background is not None:
             from tgdrive.transfers.bandwidth import FileBandwidth
@@ -353,6 +380,34 @@ class Governor:
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
 
+    def limited_by(self) -> list[str]:
+        """What holds back the work that is waiting or running right now."""
+        found = []
+        traffic = getattr(self.runtime, "traffic", None)
+        if traffic is not None:
+            if (traffic.resources.value.get("cpu", {}).get("percent") or 0) >= 85:
+                found.append("cpu")
+            waits = {row["code"] for row in traffic.diagnosis.snapshot()["constraints"]}
+            if waits & {"telegram_queue", "telegram_cooldown"}:
+                found.append("telegram")
+            if "scratch_wait" in waits:
+                found.append("stream_memory")
+        if helpers.needs_memory or torrents.needs_memory:
+            found.append("memory")
+        elif helpers.waiting or torrents.waiting:
+            found.append("helpers")
+        bandwidth = getattr(self.runtime, "bandwidth", None)
+        if bandwidth is not None and any(
+            bandwidth.snapshot()[name]["waiting"] for name in ("upload", "download")
+        ):
+            found.append("speed_limit")
+        manager = getattr(self.runtime, "transfers", None)
+        uploads = getattr(manager, "uploads", None)
+        slots = [getattr(manager, "_semaphore", None), getattr(uploads, "slots", None)]
+        if any(getattr(item, "waiting", 0) for item in slots):
+            found.append("transfers")
+        return found
+
     def snapshot(self) -> dict:
         state = self.state or {}
         background = getattr(self.runtime, "background", None)
@@ -362,5 +417,9 @@ class Governor:
             values=state.get("values", {}),
             reasons=state.get("reasons", {}),
             measurements=self.measurements,
+            **sizing.snapshot(),
+            helpers=helpers.snapshot(),
+            torrents=torrents.snapshot(),
+            limited_by=self.limited_by(),
             **({"background": background.snapshot()} if background is not None else {}),
         )

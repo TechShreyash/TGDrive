@@ -10,6 +10,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import drain_task
 
 BLOCK_CACHE_BYTES = 24 * 1024 * 1024
@@ -179,7 +180,10 @@ def client_block_cache(client: Any) -> BlockCache:
     reference = _LOOP_BLOCK_CACHES.get(loop)
     cache = reference() if reference is not None else None
     if cache is None:
-        cache = BlockCache()
+        size = sizing.current().block_cache_bytes
+        cache = BlockCache(
+            max_bytes=size, max_entries=max(BLOCK_CACHE_ENTRIES, size // 2**20)
+        )
         _LOOP_BLOCK_CACHES[loop] = weakref.ref(cache)
     # Live transport clients retain their loop's cache. Finished payloads hold
     # no clients, sessions, tokens or authorization decisions.

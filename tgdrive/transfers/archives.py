@@ -21,6 +21,12 @@ from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, BadZipFile, Z
 
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.errors import NotDirectoryError, ValidationError
+from tgdrive.core.helper_memory import (
+    ARCHIVE_BYTES,
+    PDF_BYTES,
+    helpers,
+    smaller_limit,
+)
 from tgdrive.media.logical_media import part_ranges, read_logical_range
 from tgdrive.media.ranges import ByteRange
 from tgdrive.storage.demo_files import write_policy
@@ -49,6 +55,7 @@ from tgdrive.transfers.staging import (
 from tgdrive.transfers.tasks import TransferStatus
 from tgdrive.transfers.worker_process import (
     cancel_worker_tasks,
+    job_memory,
     start_worker,
     stop_worker,
     yielding,
@@ -802,7 +809,15 @@ async def _extract_files(manager, record, directory, *, password=None):
             if archive_format(context["name"])[1][0] == "zip":
                 await _check_zip_directory(manager, record, password)
             await _stage_source(manager, record, source)
-            await _decode_archive(manager, record, source, directory, password=password)
+            async with job_memory(manager, record, helpers, ARCHIVE_BYTES) as memory:
+                await _decode_archive(
+                    manager,
+                    record,
+                    source,
+                    directory,
+                    password=password,
+                    memory_limit=smaller_limit(memory, ARCHIVE_BYTES),
+                )
 
 
 async def _stage_source(manager, record, source):
@@ -865,9 +880,6 @@ async def _rewrite_pdf(manager, record, directory, password, new_password):
         validate_passwords(operation, password, new_password)
         async with manager._archive_slots:
             await _stage_source(manager, record, source)
-            await manager.registry.update(
-                record.id, status=TransferStatus.RUNNING, phase="rewriting_pdf"
-            )
             original = context["archive_source"]["size"]
             check_staging(
                 manager.settings,
@@ -878,15 +890,20 @@ async def _rewrite_pdf(manager, record, directory, password, new_password):
                 directory=directory,
             )
             try:
-                await rewrite_pdf(
-                    source,
-                    output,
-                    operation,
-                    password,
-                    new_password,
-                    limit=context["pdf_output_limit"],
-                    cancelled=record.cancel_event,
-                )
+                async with job_memory(manager, record, helpers, PDF_BYTES) as memory:
+                    await manager.registry.update(
+                        record.id, status=TransferStatus.RUNNING, phase="rewriting_pdf"
+                    )
+                    await rewrite_pdf(
+                        source,
+                        output,
+                        operation,
+                        password,
+                        new_password,
+                        limit=context["pdf_output_limit"],
+                        memory_limit=smaller_limit(memory, PDF_BYTES),
+                        cancelled=record.cancel_event,
+                    )
                 size = output.stat().st_size
                 if not 0 < size <= context["pdf_output_limit"]:
                     raise ArchiveError(
@@ -979,7 +996,9 @@ def _validate_plan(plan, limit, budget, directory):
         ) from error
 
 
-async def _decode_archive(manager, record, source, directory, *, password=None):
+async def _decode_archive(
+    manager, record, source, directory, *, password=None, memory_limit=None
+):
     context = record.context
     # Keep the worker's validation bounds fixed. Every storage claim still goes
     # through check_staging with the latest policy before the worker can write.
@@ -1046,6 +1065,7 @@ async def _decode_archive(manager, record, source, directory, *, password=None):
                     "budget": budget,
                     "password": password,
                     "charset": charset,
+                    "memory": memory_limit,
                 }
             ).encode()
             + b"\n"

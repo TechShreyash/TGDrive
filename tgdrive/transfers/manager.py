@@ -19,6 +19,7 @@ from weakref import WeakValueDictionary
 import aiofiles
 from fastapi import UploadFile
 
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import ResizableSemaphore, journalled, owned_worker
 from tgdrive.core.config import Settings
 from tgdrive.core.errors import (
@@ -59,10 +60,6 @@ _CHUNK_SIZE = 1024 * 1024
 # The whole file is reserved before it arrives, so free space is sampled.
 _STAGING_CHECK_BYTES = 8 * _CHUNK_SIZE
 _UPLOAD_CLEANUP_TIMEOUT = 1.0
-# Each archive job may use a full core and 512 MiB, so more settings never help.
-ARCHIVE_JOB_LIMIT = 2
-# Checksums keep a CPU and the disk busy; two at a time leave room for playback.
-_HASHING_LIMIT = 2
 _MEDIA_ATTRIBUTES = (
     "document",
     "video",
@@ -186,12 +183,11 @@ class TransferManager:
         self._check_upload_allowed = check_upload_allowed
         self.cache_dir = settings.resolved_cache_dir
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self._semaphore = ResizableSemaphore(settings.max_concurrent_transfers)
-        self._torrent_slots = ResizableSemaphore(settings.max_concurrent_transfers)
-        self._archive_slots = ResizableSemaphore(
-            min(ARCHIVE_JOB_LIMIT, settings.max_concurrent_transfers)
-        )
-        self._hash_slots = ResizableSemaphore(_HASHING_LIMIT)
+        slots = sizing.transfer_slots(settings)
+        self._semaphore = ResizableSemaphore(slots)
+        self._torrent_slots = ResizableSemaphore(slots)
+        self._archive_slots = ResizableSemaphore(sizing.archive_slots(settings))
+        self._hash_slots = ResizableSemaphore(sizing.current().checksums)
         self._pending_staging: dict[str, int] = {}
         # When remaining_staging must measure again, and what it last measured.
         self._staging_reading: tuple[float, int] | None = None
@@ -201,6 +197,10 @@ class TransferManager:
         self._archive_cleanup_pending: set[str] = set()
         self._torrent_cleanup_pending: set[str] = set()
         self._settled_startup_uploads = False
+        # Keeps previews that a saved file had to go without, to send them later.
+        self.keep_previews: (
+            Callable[[str, dict[str, bytes]], Awaitable[None]] | None
+        ) = None
         self._workspace_cleanup_lock = asyncio.Lock()
         self._recovery = TransferRecovery(self.registry, self)
         # Startup settlement can now also ask the catalog what was saved.

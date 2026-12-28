@@ -75,6 +75,7 @@ export default function AdvancedVideo({
     onPlaybackReady?: () => void;
 }) {
     const host = useRef<HTMLDivElement>(null);
+    const loadedPoster = useRef<{ url: string; blob: Blob } | null>(null);
     const activeAdapter = useRef<MoviPlayerAdapter | null>(null);
     const restorePlayerFocus = useRef(false);
     const [attempt, setAttempt] = useState(0);
@@ -807,7 +808,11 @@ export default function AdvancedVideo({
             rememberPlayback();
             if (!playerAdapter.seeking()) savePosition(true);
         };
-        let storedPoster: Blob | null = null;
+        // Trying again starts with the poster that the first attempt loaded.
+        let storedPoster =
+            loadedPoster.current?.url === posterUrl
+                ? loadedPoster.current.blob
+                : null;
         // A late poster still helps, but only while the video is untouched.
         const showStoredPoster = () => {
             if (
@@ -826,10 +831,14 @@ export default function AdvancedVideo({
             playerAdapter.clearPosterTime();
             playerAdapter.setPoster(storedPoster);
         };
-        if (!playback.current)
+        if (!playback.current && !storedPoster)
             void loadVideoPoster(posterUrl, playerAdapter.signal).then(
                 (poster) => {
                     storedPoster = poster;
+                    loadedPoster.current = poster && {
+                        url: posterUrl,
+                        blob: poster,
+                    };
                     if (!playerAdapter.disposed) showStoredPoster();
                 },
             );

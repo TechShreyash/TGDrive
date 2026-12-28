@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from tgdrive.core.config import Settings
+from tgdrive.core.config import Settings, setting_problems
 
 
 def settings_values(**overrides: object) -> dict[str, object]:
@@ -192,6 +192,29 @@ def test_invalid_configuration_traceback_hides_raw_secret_inputs() -> None:
         )
     assert secret not in str(captured.value)
     assert "input_value" not in str(captured.value)
+
+
+def test_startup_says_what_is_wrong_with_each_setting_but_not_its_value() -> None:
+    values = settings_values(API_ID="none", SESSION_SECRET="too-short-to-use")
+    del values["ENCRYPTION_KEY"]
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None, **values)
+
+    problems = " ".join(setting_problems(error.value))
+
+    assert "ENCRYPTION_KEY is missing. Use the original key" in problems
+    assert "API_ID: Input should be a valid integer" in problems
+    assert "must contain at least 32 characters." in problems
+    assert "too-short-to-use" not in problems
+
+
+def test_startup_names_a_missing_owner_password() -> None:
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None, **settings_values(ADMIN_PASSWORD=""))
+
+    assert setting_problems(error.value) == [
+        "ADMIN_PASSWORD or ADMIN_PASSWORD_HASH is required."
+    ]
 
 
 def test_blank_plaintext_password_with_owner_hash_is_canonical_empty() -> None:

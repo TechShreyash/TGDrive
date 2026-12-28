@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import secrets
+import shutil
 import signal
 import stat
 import sys
@@ -17,12 +18,14 @@ import weakref
 from contextlib import suppress
 from pathlib import Path
 
-from tgdrive.core import encryption
+from tgdrive.core import encryption, sizing
 from tgdrive.core.concurrency import await_owned, finish_owned, owned_worker
+from tgdrive.core.helper_memory import PREVIEW_BYTES, helpers, smaller_limit
 from tgdrive.media.media_cache import write_checked_atomic
 from tgdrive.media.thumbnail_worker import (
     MAX_POSTER_BYTES,
     MAX_STORYBOARD_BYTES,
+    MEMORY_VARIABLE,
     NO_ARTWORK_EXIT,
     REASON,
     STORYBOARD_HEADER,
@@ -43,7 +46,6 @@ JPEG = b"\xff\xd8\xff"
 # An encrypted cache file: this mark, 16 nonce bytes, then the encrypted image.
 SEAL = b"TGDP"
 SEAL_BYTES = len(SEAL) + 16
-DISK_BYTES = 512 * 1024**2
 _slots = weakref.WeakKeyDictionary()
 _background_slots = weakref.WeakKeyDictionary()
 _lru_lock = threading.Lock()
@@ -354,14 +356,25 @@ def _log_failure(suffix: str, messages: bytes, returncode: int | None) -> None:
         # The rest is a Python traceback, which can hold the file's path.
         if returncode in {0, NO_ARTWORK_EXIT}:
             return
-        reason = f"the renderer stopped with exit status {returncode}"
+        if returncode == -signal.SIGKILL:
+            reason = "the system ended the renderer; memory may have run out"
+        else:
+            reason = f"the renderer stopped with exit status {returncode}"
     logger.warning("No preview for a %s file: %s", suffix, reason)
+
+
+def _slot(slots) -> asyncio.Semaphore:
+    """Viewers and background work each render a few files at a time."""
+    return slots.setdefault(
+        asyncio.get_running_loop(), asyncio.Semaphore(sizing.current().previews)
+    )
 
 
 async def _run_worker(
     args: list[str],
     *,
     slot: asyncio.Semaphore,
+    background: bool,
     run_timeout: float,
     maximum: int,
     on_start=None,
@@ -370,14 +383,18 @@ async def _run_worker(
 ) -> tuple[bytes | None, int | None]:
     """Run thumbnail_worker in an isolated process group under slot and timeout."""
     try:
-        if acquire_timeout is None:
+        async with asyncio.timeout(acquire_timeout):
             await slot.acquire()
-        else:
-            await asyncio.wait_for(slot.acquire(), timeout=acquire_timeout)
+            try:
+                granted = await helpers.acquire(PREVIEW_BYTES, background=background)
+            except BaseException:
+                slot.release()
+                raise
     except TimeoutError as exc:
         if raise_busy:
             raise ThumbnailRendererBusy from exc
         return None, None
+    limit = smaller_limit(granted, PREVIEW_BYTES)
     try:
         process = None
         try:
@@ -395,6 +412,7 @@ async def _run_worker(
                             "PATH": os.defpath,
                             "LANG": "C.UTF-8",
                             "PYTHONPATH": PROJECT_ROOT,
+                            **({MEMORY_VARIABLE: str(limit)} if limit else {}),
                         },
                     )
                 )
@@ -433,6 +451,7 @@ async def _run_worker(
                         process.kill()
                 await _owned_task(asyncio.create_task(process.wait()))
     finally:
+        helpers.release(granted)
         slot.release()
     return None, None
 
@@ -453,13 +472,12 @@ async def generate_storyboard(
     suffix = Path(name).suffix.lower()
     if suffix not in VIDEO_FORMATS:
         return "skipped", None, None
-    slot = _background_slots.setdefault(
-        asyncio.get_running_loop(), asyncio.Semaphore(1)
-    )
+    slot = _slot(_background_slots)
     resolved = str(await asyncio.to_thread(path.resolve))
     data, returncode = await _run_worker(
         [resolved, suffix, "storyboard"],
         slot=slot,
+        background=True,
         run_timeout=run_timeout,
         maximum=STORYBOARD_HEADER.size + 4096 + MAX_STORYBOARD_BYTES,
         on_start=on_start,
@@ -508,8 +526,7 @@ async def _generate(
     suffix = Path(name).suffix.lower()
     if suffix not in SUPPORTED:
         return None
-    slots = _background_slots if background else _slots
-    slot = slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(1))
+    slot = _slot(_background_slots if background else _slots)
     args = [
         remote_url or str(await asyncio.to_thread(path.resolve)),
         suffix,
@@ -530,6 +547,7 @@ async def _generate(
     data, returncode = await _run_worker(
         args,
         slot=slot,
+        background=background,
         run_timeout=900 if remote_url else 180,
         maximum=maximum,
         on_start=on_start,
@@ -560,11 +578,11 @@ def _touch_lru(path: Path) -> None:
 
 
 def preview_cache_dir(cache_dir: Path) -> Path:
-    """Unified 512 MiB disk LRU cache for Thumbnails, Posters, and Storyboards."""
+    """Unified disk LRU cache for Thumbnails, Posters, and Storyboards."""
     return cache_dir / "previews"
 
 
-def _seal(image: bytes) -> bytes:
+def seal(image: bytes) -> bytes:
     """Encrypt an image for the disk, where it can outlive its deleted file."""
     if not encryption.configured():  # Only tests and tools run without a key.
         return image
@@ -572,7 +590,7 @@ def _seal(image: bytes) -> bytes:
     return SEAL + bytes.fromhex(nonce) + encryption.crypt(nonce, 0, image)
 
 
-def _unseal(data: bytes) -> bytes:
+def unseal(data: bytes) -> bytes:
     if data.startswith(SEAL) and encryption.configured():
         nonce = data[len(SEAL) : SEAL_BYTES].hex()
         return encryption.crypt(nonce, 0, data[SEAL_BYTES:])
@@ -593,7 +611,7 @@ def _seal_old_images(directory: Path) -> None:
             info = path.stat()
             write_checked_atomic(
                 path,
-                _seal(path.read_bytes()),
+                seal(path.read_bytes()),
                 min_free_bytes=64 * 1024**2,
                 prefix=".thumbnail-",
             )
@@ -649,7 +667,7 @@ def read(
         if path.is_symlink() or path.stat().st_size > maximum + SEAL_BYTES:
             return None
         with path.open("rb") as source:
-            data = _unseal(source.read(maximum + SEAL_BYTES + 1))
+            data = unseal(source.read(maximum + SEAL_BYTES + 1))
         if 0 < len(data) <= maximum and data.startswith(JPEG):
             _touch_lru(path)
             return data
@@ -673,7 +691,7 @@ def save(
 ) -> None:
     if not 0 < len(data) <= maximum or not data.startswith(JPEG):
         return
-    data = _seal(data)
+    data = seal(data)
     target = location(directory, channel, message, version=version)
     try:
         write_checked_atomic(
@@ -697,6 +715,14 @@ def save(
     _enforce_cache_limit(directory, added=len(data))
 
 
+def disk_limit(directory: Path) -> int:
+    """The shared size of all cached preview images, chosen for this disk."""
+    try:
+        return sizing.preview_disk_bytes(shutil.disk_usage(directory).total)
+    except OSError:
+        return sizing.preview_disk_bytes(0)
+
+
 def _enforce_cache_limit(directory: Path, *, added: int = 0) -> None:
     """Keep the shared disposable LRU cache of generated images within its limit.
 
@@ -706,7 +732,8 @@ def _enforce_cache_limit(directory: Path, *, added: int = 0) -> None:
     """
     with _cache_lock:
         known = _cache_bytes.get(directory)
-        if known is not None and known + added <= DISK_BYTES:
+        limit = disk_limit(directory)
+        if known is not None and known + added <= limit:
             _cache_bytes[directory] = known + added
             return
         entries = []
@@ -719,7 +746,7 @@ def _enforce_cache_limit(directory: Path, *, added: int = 0) -> None:
                 continue
         total = sum(row[2] for row in entries)
         # Free some room at once, so a full cache is not listed on every save.
-        target = DISK_BYTES if total <= DISK_BYTES else DISK_BYTES * 95 // 100
+        target = limit if total <= limit else limit * 95 // 100
         for _, path, size in sorted(entries):
             if total <= target:
                 break

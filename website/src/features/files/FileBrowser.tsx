@@ -597,7 +597,11 @@ export default function FileBrowser({
             row.scrollIntoView({
                 block: onReturnFocus ? "nearest" : "center",
             });
-            if (!onReturnFocus || !row.contains(document.activeElement)) {
+            // After a preview, leave the focus alone if it is on an item again.
+            if (
+                !onReturnFocus ||
+                !document.activeElement?.closest("[data-item-id]")
+            ) {
                 row.querySelector<HTMLButtonElement>(
                     ".item-name-button",
                 )?.focus({

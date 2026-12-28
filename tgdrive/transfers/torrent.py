@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 
 import aiohttp
 
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.errors import InvalidNameError
 from tgdrive.storage.capacity import measure_capacity, require_headroom
@@ -671,6 +672,8 @@ class _Aria2:
                 f"--max-overall-upload-limit={DEFAULT_PEER_UPLOAD_BYTES}",
                 "--max-connection-per-server=4",
                 "--split=8",
+                f"--disk-cache={sizing.current().torrent_write_cache}",
+                f"--bt-max-peers={sizing.current().torrent_peers}",
                 "--min-split-size=4M",
                 "--bt-exclude-tracker=*",
                 *(

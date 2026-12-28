@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
-from tgdrive.media.block_index import MediaBlockIndex
+from tgdrive.media.block_index import MediaBlockIndex, _encode_index
 from tgdrive.media.media_cache import DiskMediaCache
 from tgdrive.media.media_policy import MediaCachePolicy
 from tgdrive.media.media_reader import BLOCK, MediaReadCache
@@ -65,3 +66,25 @@ async def test_stream_pipeline_has_no_private_cache_attribute_access():
         "active_cache._active_streams",
     ):
         assert forbidden not in source
+
+
+@pytest.mark.parametrize("count", [0, 1, 1000, 2500])
+def test_a_large_index_is_encoded_in_steps_without_changing_the_file(
+    monkeypatch, count
+):
+    value = {
+        "files": [{"name": 'a "quoted" name é'}],
+        "blocks": [{"key": [number, 1.5], "size": BLOCK} for number in range(count)],
+    }
+    expected = json.dumps(value, separators=(",", ":")).encode()
+    longest = 0
+    dumps = json.dumps
+
+    def counted(rows, **options):
+        nonlocal longest
+        longest = max(longest, len(rows))
+        return dumps(rows, **options)
+
+    monkeypatch.setattr("tgdrive.media.block_index.json.dumps", counted)
+    assert _encode_index(value) == expected
+    assert longest <= 1000

@@ -6,7 +6,6 @@ Callers must authenticate the complete encrypted file before passing plaintext.
 
 from __future__ import annotations
 
-import hashlib
 import math
 import os
 import re
@@ -27,6 +26,7 @@ from tgdrive.recovery.recovery_file import (
     decode_recovery_object,
     validate_catalog_record,
 )
+from tgdrive.recovery.stopping import check_stop, file_sha256, stoppable_queries
 from tgdrive.storage.capacity import measure_capacity, require_headroom
 from tgdrive.storage.deletion_batches import batched_count, validate_batch
 from tgdrive.storage.portable_catalog import PortableCatalog
@@ -47,7 +47,11 @@ MAX_VALUE_BYTES = 32 * 1024**2
 MAX_TOKEN_BYTES = MAX_VALUE_BYTES
 MAX_VALUE_ITEMS = 65_536
 MAX_NESTING = 128
+_PLAIN_EVENTS = frozenset({"string", "number", "boolean", "null"})
 READ_BYTES = 64 * 1024
+# How often staging measures the free space and asks whether to stop.
+CHECK_EVERY_BYTES = 1024 * 1024
+CHECK_EVERY_RECORDS = 1000
 # A part that Telegram no longer has still needs a message ID in a restored
 # catalog. These stand-ins lie far above any real channel message, so opening
 # the file reports a missing part and can never show another file's bytes.
@@ -180,7 +184,12 @@ class _DiskBudget:
     def check(self, added_bytes=0, *, force=False):
         self.bytes += added_bytes
         self.records += 1
-        if force or self.bytes >= READ_BYTES or self.records >= 100:
+        if (
+            force
+            or self.bytes >= CHECK_EVERY_BYTES
+            or self.records >= CHECK_EVERY_RECORDS
+        ):
+            check_stop()
             try:
                 require_headroom(
                     measure_capacity(
@@ -275,7 +284,14 @@ class _Parser:
                     raise RecoveryResourceLimit(
                         "Recovery JSON record exceeds its item limit"
                     )
-                result[key] = self.value(depth=depth + 1, start=start, items=items)
+                first = self.next()
+                if first[0] in _PLAIN_EVENTS and depth + 1 < MAX_NESTING:
+                    self._check_record_size(start)
+                    result[key] = first[1]
+                else:
+                    result[key] = self.value(
+                        first, depth=depth + 1, start=start, items=items
+                    )
             return self.object_hook(result)
         if event == "start_array":
             result = []
@@ -292,7 +308,7 @@ class _Parser:
                 result.append(
                     self.value(first, depth=depth + 1, start=start, items=items)
                 )
-        if event not in {"string", "number", "boolean", "null"}:
+        if event not in _PLAIN_EVENTS:
             raise ValueError("Invalid recovery JSON value")
         return value
 
@@ -529,7 +545,7 @@ def _validate_graph(db, catalog, budget):
     # Python catalog, recursive traversal, or an unbounded ancestry list.
     db.execute("INSERT INTO queue VALUES(?)", (ROOT_ID,))
     while batch := db.execute("SELECT id FROM queue LIMIT 256").fetchall():
-        budget.check(force=True)
+        budget.check(256 * len(batch))
         for (identity,) in batch:
             db.execute("DELETE FROM queue WHERE id=?", (identity,))
             db.execute(
@@ -570,7 +586,7 @@ def _validate_deletions(db, budget):
         "SELECT document FROM documents WHERE collection='deletions'"
     ):
         intent = _portable_row(_unpack(raw))
-        budget.check(force=True)
+        budget.check(len(raw))
         if "intent_id" in intent:
             continue
         count = batched_count(intent)
@@ -681,9 +697,10 @@ def _validate(db, header, budget):
 class StagedSnapshot:
     """Read-only validated rows; each iterator keeps only its current row in memory."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, digest=None):
+        """``digest`` is the checksum of the file, if the caller just read it."""
         self.path = Path(path)
-        with closing(self._connect()) as db:
+        with closing(self._connect()) as db, stoppable_queries(db):
             # An index staged by an earlier release has no list of missing files.
             self._lists_missing = (
                 db.execute(
@@ -733,8 +750,10 @@ class StagedSnapshot:
                     self.counters["trashed_bytes" if hidden else "total_bytes"] += size
                 elif identity != ROOT_ID and not hidden:
                     self.counters["folders"] += 1
-        with self.path.open("rb") as source:
-            self.digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if digest is None:
+            with self.path.open("rb") as source:
+                digest = file_sha256(source)
+        self.digest: str = digest
 
     def _connect(self):
         return sqlite3.connect(
@@ -748,6 +767,7 @@ class StagedSnapshot:
             raise ValueError("Unknown recovery collection")
         with (
             closing(self._connect()) as db,
+            stoppable_queries(db),
             closing(
                 db.execute(
                     "SELECT document FROM documents WHERE collection=? "
@@ -803,6 +823,7 @@ class StagedSnapshot:
         """Yield each catalog message with its confirmed copy in the replica."""
         with (
             closing(self._connect()) as db,
+            stoppable_queries(db),
             closing(
                 db.execute("SELECT source,destination FROM mappings ORDER BY source")
             ) as cursor,
@@ -873,7 +894,7 @@ def stage_snapshot(
     descriptor = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     os.close(descriptor)
     try:
-        with closing(sqlite3.connect(destination)) as db:
+        with closing(sqlite3.connect(destination)) as db, stoppable_queries(db):
             db.execute("PRAGMA cache_size=-2048")
             db.execute("PRAGMA temp_store=FILE")
             db.execute("PRAGMA mmap_size=0")

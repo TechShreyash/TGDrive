@@ -17,6 +17,7 @@ from contextlib import suppress
 from functools import partial
 from pathlib import Path
 
+from tgdrive.core import sizing
 from tgdrive.storage.capacity import (
     CapacityUnavailable,
     DiskCapacity,
@@ -28,7 +29,9 @@ from tgdrive.storage.capacity import (
 
 # Cache files have their own threads. Database calls wait in asyncio's default
 # pool, and a slow database must not delay bytes that are already on this disk.
-_DISK_THREADS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="media-disk")
+_DISK_THREADS = ThreadPoolExecutor(
+    sizing.current().disk_threads, thread_name_prefix="media-disk"
+)
 
 
 async def disk_call[**P, T](
