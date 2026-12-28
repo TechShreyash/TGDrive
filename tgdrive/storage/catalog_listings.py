@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Callable
 from contextlib import closing
 from functools import partial
-from itertools import batched, dropwhile
+from itertools import batched, dropwhile, islice
 from operator import itemgetter
 from typing import Any, Literal, TypedDict
 
@@ -76,6 +76,18 @@ _SEARCH_FIELDS = dict.fromkeys(
     ),
     1,
 )
+# A visitor's search starts from the matching words when the whole drive has at most
+# this many matches, and from the shared folder otherwise. MongoDB is told which
+# index to use: on its own it may read the entire drive to find a few shared files.
+_FEW_MATCHES = 5000
+_WORD_INDEX = [("tokens", 1)]
+_FOLDER_INDEX = [
+    ("parent_id", 1),
+    ("trashed", 1),
+    ("kind", 1),
+    ("name_key", 1),
+    ("_id", 1),
+]
 # In no useful order, or by name.
 _SEARCH_ORDER = {False: [("_id", 1)], True: [("natural_name", 1), ("_id", 1)]}
 # Files inside trashed folders are skipped in batches of this size.
@@ -886,7 +898,8 @@ class CatalogListingsDomain:
             # Only punctuation (for example "%"): a literal match on the name.
             # No letters to fold, so a case-insensitive name match is exact.
             clauses.append({"name": {"$regex": re.escape(query), "$options": "i"}})
-        for word in dict.fromkeys(words):
+        different = list(dict.fromkeys(words))
+        for word in different:
             # Words match the start of a word in the name; numbers also match
             # without leading zeros, so "3" finds "- 03" and "1080" finds "1080p".
             number = _number(word)
@@ -898,6 +911,8 @@ class CatalogListingsDomain:
                 clauses.append({"$or": options})
             else:
                 clauses.append({"tokens": number})
+        # The longest word usually has the fewest matches.
+        longest = clauses[different.index(max(different, key=len))] if words else None
         order_patterns = (
             [
                 re.compile(
@@ -921,12 +936,15 @@ class CatalogListingsDomain:
             matching: dict[str, Any] = {"$and": clauses, "_id": {"$ne": ROOT_ID}}
             if not include_trashed or home_chain is not None:
                 matching["trashed"] = False
-            # A link to the whole drive covers exactly what the owner's search does.
-            search = (
-                partial(self._search_matches, include_trashed=include_trashed)
-                if home == ROOT_ID
-                else partial(self._shared_matches, self._folders_inside(home))
-            )
+            if home == ROOT_ID:
+                # A link to the whole drive covers what the owner's search does.
+                search = partial(self._search_matches, include_trashed=include_trashed)
+            else:
+                search = partial(
+                    self._shared_matches,
+                    self._folders_inside(home),
+                    few=longest is not None and self._few_matches(longest),
+                )
             candidates, chains, capped = search(matching)
             if capped:
                 # Matches arrive in no useful order, so the best one may be among
@@ -1070,32 +1088,53 @@ class CatalogListingsDomain:
             return found[:MAX_SEARCH_MATCHES], chains, True
         return found[:MAX_SEARCH_MATCHES], chains, len(found) >= size
 
+    def _few_matches(self, clause: dict[str, Any]) -> bool:
+        """Whether the whole drive has only a few items with this word."""
+        count = self._session.db.nodes.count_documents(
+            clause,
+            limit=_FEW_MATCHES + 1,
+            hint=_WORD_INDEX,
+            session=self._session.session,
+        )
+        return count <= _FEW_MATCHES
+
     def _shared_matches(
-        self, folders: list[str], matching: dict[str, Any], *, by_name: bool = False
+        self,
+        folders: list[str],
+        matching: dict[str, Any],
+        *,
+        few: bool,
+        by_name: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Chain], bool]:
         """``_search_matches`` inside these folders only; the caller finds paths.
 
-        These folders alone decide how many requests this takes. Matches elsewhere
-        in the drive neither push out a shared one nor change how often it asks.
+        It reads at most these folders or, with ``few``, the few matches. Matches
+        elsewhere in the drive neither push out a shared one nor change how often
+        it asks.
         """
         size = MAX_SEARCH_MATCHES + 1
-        order = _SEARCH_ORDER[by_name]
+        order = _SEARCH_ORDER[True]
+        index = _WORD_INDEX if few else _FOLDER_INDEX
+
+        def read(query: dict[str, Any]):
+            rows = self._session.find("nodes", query, _SEARCH_FIELDS, hint=index)
+            return rows.sort(order) if by_name else rows
+
         found: list[dict[str, Any]] = []
-        for batch in batched(folders, _SHARED_FOLDER_BATCH, strict=False):
-            found += (
-                self._session.find(
-                    "nodes",
-                    matching | {"parent_id": {"$in": list(batch)}},
-                    _SEARCH_FIELDS,
-                )
-                .sort(order)
-                .limit(size)
-                .batch_size(size)
-            )
-            if by_name:
-                # The first names overall may be in any of the folders.
-                found.sort(key=itemgetter(*(field for field, _ in order)))
-                del found[size:]
-            elif len(found) >= size:
-                break
+        if few and len(folders) > _SHARED_FOLDER_BATCH:
+            # One pass over the few matches is cheaper than one for each batch.
+            inside = set(folders)
+            with closing(read(matching)) as rows:
+                shared = (row for row in rows if row["parent_id"] in inside)
+                found += islice(shared, size)
+        else:
+            for batch in batched(folders, _SHARED_FOLDER_BATCH, strict=False):
+                where = {"parent_id": {"$in": list(batch)}}
+                found += read(matching | where).limit(size).batch_size(size)
+                if by_name:
+                    # The first names overall may be in any of the folders.
+                    found.sort(key=itemgetter(*(field for field, _ in order)))
+                    del found[size:]
+                elif len(found) >= size:
+                    break
         return found[:MAX_SEARCH_MATCHES], {}, len(found) >= size

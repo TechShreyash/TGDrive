@@ -1167,8 +1167,15 @@ def test_shared_file_lookup_revalidates_scope_password_and_expiry(
     assert backend.db.shares.count_documents({}) == 1
 
 
-def test_shared_search_stays_inside_the_share_across_folder_batches(store, monkeypatch):
+@pytest.mark.parametrize("few", [0, 5000])
+def test_shared_search_stays_inside_the_share_across_folder_batches(
+    store, monkeypatch, few
+):
+    """It gives the same answer from the matching words and from the folders."""
+    listings = "tgdrive.storage.catalog_listings"
     monkeypatch.setattr("tgdrive.storage.catalog_common.BATCH_SIZE", 2)
+    monkeypatch.setattr(f"{listings}._SHARED_FOLDER_BATCH", 2)
+    monkeypatch.setattr(f"{listings}._FEW_MATCHES", few)
     store.add_file("/", "clip outside.mp4", 1, 1)
     shared = path(store.create_folder("/", "Shared"))
     for index in range(5):
@@ -1187,6 +1194,13 @@ def test_shared_search_stays_inside_the_share_across_folder_batches(store, monke
         f"clip {index}.mp4": ["Shared", f"Season {index}", "Extras"]
         for index in range(4)
     }
+    assert store.search_page("clip 0", share_token=token)["total"] == 1
+    assert store.search_page("_", share_token=token)["total"] == 0
+    # Above the limit, the first names of all folders are among the results.
+    monkeypatch.setattr(f"{listings}.MAX_SEARCH_MATCHES", 2)
+    most = store.search_page("clip", sort="name", order="asc", share_token=token)
+    assert (most["total"], most["capped"]) == (2, True)
+    assert [row["name"] for row in most["items"]] == ["clip 0.mp4", "clip 1.mp4"]
 
 
 def test_shared_search_reads_only_the_shared_folder_or_the_few_matches(store):
@@ -1231,6 +1245,8 @@ def test_shared_search_reads_only_the_shared_folder_or_the_few_matches(store):
     assert found == 200 and 200 <= read <= 2_500
     read, found = documents_read("unique")
     assert found == 1 and 1 <= read <= 50
+    read, found = documents_read("scan unique")
+    assert found == 0 and read <= 50
     read, found = documents_read("absent")
     assert found == 0 and read <= 50
 
