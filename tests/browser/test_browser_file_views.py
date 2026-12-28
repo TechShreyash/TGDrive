@@ -189,8 +189,11 @@ def test_file_options_menu_density_touch_targets_and_focus(
             trigger.press("Enter")
             expect(menu).to_be_visible()
             last.focus()
+            # Files added in the same moment have no fixed order: this row can be last.
+            is_last = next_name.count() == 0
             page.keyboard.press("Tab")
-            expect(next_name).to_be_focused()
+            if not is_last:
+                expect(next_name).to_be_focused()
             expect(menu).not_to_be_visible()
             trigger.press("Enter")
             expect(menu).to_be_visible()
