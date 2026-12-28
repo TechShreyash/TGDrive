@@ -1,0 +1,329 @@
+{
+  "format": "tgdrive-benchmark/1",
+  "label": "2 vCPU, 4 GB",
+  "date": "2026-12-28",
+  "revision": "dev 3eba6c37",
+  "hardware": "2 vCPU, 4 GB, MongoDB on the same server",
+  "load_from": "the same server",
+  "environment": {
+    "cpu_cores": 2.0,
+    "memory_mib": 2048,
+    "accounts": 11,
+    "files": 50,
+    "folders": 9
+  },
+  "options": {
+    "seconds": 15,
+    "people": [
+      25,
+      100,
+      300
+    ],
+    "viewers": [
+      10,
+      40,
+      120,
+      200
+    ],
+    "small_files": 100,
+    "small_bytes": 102400,
+    "parallel_uploads": 8,
+    "large_mib": 1024,
+    "seeks": 20,
+    "repeats": 20,
+    "wait_seconds": 900
+  },
+  "results": [
+    {
+      "scenario": "People browsing",
+      "load": "25 people",
+      "requests": 586,
+      "p50_ms": 2.5,
+      "p95_ms": 7.8,
+      "p99_ms": 28.4,
+      "errors": {},
+      "ping_p95_ms": 1.4,
+      "ping_max_ms": 8.0,
+      "cpu_percent": 9.5,
+      "memory_mib": 125,
+      "per_second": 36.9
+    },
+    {
+      "scenario": "People browsing",
+      "load": "100 people",
+      "requests": 2436,
+      "p50_ms": 2.9,
+      "p95_ms": 10.3,
+      "p99_ms": 16.7,
+      "errors": {},
+      "ping_p95_ms": 2.7,
+      "ping_max_ms": 7.5,
+      "cpu_percent": 16.0,
+      "memory_mib": 127,
+      "per_second": 152.9
+    },
+    {
+      "scenario": "People browsing",
+      "load": "300 people",
+      "requests": 6683,
+      "p50_ms": 41.0,
+      "p95_ms": 180.6,
+      "p99_ms": 264.2,
+      "errors": {},
+      "ping_p95_ms": 64.1,
+      "ping_max_ms": 77.5,
+      "cpu_percent": 46.4,
+      "memory_mib": 138,
+      "per_second": 418.0
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "first page of the top folder",
+      "requests": 20,
+      "p50_ms": 2.3,
+      "p95_ms": 2.3,
+      "p99_ms": 2.4,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "first page of a folder with 12 items",
+      "requests": 20,
+      "p50_ms": 2.4,
+      "p95_ms": 2.4,
+      "p99_ms": 2.4,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "same folder by size",
+      "requests": 20,
+      "p50_ms": 2.4,
+      "p95_ms": 2.4,
+      "p99_ms": 2.5,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "search for a common word",
+      "requests": 20,
+      "p50_ms": 1.5,
+      "p95_ms": 1.6,
+      "p99_ms": 1.7,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "search for a rare word",
+      "requests": 20,
+      "p50_ms": 1.5,
+      "p95_ms": 1.5,
+      "p99_ms": 1.5,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "recent files",
+      "requests": 20,
+      "p50_ms": 3.3,
+      "p95_ms": 3.8,
+      "p99_ms": 5.1,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "status",
+      "requests": 20,
+      "p50_ms": 1.1,
+      "p95_ms": 1.2,
+      "p99_ms": 1.2,
+      "errors": {}
+    },
+    {
+      "scenario": "Changes",
+      "load": "create a folder",
+      "requests": 20,
+      "p50_ms": 5.3,
+      "p95_ms": 7.8,
+      "p99_ms": 7.8,
+      "errors": {}
+    },
+    {
+      "scenario": "Changes",
+      "load": "rename a folder",
+      "requests": 20,
+      "p50_ms": 5.8,
+      "p95_ms": 9.5,
+      "p99_ms": 10.8,
+      "errors": {}
+    },
+    {
+      "scenario": "Changes",
+      "load": "trash a folder",
+      "requests": 20,
+      "p50_ms": 7.6,
+      "p95_ms": 10.2,
+      "p99_ms": 11.7,
+      "errors": {}
+    },
+    {
+      "scenario": "Changes",
+      "load": "restore a folder",
+      "requests": 20,
+      "p50_ms": 8.7,
+      "p95_ms": 11.9,
+      "p99_ms": 12.9,
+      "errors": {}
+    },
+    {
+      "scenario": "Small uploads",
+      "load": "100 files of 100 KiB",
+      "requests": 100,
+      "p50_ms": 235.4,
+      "p95_ms": 341.4,
+      "p99_ms": 362.1,
+      "errors": {},
+      "ping_p95_ms": 2.1,
+      "ping_max_ms": 59.4,
+      "cpu_percent": 45.1,
+      "memory_mib": 148,
+      "lost": 0,
+      "twice": 0,
+      "wrong_checksums": 0,
+      "accepted_seconds": 3.1,
+      "saved_seconds": 47.8,
+      "files_per_minute": 126,
+      "busy_answers": {},
+      "jobs": {
+        "completed": 100
+      }
+    },
+    {
+      "scenario": "Large upload",
+      "load": "1024 MiB",
+      "ping_p95_ms": 2.0,
+      "ping_max_ms": 42.1,
+      "cpu_percent": 12.6,
+      "memory_mib": 691,
+      "to_server_mbps": 452.4,
+      "wait_for_telegram_seconds": 66.3,
+      "mbps": 100.7,
+      "jobs": {
+        "completed": 1
+      }
+    },
+    {
+      "scenario": "Large download",
+      "load": "1024 MiB, cold",
+      "ping_p95_ms": 13.6,
+      "ping_max_ms": 22.9,
+      "cpu_percent": 56.2,
+      "memory_mib": 900,
+      "first_byte_ms": 98.7,
+      "mbps": 769.8,
+      "checksum": "equal"
+    },
+    {
+      "scenario": "Large download",
+      "load": "1024 MiB, warm",
+      "ping_p95_ms": 8.7,
+      "ping_max_ms": 14.0,
+      "cpu_percent": 55.9,
+      "memory_mib": 1406,
+      "first_byte_ms": 171.7,
+      "mbps": 1492.7,
+      "checksum": "equal"
+    },
+    {
+      "scenario": "Seeking, first byte",
+      "load": "cold cache",
+      "requests": 20,
+      "p50_ms": 5.8,
+      "p95_ms": 84.4,
+      "p99_ms": 96.3,
+      "errors": {},
+      "ping_p95_ms": 4.9,
+      "ping_max_ms": 4.9,
+      "cpu_percent": 51.0,
+      "memory_mib": 1391
+    },
+    {
+      "scenario": "Seeking, first byte",
+      "load": "warm cache",
+      "requests": 20,
+      "p50_ms": 1.9,
+      "p95_ms": 4.1,
+      "p99_ms": 5.1,
+      "errors": {},
+      "ping_p95_ms": 4.3,
+      "ping_max_ms": 4.3,
+      "cpu_percent": 57.3,
+      "memory_mib": 1406
+    },
+    {
+      "scenario": "Viewers",
+      "load": "10 at 6 Mbps",
+      "requests": 40,
+      "p50_ms": 2.2,
+      "p95_ms": 75.7,
+      "p99_ms": 146.4,
+      "errors": {},
+      "ping_p95_ms": 1.4,
+      "ping_max_ms": 2.2,
+      "cpu_percent": 57.3,
+      "memory_mib": 1516,
+      "mbps": 88.6,
+      "stalls": 0,
+      "stalled_seconds": 0
+    },
+    {
+      "scenario": "Viewers",
+      "load": "40 at 6 Mbps",
+      "requests": 160,
+      "p50_ms": 4.6,
+      "p95_ms": 27.5,
+      "p99_ms": 66.4,
+      "errors": {},
+      "ping_p95_ms": 2.2,
+      "ping_max_ms": 5.6,
+      "cpu_percent": 12.7,
+      "memory_mib": 1561,
+      "mbps": 354.8,
+      "stalls": 0,
+      "stalled_seconds": 0
+    },
+    {
+      "scenario": "Viewers",
+      "load": "120 at 6 Mbps",
+      "requests": 480,
+      "p50_ms": 73.2,
+      "p95_ms": 186.5,
+      "p99_ms": 204.5,
+      "errors": {},
+      "ping_p95_ms": 5.3,
+      "ping_max_ms": 55.0,
+      "cpu_percent": 30.7,
+      "memory_mib": 1561,
+      "mbps": 1027.8,
+      "stalls": 0,
+      "stalled_seconds": 0
+    },
+    {
+      "scenario": "Viewers",
+      "load": "200 at 6 Mbps",
+      "requests": 647,
+      "p50_ms": 189.7,
+      "p95_ms": 814.3,
+      "p99_ms": 1000.2,
+      "errors": {},
+      "ping_p95_ms": 7.4,
+      "ping_max_ms": 43.0,
+      "cpu_percent": 48.2,
+      "memory_mib": 1398,
+      "mbps": 1353.4,
+      "stalls": 182,
+      "stalled_seconds": 280.5
+    }
+  ],
+  "unfinished": {}
+}

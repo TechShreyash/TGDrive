@@ -43,7 +43,7 @@ Use an HTTP or HTTPS link that returns the **file itself** and works from **your
 2. Paste the direct download link and choose **Start Import**.
 3. Check **Transfers**. The row shows the file's real name as soon as the source answers. The file appears in **My Files** when the job completes.
 
-![The Upload from URL dialog with a sample direct link and Compatibility Mode switched on](../assets/guides/url-import.jpg)
+![The Upload from URL dialog with fields for the links and an optional file name, and the Compatibility Mode switch](../assets/guides/url-import.jpg)
 
 To save the file under another name, fill in **File name**. The name needs its extension, such as `.zip`.
 

@@ -10,7 +10,7 @@ Open **My Files**. Use **List** to compare names, dates, and sizes, or **Grid** 
 
 Open **⋯** next to a file or folder for actions like **Rename**, **Move**, or **Share Link**.
 
-![The three-dot menu for Earthrise.jpg, with download, organize, and share actions](../assets/guides/file-actions.jpg)
+![The menu of an archive in My Files, with download, organize, extract and share actions](../assets/guides/file-actions.jpg)
 
 <a name="recent"></a>
 <a name="move-files-and-folders"></a>

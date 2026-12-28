@@ -2,40 +2,32 @@
 
 [Docs home](../README.md) · [Gallery and video chapters](../showcase.md) · [Project README](../../README.md)
 
-The historical gallery and video were captured on **28 October 2026**.
-The historical collection contains **23 JPEG screenshots** and one
-**62-second silent tour**.
-It illustrates features, not throughput, physical-device compatibility or
-successful recovery. Some sample files show an earlier **Added** date; that is
-not the screenshot date.
+The gallery was captured on **28 December 2026** in Chromium with a window of 1440 × 760.
+The phone picture uses an emulated window of 390 × 844. The pictures explain features.
+They do not prove speed, a working phone or a successful recovery.
 
-> [!NOTE]
-> These captures predate the 2.3 interface redesign. Layout, colors and the
-> reader toolbar have changed. Recovery and configuration controls also differ;
-> use the written guides for current steps. The recovery-file/key form and
-> manual-budget controls are obsolete illustrations.
-
-| Status | Files |
+| Pictures | Source |
 | --- | --- |
-| Outdated (whole interface changed) | `drive-overview`, `drive-list`, `mobile-drive`, `new-menu`, `file-actions`, `create-zip`, `extract-archive`, `archive-result`, `url-import`, `torrent-import`, `image-preview`, `audio-preview`, `pdf-reader`, `cache-settings`, `transfer-settings`, `performance-overview`, `performance-resources`, `preloads`, `recovery-file`, `thumbnail-rebuild`, `current-features.mp4` |
-| Header only changed | `media-preview`, `video-settings`, `video-continue` |
+| `drive-overview`, `drive-list`, `drive-light`, `mobile-drive`, `new-menu`, `file-actions`, `create-zip`, `extract-archive`, `url-import`, `torrent-import`, `image-preview`, `audio-preview`, `pdf-reader`, `media-preview`, `video-settings` | Public demo with its sample files. The dialogs were opened and not submitted. |
+| `cache-settings`, `transfer-settings`, `performance-overview`, `performance-resources`, `performance-tuning`, `preloads`, `shared-links`, `logs`, `transfers` | Local browser fixture with `TGDRIVE_UI_SHOWCASE=1`. All names and numbers are made up. |
+| `video-continue`, `current-features.mp4` | 28 October 2026, before version 2.3. |
 
-New pictures needed for v2.3, none taken yet:
+The public demo names the sources of its samples in **Start-here.txt**: photos and videos
+from the [NASA Scientific Visualization Studio](https://svs.gsfc.nasa.gov/30623/), music
+from [Samplelib](https://samplelib.com/sample-mp3.html), a document from the
+[Library of Congress](https://data.labs.loc.gov/digitized-books/), and small files made
+for the demo.
+
+Still missing:
 
 - The player with a picture at the seek bar, and its open chapter cards.
 - The messages for a video that can't play smoothly and for audio that can't be played.
 - A finished extraction with skipped items, and a failed one with its saved files.
 - The audio viewer with artwork, and a Markdown file with a table and a task list.
-- **Shared Links** with its **Share Links** and **Download Links** tabs, and the **Copy
-  Download Link** dialog with the time left on an active link, for the
-  [sharing guide](../guides/share.md).
-- **Settings → Cache** and **Settings → Transfer limits** with **Automatic** sizes,
-  **Performance → Overview** with a finished **Speed check**, and **Performance → Tuning**.
-- **Logs** with an open **Details** row.
-- **Backups** with a confirmed backup, **Storage recovery** with **Backup found**, and
-  **Connections** with the Main Bot and Storage Bots.
-- My Files in **List** and on a phone, and **Recent**.
-- An open demo with **Owner sign-in** in the sidebar.
+- The **Copy Download Link** dialog with the time left on an active link.
+- **Performance → Overview** with a finished **Speed check**.
+- **Backups** with a confirmed backup, and **Storage recovery** with **Backup found**.
+- A new feature tour.
 
 <a id="readme-banner"></a>
 
@@ -60,9 +52,9 @@ through the [gallery](../showcase.md).
 ## v2.3 guide screenshots
 
 The JPEGs in [guides/](guides/) show the current UI in Chromium at `f095631`.
-The Space atlas drive uses the sample files listed above. The URL dialog
-was opened without a download, the torrent picker uses fixture metadata,
-the upload uses a test transfer, and the sharing dialog was captured before creating a link.
+The file actions and the URL dialog are copies of the gallery pictures. The torrent picker
+uses fixture metadata, the upload uses a test transfer, and the sharing dialog was captured
+before creating a link.
 
 | Screenshot | Guide |
 | --- | --- |
@@ -79,24 +71,6 @@ The two bot screenshots show a synthetic bot and made-up user IDs. They were
 captured with the change that added them, not at `f095631`.
 
 Recheck the screenshots against the release candidate.
-
-## What is included
-
-| JPEG basenames | Coverage |
-| --- | --- |
-| `drive-overview`, `drive-list`, `new-menu`, `file-actions`, `mobile-drive` | Browsing, upload/import entry points, actions and emulated phone layout |
-| `torrent-import`, `create-zip`, `extract-archive`, `archive-result`, `url-import` | Import/archive dialogs and the completed Notes.zip |
-| `media-preview`, `video-continue`, `video-settings`, `image-preview`, `audio-preview` | Player at capture time, Continue, built-in settings, images and audio |
-| `pdf-reader` | PDF reader |
-| `preloads`, `performance-overview`, `performance-resources` | Local demo cache coverage and illustrative resource/traffic readings |
-| `cache-settings`, `transfer-settings`, `thumbnail-rebuild` | Local demo configuration and rebuild confirmation |
-| `recovery-file` | Obsolete local demo recovery-file/key form; not current restore instructions |
-
-The file-browser, import/archive, player and reader captures use disposable
-original samples in the public demo's **Showcase** workspace. Configuration,
-monitoring and recovery captures use a **local synthetic fixture**, labelled
-**Demo**. Its data and metrics are illustrative. The phone screenshot uses an
-emulated viewport.
 
 ## Feature tour
 
