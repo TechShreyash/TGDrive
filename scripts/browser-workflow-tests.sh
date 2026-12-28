@@ -44,8 +44,8 @@ while IFS= read -r -d '' path; do
             printf '%s\0' tests/browser/test_browser_{share_links,public_sharing,embeds,viewer_failures}.py ;;
         website/src/features/previews/archives/*|tgdrive/media/archive_preview*.py)
             printf '%s\0' tests/browser/test_browser_{zip_preview,viewer_failures}.py ;;
-        website/src/features/previews/MarkdownPreview*)
-            printf '%s\0' tests/browser/test_browser_document_previews.py ;;
+        website/src/features/previews/MarkdownPreview*|website/src/features/previews/markdown*)
+            printf '%s\0' tests/browser/test_browser_{document_previews,previews}.py ;;
         website/src/features/previews/pdf/*|website/scripts/patch-pdf-worker.js|website/scripts/pdfjs-assets.ts)
             printf '%s\0' tests/browser/test_browser_pdf_{features,ranges,rendering,resume}.py tests/browser/test_browser_viewer_failures.py ;;
         website/src/features/previews/video/videoPlayerPip*)
