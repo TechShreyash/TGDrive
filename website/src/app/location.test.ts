@@ -286,6 +286,13 @@ describe("Location URL and history.state synchronization", () => {
             path: "/",
         });
         expect(host.href).toBe("https://drive.test/");
+        // Older bot messages link to a place on a page that needs the sign-in.
+        const settings = createMemoryLocationHost(
+            "https://drive.test/?view=settings&section=transfers#bot-mode",
+        );
+        expect(signInLocation(false, settings).settingsSection).toBe(
+            "bot-imports",
+        );
         // Every link inside the drive leaves the form.
         expect(buildAppUrl("/", "files")).not.toContain("signin");
     });

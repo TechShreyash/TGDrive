@@ -223,7 +223,7 @@ export function signInLocation(
         url.searchParams.delete("signin");
         host.replaceState(
             asRecord(host.state) ?? {},
-            url.pathname + url.search,
+            url.pathname + url.search + url.hash,
         );
     }
     return readLocation(host);
