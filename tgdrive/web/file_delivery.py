@@ -1,4 +1,4 @@
-"""File, media, preview, archive-book, thumbnail, and poster delivery routes."""
+"""File, media, preview, ZIP listing, thumbnail, and poster delivery routes."""
 
 from __future__ import annotations
 
@@ -94,7 +94,7 @@ async def _stored_file_missing(_request: Request, exc: Exception) -> JSONRespons
 
 @dataclass
 class ZipPreviewState:
-    """Bounded concurrency and cache state for ZIP/book previews."""
+    """Bounded concurrency and cache state for ZIP previews."""
 
     cache: ArchivePreviewCache = field(
         default_factory=lambda: ArchivePreviewCache(

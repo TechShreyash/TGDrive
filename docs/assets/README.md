@@ -20,6 +20,13 @@ not the screenshot date.
 | Outdated (whole interface changed) | `drive-overview`, `drive-list`, `mobile-drive`, `new-menu`, `file-actions`, `create-zip`, `extract-archive`, `archive-result`, `url-import`, `torrent-import`, `image-preview`, `audio-preview`, `pdf-reader`, `cache-settings`, `transfer-settings`, `performance-overview`, `performance-resources`, `preloads`, `recovery-file`, `thumbnail-rebuild`, `current-features.mp4` |
 | Header only changed | `media-preview`, `video-settings`, `video-continue` |
 
+New pictures needed for v2.3, none taken yet:
+
+- The player with a picture at the seek bar, and its open chapter cards.
+- The messages for a video that can't play smoothly and for audio that can't be played.
+- A finished extraction with skipped items, and a failed one with its saved files.
+- The audio viewer with artwork, and a Markdown file with a table and a task list.
+
 <a id="readme-banner"></a>
 
 ## README lead image

@@ -17,6 +17,7 @@ See the [owner approval rules](../AGENTS.md#owner-approval-rules).
 - [Verify a downloaded source archive](#verify-a-downloaded-source-archive)
 - [Fresh-install smoke checks](#fresh-install-smoke-checks)
 - [Owner-run device checklist](#owner-run-device-checklist)
+- [Playback, preview and archive checks](#playback-preview-and-archive-checks)
 - [Owner-run transfers and staging checklist](#owner-run-transfers-and-staging-checklist)
 - [Upgrade notes](#upgrade-notes)
 
@@ -205,6 +206,32 @@ physical devices:
   VoiceOver (iOS/macOS) or TalkBack (Android) for file rows/tiles, selection
   state, **Move** / **New Folder**, viewer controls, and regeneration progress
   status.
+
+## Playback, preview and archive checks
+
+Automated tests play short generated videos in Chromium. They can't check hardware
+decoding, Safari, a phone, or a long video that comes from Telegram. Use a hosted drive
+and your own files. The [codec table](formats.md#video-and-audio-codecs) must match what
+you find.
+
+- [ ] **Must play:** on Chrome for desktop, Chrome for Android and Safari on iPhone, play
+  H.264, and HEVC in 8-bit and 10-bit up to 1080p. Use AAC, AC-3 and E-AC-3 sound, in MP4
+  and MKV. HEVC counts only on devices that decode it in hardware: choose **Playback
+  Diagnostics** and read the **Video decoding** line.
+- [ ] **Test and document:** try VP9, AV1, 4K, HDR, DTS, TrueHD and older formats. Write
+  down what happened. A failure here does not hold the release back, but correct the codec
+  table.
+- [ ] **Hosted playback (required before the release):** play an MKV of about 48 minutes
+  past the tenth minute, first uncached and then cached. It passes if the sound never runs
+  on past a frozen or late picture, and every wait recovers in sync. Choose **Copy
+  Report** for every wait.
+- [ ] **Hosted archives:** create a password-protected ZIP and extract it. Enter a wrong
+  password once, then choose **Retry** with the right one. Extract one 7z or RAR that has
+  an empty file inside, and check the number of skipped items in **Transfers**.
+- [ ] **Phone and Safari:** scrub a video with a **Storyboard** and look at the pictures.
+  Read a PDF, turn the connection off and on, and choose **Try again**. Leave the tab
+  while a video plays: it pauses, and it goes on from the same place when you return and
+  choose **Play**.
 
 ## Owner-run transfers and staging checklist
 

@@ -369,7 +369,7 @@ Cold misses share bounded account media/request admission and origin queues;
 uploads compete within the same account budget. Demand precedes background work.
 
 Open previews get priority for their current and next **1 MiB blocks**.
-This covers video seeks and media, images, PDFs, book readers, thumbnails and
+This covers video seeks and media, images, PDFs, ZIP listings, thumbnails and
 posters through the file and dedicated preview routes. Priority applies at both
 the account pool and the native RPC queue. A preview joining a queued fill
 promotes the existing work. After eight preview admissions, the next eligible
@@ -667,8 +667,8 @@ Never rotate identities around provider waits.
 ZIP creation stores entries without recompression to keep CPU use low. Extraction
 stages the source and decoded files on the server before uploading outputs, so it
 uses server disk and Telegram bandwidth. Native decoding runs outside the main
-application process. Two archive or PDF jobs can run at once, on their own limit,
-so they never hold back uploads. They share staging admission with other transfers.
+application process. One archive or PDF job for each CPU core can run, on their own
+limit, so they never hold back uploads. They share staging admission with other transfers.
 Single compressed files have no trusted expanded size; their disk reservation
 grows in 8 MiB steps as bytes arrive, with a free-space check before each write.
 

@@ -12,10 +12,12 @@ inspect supported files before downloading.
 
 | File | Browser preview |
 | --- | --- |
-| Images, including SVG | Image viewer. Rendering depends on the browser. |
+| PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and SVG | Image viewer. Rendering depends on the browser. |
+| HEIC, HEIF and TIFF | Original download. They can still have a [thumbnail](thumbnails.md) in My Files. |
 | PDF | Page, zoom and fit controls. Up to 256 MiB and 10,000 pages. Page images up to 40 megapixels, or 16 on touch devices. |
-| Video or audio | Original playback with track and subtitle choices where available. Support depends on the container, codecs and browser. |
-| Markdown | Rendered headings, lists, emphasis and code, with a source view. Files above 64 KiB, or with an unusual amount of markup, open as source first. Image captions and link text appear without loading external resources. |
+| Video: MP4, M4V, MOV, MKV, WebM, OGV, AVI, MPEG, 3GP, M2TS, FLV, WMV, ASF and VOB | Original playback, without conversion. If the file has more than one audio track or has subtitles, the player lets you choose. Whether it plays depends on the [codecs inside](#video-and-audio-codecs). |
+| Audio: MP3, M4A, AAC, FLAC, Ogg, Opus, WAV and WebA | The browser's own audio player, with the stored artwork if there is one. There is no choice of audio track. |
+| Markdown | Rendered headings, lists, task lists, tables, emphasis, strikethrough and code, with a source view. Shows the first 256 KiB. Files above 64 KiB, or with an unusual amount of markup, open as source first. Links can't be clicked, images appear as their captions, and HTML is left out, so opening a file never contacts another site. |
 | Other supported text and code | Read-only preview of the first 256 KiB. Examples include plain text, CSV, JSON, YAML, HTML, JavaScript, Python, and shell scripts. See the [extension map](../tgdrive/media/previews.py). |
 | ZIP and ZIP64 | Browse the directory without extracting it. Single-volume archives only, with up to 10,000 entries and a 2 MiB directory. An encrypted file can appear in the listing when its directory is readable. |
 | Office, OpenDocument, ebooks and comics | Original download. |
@@ -23,6 +25,31 @@ inspect supported files before downloading.
 [Open or download a file](guides/files.md#open-preview-and-download) ·
 [Fix a playback problem](guides/files.md#video-wont-start-or-keeps-buffering) ·
 [Preview API](api.md#previews-and-media)
+
+### Video and audio codecs
+
+A video file is a container, such as MKV, that holds a video and an audio codec.
+TGDrive sends the original file, and your browser or the player decodes it on your
+device.
+
+| Codec | Level | What to expect |
+| --- | --- | --- |
+| H.264 video | Supported | Plays on current browsers. |
+| HEVC (H.265) video, 8-bit and 10-bit | Needs hardware decoding | Smooth at 1080p if your device has an HEVC decoder. Without one, the player decodes in software, which is often choppy, and says so. |
+| AAC, AC-3 and E-AC-3 audio | Supported | |
+| VP8, VP9, AV1, MPEG-1, MPEG-2, MPEG-4 and Theora video | Tested only | The player can decode them. |
+| 4K and HDR video | Tested only | Needs hardware decoding to be smooth. HDR colors depend on the browser and the screen. |
+| MP3, Opus, Vorbis, FLAC, DTS and TrueHD audio | Tested only | The player can decode them. |
+| WMV, VC-1, Microsoft MPEG-4, RealVideo and ProRes video | Not supported | The player names the codec and offers the download. |
+| WMA, WavPack and TTA audio | Not supported | The picture plays without sound, and the player says so. |
+
+- **Supported** formats must play before a version is released, in MP4 and MKV files on
+  Chrome for desktop, Chrome for Android and Safari on iPhone.
+- **Tested only** formats are tried before a release, but a problem with one does not
+  hold the release back.
+
+[Fix a playback problem](guides/files.md#video-wont-start-or-keeps-buffering) ·
+[Release checks](release.md#playback-preview-and-archive-checks)
 
 ## Archive extraction
 
