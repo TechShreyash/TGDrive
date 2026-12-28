@@ -263,6 +263,28 @@ def test_viewer_offers_no_download_after_access_ended(
             expect(dialog.get_by_role("link", name="Download")).to_have_count(0)
 
 
+def test_audio_without_a_request_or_an_error_loads_again(
+    server: Server, desktop: tuple[Any, Any]
+) -> None:
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    # The first request never reaches the server, as in a stuck browser.
+    asked: list[Any] = []
+
+    def hold_the_first(route: Any) -> None:
+        asked.append(route)
+        if len(asked) > 1:
+            route.continue_()
+
+    page.route(re.compile(r"/file\?"), hold_the_first)
+    page.get_by_role("button", name=VIEWERS["audio"].file, exact=True).press("Enter")
+    page.wait_for_function(
+        "() => document.querySelector('audio')?.readyState > 0", timeout=30000
+    )
+    assert len(asked) > 1
+
+
 @pytest.mark.parametrize(
     ("kind", "content"),
     [("image", b"\x89PNG\r\n\x1a\n damaged"), ("audio", b"RIFF damaged WAVE")],

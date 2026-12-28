@@ -79,6 +79,8 @@ export function imagePlaceholder(
 }
 /** Most files arrive sooner, and then nobody needs their status. */
 const STATUS_DELAY_MS = 1000;
+/** Answers without a trace of the file's request before audio is loaded again. */
+const UNREQUESTED_POLLS = 4;
 
 export function nativePreviewKind(
     name: string,
@@ -374,6 +376,8 @@ export default function Preview({
         },
         [sourceKey],
     );
+    const mediaNetworkFailed = useRef(false);
+    const mediaRetries = useRef(0);
     // The player's own readiness state is authoritative for video. A server
     // transfer queue can stay busy while cached video is already playing.
     const watchStatus =
@@ -387,12 +391,31 @@ export default function Preview({
     useEffect(() => {
         setFileStatus(null);
         if (!watchStatus) return;
+        let unrequested = 0;
         return watchFileRequestStatus(
             fileRequestStatusUrl(path, mediaRequestId(path, auth), auth),
             (status, error) => {
                 if (status) {
                     checkingUnlock.current = false;
                     setFileStatus(status);
+                    // A browser can leave an audio element without a request and
+                    // without an error. Nothing else would ever end that wait.
+                    const audio = viewer.current?.querySelector("audio");
+                    unrequested =
+                        audio?.readyState === 0 &&
+                        !status.phase &&
+                        !status.started
+                            ? unrequested + 1
+                            : 0;
+                    if (unrequested < UNREQUESTED_POLLS) return;
+                    unrequested = 0;
+                    if (mediaRetries.current < 2) {
+                        mediaRetries.current++;
+                        setAttempt((value) => value + 1);
+                    } else {
+                        mediaNetworkFailed.current = true;
+                        setFailed(true);
+                    }
                 } else if (auth && isShareAccessFailure(error)) {
                     setLoadError(error);
                 }
@@ -406,8 +429,6 @@ export default function Preview({
         [],
     );
     const [mediaRetrying, setMediaRetrying] = useState(false);
-    const mediaNetworkFailed = useRef(false);
-    const mediaRetries = useRef(0);
     useEffect(() => {
         mediaRetries.current = 0;
         setMediaRetrying(false);

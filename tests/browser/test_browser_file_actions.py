@@ -274,7 +274,7 @@ def test_bulk_deletion_is_one_notice_with_refresh_failure_and_retry(
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.screenshot(path=ARTIFACTS / "deletion-failed-mobile.png")
     page.set_viewport_size({"width": 1440, "height": 960})
-    notice.get_by_role("button", name="Retry Failed deletions", exact=True).click()
+    notice.get_by_role("button", name="Retry Failed Deletions", exact=True).click()
     expect(notice.get_by_role("status")).to_contain_text("Deleting 1 item…")
     expect(page.get_by_role("button", name=failed_name, exact=True)).to_have_count(0)
     server.finish(ids[1])

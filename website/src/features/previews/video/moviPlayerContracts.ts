@@ -124,7 +124,7 @@ export type PinnedMoviElement = HTMLElement &
         _checkFrozenVideo: (now: number) => void;
         _frozenSince: number;
         _frozenLastFrames: number;
-        closeAllBottomMenus: () => void;
+        closeAllBottomMenus: (keep?: string, rearm?: boolean) => void;
         togglePiP?: () => Promise<void>;
         pickAudioTrack: (id: number) => boolean;
         _pipWindow: (Window & typeof globalThis) | null;

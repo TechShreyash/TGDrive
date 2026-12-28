@@ -39,6 +39,19 @@ def _open_video(
     return dialog, player
 
 
+def _show_controls(page: Any, player: Any, width: int) -> None:
+    """A tap hides controls that are still shown, so look before the next one."""
+    height = player.evaluate("element=>element.clientHeight")
+    controls = player.locator(".movi-controls-container")
+    for _ in range(3):
+        player.tap(position={"x": width * 0.25, "y": height * 0.35})
+        # The player waits 300 ms for a second tap before it acts.
+        page.wait_for_timeout(500)
+        if "movi-controls-visible" in (controls.get_attribute("class") or ""):
+            return
+    raise AssertionError("The player does not show its controls")
+
+
 def _assert_bounded(control: Any, width: int, height: int) -> None:
     expect(control).to_be_in_viewport(ratio=1)
     bounds = control.bounding_box()
@@ -60,15 +73,7 @@ def test_small_touch_players_have_one_settings_menu_and_visible_fullscreen(
     page.on("pageerror", lambda error: errors.append(str(error)))
     try:
         _, player = _open_video(page, server, touch=True)
-        player.tap(
-            position={
-                "x": width * 0.25,
-                "y": player.evaluate("element=>element.clientHeight") * 0.35,
-            }
-        )
-        expect(player.locator(".movi-controls-container")).to_have_class(
-            re.compile("movi-controls-visible")
-        )
+        _show_controls(page, player, width)
         settings = player.get_by_role("button", name="Settings", exact=True)
         expect(settings).to_have_count(1)
         expect(settings).to_be_visible()
@@ -156,6 +161,8 @@ def test_original_only_phone_settings_menu_is_clear_and_has_no_quality_row(
         settings = player.get_by_role("button", name="Settings", exact=True)
         settings.tap()
         menu = player.locator(".movi-settings-menu")
+        # The player acts on the tap on the picture late. That must not close the menu.
+        page.wait_for_timeout(500)
         expect(menu).to_have_css("opacity", "1")
         expect(player.locator(".movi-controls-container")).to_have_css("opacity", "1")
         _assert_bounded(menu, 390, 844)
@@ -227,7 +234,6 @@ def test_settings_keyboard_activation_and_escape_preserve_playback_and_preview(
     assert player.evaluate("element=>element.paused")
     repeat = menu.get_by_role("button", name="Loop", exact=True)
     volume = player.evaluate("element=>element.volume")
-    time = player.evaluate("element=>element.currentTime")
     repeat.focus()
     repeat.press("ArrowUp")
     expect(repeat).not_to_be_focused()
@@ -238,7 +244,8 @@ def test_settings_keyboard_activation_and_escape_preserve_playback_and_preview(
     page.keyboard.press("End")
     expect(menu.locator("button:visible").last).to_be_focused()
     assert player.evaluate("element=>element.volume") == volume
-    assert player.evaluate("element=>element.currentTime") == time
+    # A slow player may still return from the middle, where it takes its first picture.
+    expect(player).to_have_js_property("currentTime", 0)
     repeat.focus()
     repeat.press("Space")
     expect(repeat).to_have_attribute("aria-pressed", "true")

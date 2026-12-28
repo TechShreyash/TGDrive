@@ -223,12 +223,7 @@
     height: 36px;
     flex: 0 0 36px;
 }
-.preloads-page .cached-file-error,
 .preloads-page .cached-file-note {
-    flex-basis: 100%;
-}
-.preloads-page .cached-file-note {
-    margin: 0;
     color: var(--muted);
     font-size: 13px;
 }

@@ -111,6 +111,23 @@ def test_file_menu_preloads_whole_file_and_reuses_cached_bytes(
         return bounds.left >= toolbar.left - 1 && bounds.right <= toolbar.right + 1;
     }""")
     page.screenshot(path=ARTIFACTS / f"preload-file-ready-{width}.png")
+
+    def half_cached(route):
+        answer = route.fetch()
+        body = answer.json()
+        for file in body["cache"]["files"]:
+            file["ready_ranges"] = [[0, file["size"] // 2]]
+        route.fulfill(response=answer, json=body)
+
+    page.route("**/api/v1/preloads", half_cached)
+    page.reload()
+    note = cached.locator(".cached-file-note")
+    expect(note).to_be_visible()
+    # The explanation has the width of the row, not that of the file icon.
+    assert note.evaluate("""note => note.getBoundingClientRect().width >
+        note.parentElement.getBoundingClientRect().width * 0.8""")
+    page.screenshot(path=ARTIFACTS / f"preload-file-partial-{width}.png")
+    page.unroute("**/api/v1/preloads", half_cached)
     page.goto(directory_url)
     dialog = open_preload(page)
     dialog.get_by_role("button", name="Preload file", exact=True).click()

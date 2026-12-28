@@ -108,7 +108,7 @@ export default function DeletionNotice({
                         }}
                     >
                         {busy ? <Spinner /> : <RefreshCw size={16} />} Retry
-                        Failed deletions
+                        Failed Deletions
                     </button>
                     {error && <p role="alert">{error}</p>}
                 </details>

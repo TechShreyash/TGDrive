@@ -23,13 +23,26 @@ function touchesPicture(event: Event): boolean {
 /** Retain Movi's native taps, seeking and mouse gestures. Pinned 0.4.1 checks
  * for an open menu only after recognizing a double tap, so tapping outside a
  * menu can seek behind it. Consume that dismissal and its remaining tap burst.
+ *
+ * Movi also acts on a single tap 300 ms late, and then closes any open menu. A
+ * menu opened from the controls right after a tap must survive that late tap.
  */
 export function attachVideoGestures(player: MoviElement): () => void {
     const gestures = pinnedMoviElement(player);
     let consuming = false;
     let consumeUntil = 0;
+    let lateTapUntil = 0;
+    let keepMenu = false;
+    const closeMenus = gestures.closeAllBottomMenus;
+    gestures.closeAllBottomMenus = (...options) => {
+        // The late tap names no menu; switching menus and cleaning up do.
+        if (!options.length && keepMenu && performance.now() < lateTapUntil)
+            return;
+        closeMenus.apply(gestures, options);
+    };
     const start = (event: TouchEvent) => {
-        if (!touchesPicture(event)) return;
+        keepMenu = !touchesPicture(event);
+        if (keepMenu) return;
         const chapters = gestures.isTimelineOpen();
         const menu = gestures.isAnyMenuOpen() || chapters;
         consuming = menu || performance.now() < consumeUntil;
@@ -47,7 +60,9 @@ export function attachVideoGestures(player: MoviElement): () => void {
         if (consuming && touchesPicture(event)) event.stopPropagation();
     };
     const end = (event: TouchEvent) => {
-        if (!consuming || !touchesPicture(event)) return;
+        if (!touchesPicture(event)) return;
+        lateTapUntil = performance.now() + 450;
+        if (!consuming) return;
         consumeUntil = performance.now() + 450;
         event.stopPropagation();
         if (event.cancelable) event.preventDefault();
@@ -84,6 +99,7 @@ export function attachVideoGestures(player: MoviElement): () => void {
     player.addEventListener("click", ghostClick, true);
     player.addEventListener("dblclick", ghostClick, true);
     return () => {
+        gestures.closeAllBottomMenus = closeMenus;
         player.removeEventListener("touchstart", start, true);
         player.removeEventListener("touchmove", move, true);
         player.removeEventListener("touchend", end, true);

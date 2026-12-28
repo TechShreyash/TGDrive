@@ -931,7 +931,8 @@
     background: var(--danger-soft);
     color: var(--danger);
 }
-.preloads-page .cached-file-error {
+.preloads-page .cached-file-error,
+.preloads-page .cached-file-note {
     grid-column: 2 / -1;
     margin: 0 0 4px;
 }
@@ -1041,7 +1042,8 @@
         height: 44px;
         flex-basis: 44px;
     }
-    .preloads-page .cached-file-error {
+    .preloads-page .cached-file-error,
+    .preloads-page .cached-file-note {
         grid-column: 1 / -1;
     }
 }
