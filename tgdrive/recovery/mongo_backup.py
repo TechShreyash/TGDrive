@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from pymongo.errors import PyMongoError
 
-from tgdrive.core.concurrency import await_owned, owned_worker
+from tgdrive.core.concurrency import owned_worker
 from tgdrive.recovery.backup import BackupError, RecoveryConflict, pin_conflict
 from tgdrive.recovery.recovery_file import (
     MAX_STAGED_RECOVERY_BYTES,
@@ -29,11 +29,15 @@ from tgdrive.recovery.recovery_file import (
 from tgdrive.recovery.schedule import (
     LOOK_INTERVAL_SECONDS,
     MINIMUM_INTERVAL_SECONDS,
+    QUIET_START_SECONDS,
     ChangeSchedule,
+    interval_after,
     retry_seconds,
+    timed,
     timestamp,
 )
 from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
+from tgdrive.recovery.stopping import WorkStopped, file_sha256, stoppable
 from tgdrive.recovery.storage_check import StorageCheck
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.capacity import (
@@ -72,10 +76,12 @@ _PIN_UNVERIFIED = (
     "The previous Telegram backup pin could not be verified. Its recovery file "
     "is retained; a new backup will be scheduled."
 )
-FIRST_LOOK_SECONDS = 30
+FIRST_LOOK_SECONDS = QUIET_START_SECONDS
 # The backup channel's cycle also pins a restore point in the main channel. If it
 # is this late, for example during its first long copy, make one without it.
 CHANNEL_BACKUP_GRACE_SECONDS = 60 * 60
+# Do not wait for a backup channel that cannot do anything for longer than this.
+CHANNEL_WAIT_SECONDS = 5 * 60
 # Sending the same file fails this often before a new backup replaces it.
 MAX_SEND_FAILURES = 5
 # Each backup of a busy drive adds one row. Old rows only fill the history.
@@ -85,7 +91,7 @@ _FINISHED = frozenset({"confirmed", "interrupted", "superseded"})
 _worker = owned_worker
 
 
-def _reason(error: BaseException) -> str:
+def failure_reason(error: BaseException) -> str:
     """Say why a backup failed, without repeating unknown provider text."""
     if isinstance(error, (BackupError, SettingsProblem, TelegramConnectionError)):
         return str(error)
@@ -98,7 +104,7 @@ def _reason(error: BaseException) -> str:
 
 def file_checksum(path):
     with Path(path).open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
+        return file_sha256(source)
 
 
 def _pristine_recovery_key(row, drive_id):
@@ -205,9 +211,13 @@ class MongoProtection:
         self._task = None
         self._lock = asyncio.Lock()
         self._last_error = None
+        # The newest attempt failed, so ``_last_error`` is not an old one.
+        self._failing = False
         self._last_success_at = None
         self._last_success_trigger = None
         self._last_success_revision = 0
+        # Processor time that the newest confirmed backup needed.
+        self._last_work_seconds = 0.0
         self._latest_backup = None
         self._archives: list[dict] | None = None
         self._schedule = ChangeSchedule()
@@ -219,7 +229,7 @@ class MongoProtection:
         self._requested = False
         self._check: asyncio.Task | None = None
         # A backup that the owner asked for and that may outlast the request.
-        self.running: asyncio.Task[None] | None = None
+        self.running: asyncio.Task | None = None
         self.recovery_required = False
         self.recovery_error = None
 
@@ -335,6 +345,7 @@ class MongoProtection:
                 self._last_success_at = confirmed_at
                 self._last_success_trigger = row.get("trigger")
                 self._last_success_revision = revision
+                self._last_work_seconds = row.get("work_seconds") or 0.0
 
     def latest_history(self):
         """Read the latest observed publication without querying MongoDB."""
@@ -424,10 +435,12 @@ class MongoProtection:
             "error": independent.get("error"),
         }
         if enabled:
-            result["last_success_at"] = (
-                independent.get("last_success_at") or self._last_success_at
+            result["last_success_at"] = max(
+                independent.get("last_success_at"),
+                self._last_success_at,
+                key=timestamp,
             )
-            result["backup_error"] = (independent.get("error") or {}).get("detail")
+            result["backup_error"] = self._both_errors(revision, independent)
         else:
             latest = self._latest_backup or {}
             retry_pending = latest.get("status") == "pending"
@@ -469,15 +482,32 @@ class MongoProtection:
             ),
         )
 
+    def _both_errors(self, revision, channel_status) -> str | None:
+        """Name what keeps changes unprotected, or needs the owner.
+
+        A backup channel that waits is no problem once the main channel has it all.
+        """
+        pending = revision > self._last_point(channel_status)[0]
+        problems = []
+        if pending and self._failing and self._last_error:
+            problems.append(self._last_error)
+        if pending or channel_status.get("phase") == "error":
+            problems.append((channel_status.get("error") or {}).get("detail"))
+        return " ".join(filter(None, problems)) or None
+
     def _summary(self, revision, channel_status, error, enabled, test):
         """Answer one question: what could be restored if MongoDB were lost now?"""
         saved_revision, saved_at = self._last_point(channel_status)
         pending = max(0, revision - saved_revision)
-        age = time.time() - (saved_at or self._started_at)
-        late = pending > 0 and age > 2 * max(
-            self.settings.mongodb_backup_seconds, MINIMUM_INTERVAL_SECONDS
+        limit = 2 * max(self.settings.mongodb_backup_seconds, MINIMUM_INTERVAL_SECONDS)
+        late = pending > 0 and time.time() - (saved_at or self._started_at) > limit
+        phase = channel_status.get("phase")
+        stopped = phase == "error" or (phase == "paused" and pending > 0)
+        # The main channel has everything, but the second copy is days behind.
+        channel_at = timestamp(channel_status.get("last_success_at"))
+        behind = revision > (channel_status.get("protected_revision") or 0) and (
+            time.time() - (channel_at or self._started_at) > limit
         )
-        stopped = enabled and channel_status.get("phase") in {"paused", "error"}
         return {
             "restore_point_at": datetime.fromtimestamp(saved_at, UTC).isoformat(
                 timespec="seconds"
@@ -492,7 +522,7 @@ class MongoProtection:
             "restore_test": test,
             "needs_attention": bool(error)
             or late
-            or stopped
+            or (enabled and (stopped or behind))
             or bool(test and not test["ok"]),
         }
 
@@ -545,13 +575,21 @@ class MongoProtection:
         config, status = self._channel_state()
         now = time.time()
         revision, saved_at = self._last_point(status)
-        changed = self._schedule.due(store.revision, revision, saved_at, now)
+        work = max(self._last_work_seconds, status.get("work_seconds") or 0.0)
+        changed = self._schedule.due(
+            store.revision, revision, saved_at, now, interval_after(work)
+        )
         # Settings and reading positions change without a new revision, so a
         # backup is also made after the interval.
         if not changed and now - saved_at < self.settings.mongodb_backup_seconds:
             self._late_since = None
             return False
-        if not config.get("enabled") or status.get("phase") in {"paused", "error"}:
+        retry_at = (status.get("error") or {}).get("retry_at") or 0
+        if (
+            not config.get("enabled")
+            or status.get("phase") in {"paused", "error"}
+            or retry_at - now > CHANNEL_WAIT_SECONDS
+        ):
             return True
         if self._late_since is None:
             self._late_since = now
@@ -594,183 +632,202 @@ class MongoProtection:
         await asyncio.to_thread(self._prune_confirmed_files, [row], None)
 
     async def snapshot_now(self, store, *, scheduled=False):
+        """Make a new restore point in the main channel and confirm it."""
         async with self._lock:
-            await self.verify_lineage(store)
-            backend = self.backend
-            pending = await asyncio.to_thread(
-                backend.db.backups.find_one,
-                {"status": "pending"},
-                sort=[("created_at", 1)],
-            )
-            restored = await asyncio.to_thread(self._restore_identity)
-            if pending is not None and (
-                self._replaced_by_channel_backup(pending)
-                # A restore brings back a row that describes the drive before it.
-                or pending.get("restore") != restored
-            ):
-                await self._retire(pending, "superseded")
-                pending = None
-            # An explicit backup may have confirmed while the timer or lock was waiting.
-            if (
-                scheduled
-                and pending is None
-                and not await asyncio.to_thread(self._due, store)
-            ):
-                return False
+            required = store.revision
             try:
-                previous_files = await asyncio.to_thread(
-                    lambda: list(
-                        backend.db.backups.find(
-                            {
-                                "status": "confirmed",
-                                "format": "tgdrive-backup-v2",
-                            }
-                        )
+                made = await self._snapshot(store, scheduled)
+                saved, _ = self._last_point(self._channel_state()[1])
+                if not scheduled and saved < required:
+                    # That was an older snapshot which still had to be sent.
+                    made = await self._snapshot(store, scheduled)
+            except WorkStopped:
+                raise BackupError(
+                    "TGDrive is stopping. It makes the backup after the next start."
+                ) from None
+            except Exception as error:
+                self._failing, self._last_error = True, failure_reason(error)
+                raise
+            self._failing = False
+            return made
+
+    async def _snapshot(self, store, scheduled):
+        await self.verify_lineage(store)
+        backend = self.backend
+        pending = await asyncio.to_thread(
+            backend.db.backups.find_one,
+            {"status": "pending"},
+            sort=[("created_at", 1)],
+        )
+        restored = await asyncio.to_thread(self._restore_identity)
+        if pending is not None and (
+            self._replaced_by_channel_backup(pending)
+            # A restore brings back a row that describes the drive before it.
+            or pending.get("restore") != restored
+        ):
+            await self._retire(pending, "superseded")
+            pending = None
+        # An explicit backup may have confirmed while the timer or lock was waiting.
+        if (
+            scheduled
+            and pending is None
+            and not await asyncio.to_thread(self._due, store)
+        ):
+            return False
+        try:
+            previous_files = await asyncio.to_thread(
+                lambda: list(
+                    backend.db.backups.find(
+                        {
+                            "status": "confirmed",
+                            "format": "tgdrive-backup-v2",
+                        }
                     )
                 )
-            except Exception:
-                previous_files = []
-                logger.warning(
-                    "Could not list older confirmed local recovery files for cleanup"
-                )
-            from tgdrive.core import encryption
+            )
+        except Exception:
+            previous_files = []
+            logger.warning(
+                "Could not list older confirmed local recovery files for cleanup"
+            )
+        from tgdrive.core import encryption
 
-            key = bytes.fromhex(encryption.backup_key())
-            if (
-                pending is not None
-                and pending.get("key_sha256") != hashlib.sha256(key).hexdigest()
-            ):
-                # A pending file from a different key is abandoned, never resent.
-                await self._save(pending, status="superseded")
-                pending = None
-            if pending is None:
-                identity = secrets.token_urlsafe(16)
-                directory = self.settings.resolved_cache_dir / "mongo-backups"
-                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-                path = directory / (identity + ".tgdb")
-                # Journals are event-loop owned; workers receive only this value.
-                outstanding_bytes = self._remaining_staging_bytes()
-                export = asyncio.create_task(
-                    asyncio.to_thread(
+        key = bytes.fromhex(encryption.backup_key())
+        if (
+            pending is not None
+            and pending.get("key_sha256") != hashlib.sha256(key).hexdigest()
+        ):
+            # A pending file from a different key is abandoned, never resent.
+            await self._save(pending, status="superseded")
+            pending = None
+        if pending is None:
+            identity = secrets.token_urlsafe(16)
+            directory = self.settings.resolved_cache_dir / "mongo-backups"
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = directory / (identity + ".tgdb")
+            # Journals are event-loop owned; workers receive only this value.
+            outstanding_bytes = self._remaining_staging_bytes()
+            try:
+                (revision, counts, digest), work_seconds = await stoppable(
+                    _worker(
+                        timed,
                         write_recovery_snapshot,
                         backend,
                         path,
                         key,
                         self.settings,
                         outstanding_bytes=outstanding_bytes,
-                    )
+                    ),
+                    self._stop.is_set,
                 )
-                try:
-                    revision, counts, digest = await await_owned(
-                        export, cancel_on_exception=True
-                    )
-                except asyncio.CancelledError:
-                    if not export.cancelled() and export.exception() is None:
-                        path.unlink(missing_ok=True)
-                    raise
-                row = {
-                    "_id": identity,
-                    "id": identity,
-                    "status": "pending",
-                    "trigger": "scheduled" if scheduled else "manual",
-                    "created_at": datetime.now(UTC).isoformat(),
-                    "revision": revision,
-                    "local_path": str(path),
-                    "sha256": digest,
-                    "random_id": secrets.randbits(63),
-                    "sender": None,
-                    "message_id": None,
-                    "channel_id": self.settings.storage_channel,
-                    "retry_at": 0,
-                    "counts": counts,
-                    "format": "tgdrive-backup-v2",
-                    "key_sha256": hashlib.sha256(key).hexdigest(),
-                    "restore": restored,
-                }
-                await _worker(backend.write, backend.db.backups, "insert_one", row)
-                pending = row
-            self._observe_backup(pending)
-            if pending["channel_id"] != self.settings.storage_channel:
-                await self._give_up(
-                    pending, "The previous backup belongs to another channel"
-                )
-            remaining = pending.get("retry_at", 0) - time.time()
-            if remaining > 0:
-                raise BackupError(
-                    "Telegram backup is waiting before retry", retry_after=remaining
-                )
-            upload_path: Path | None = None
-            upload_digest: str | None = None
-            if pending.get("message_id") is None:
-                upload_path = Path(pending["local_path"])
-                # A fresh host may lack the old temporary file. Never resend
-                # changed bytes under an existing random_id.
-                if not upload_path.is_file():
-                    await self._give_up(
-                        pending, "The previous backup file is unavailable"
-                    )
-                upload_digest = await asyncio.to_thread(file_checksum, upload_path)
-                if upload_digest != pending["sha256"]:
-                    await self._give_up(pending, "The staged backup checksum failed")
-            try:
-                if pending.get("message_id") is not None:
-                    await self._publish(pending, previous_files)
-                    return True
-                assert upload_path is not None and upload_digest is not None
-                async with self.pool.lease(client_name=pending["sender"]) as client:
-                    if pending["sender"] is None:
-                        await self._save(pending, sender=client.name)
-                    message = await client.send_document(
-                        self.settings.storage_channel,
-                        str(upload_path),
-                        file_name="tgdrive-backup.tgdb",
-                        random_id=pending["random_id"],
-                        caption="TGDrive encrypted recovery file · "
-                        + pending["created_at"],
-                    )
-                    identity = getattr(message, "id", None)
-                    if type(identity) is not int or identity <= 0:
-                        raise BackupError("Telegram did not confirm the backup")
-                    # Verify the exact remote encrypted bytes before recording success.
-                    fetched = await client.get_messages(
-                        self.settings.storage_channel, message_ids=identity
-                    )
-                    remote_size = getattr(
-                        getattr(fetched, "document", None), "file_size", None
-                    )
-                    if (
-                        not isinstance(remote_size, int)
-                        or remote_size != upload_path.stat().st_size
-                    ):
-                        raise BackupError("Telegram backup size verification failed")
-                    remote_hash = await self._read_remote(client, fetched, remote_size)
-                    if remote_hash != upload_digest:
-                        raise BackupError("Telegram backup verification failed")
-                # Persist verified-send evidence before pinning. A retry on a new
-                # host needs neither another upload nor the old temporary file.
-                await self._save(pending, message_id=identity)
+            except asyncio.CancelledError:
+                # It can have finished before the cancellation was seen.
+                path.unlink(missing_ok=True)
+                raise
+            row = {
+                "_id": identity,
+                "id": identity,
+                "status": "pending",
+                "trigger": "scheduled" if scheduled else "manual",
+                "created_at": datetime.now(UTC).isoformat(),
+                "revision": revision,
+                "local_path": str(path),
+                "sha256": digest,
+                "random_id": secrets.randbits(63),
+                "sender": None,
+                "message_id": None,
+                "channel_id": self.settings.storage_channel,
+                "retry_at": 0,
+                "counts": counts,
+                "format": "tgdrive-backup-v2",
+                "key_sha256": hashlib.sha256(key).hexdigest(),
+                "restore": restored,
+                "work_seconds": round(work_seconds, 1),
+            }
+            await _worker(backend.write, backend.db.backups, "insert_one", row)
+            pending = row
+        self._observe_backup(pending)
+        if pending["channel_id"] != self.settings.storage_channel:
+            await self._give_up(
+                pending, "The previous backup belongs to another channel"
+            )
+        remaining = pending.get("retry_at", 0) - time.time()
+        if remaining > 0:
+            raise BackupError(
+                "Telegram backup is waiting before retry", retry_after=remaining
+            )
+        upload_path: Path | None = None
+        upload_digest: str | None = None
+        if pending.get("message_id") is None:
+            upload_path = Path(pending["local_path"])
+            # A fresh host may lack the old temporary file. Never resend
+            # changed bytes under an existing random_id.
+            if not upload_path.is_file():
+                await self._give_up(pending, "The previous backup file is unavailable")
+            upload_digest = await stoppable(
+                _worker(file_checksum, upload_path), self._stop.is_set
+            )
+            if upload_digest != pending["sha256"]:
+                await self._give_up(pending, "The staged backup checksum failed")
+        try:
+            if pending.get("message_id") is not None:
                 await self._publish(pending, previous_files)
                 return True
-            except Exception as exc:
-                seconds = getattr(exc, "retry_after", None)
-                if seconds is None:
-                    seconds = getattr(exc, "seconds", None)
-                if (
-                    (type(seconds) is int or type(seconds) is float)
-                    and math.isfinite(seconds)
-                    and seconds > 0
-                ):
-                    deadline = time.time() + seconds + 0.25
-                    await self._save(pending, retry_at=deadline)
-                    await self.pool.defer_channel(deadline)
-                elif pending.get("message_id") is None:
-                    await self._count_send_failure(pending, exc)
-                self._last_error = (
-                    str(exc)
-                    if isinstance(exc, BackupError)
-                    else ("The encrypted Telegram backup will retry automatically.")
+            assert upload_path is not None and upload_digest is not None
+            async with self.pool.lease(client_name=pending["sender"]) as client:
+                if pending["sender"] is None:
+                    await self._save(pending, sender=client.name)
+                message = await client.send_document(
+                    self.settings.storage_channel,
+                    str(upload_path),
+                    file_name="tgdrive-backup.tgdb",
+                    random_id=pending["random_id"],
+                    caption="TGDrive encrypted recovery file · "
+                    + pending["created_at"],
                 )
-                raise
+                identity = getattr(message, "id", None)
+                if type(identity) is not int or identity <= 0:
+                    raise BackupError("Telegram did not confirm the backup")
+                # Verify the exact remote encrypted bytes before recording success.
+                fetched = await client.get_messages(
+                    self.settings.storage_channel, message_ids=identity
+                )
+                remote_size = getattr(
+                    getattr(fetched, "document", None), "file_size", None
+                )
+                if (
+                    not isinstance(remote_size, int)
+                    or remote_size != upload_path.stat().st_size
+                ):
+                    raise BackupError("Telegram backup size verification failed")
+                remote_hash = await self._read_remote(client, fetched, remote_size)
+                if remote_hash != upload_digest:
+                    raise BackupError("Telegram backup verification failed")
+            # Persist verified-send evidence before pinning. A retry on a new
+            # host needs neither another upload nor the old temporary file.
+            await self._save(pending, message_id=identity)
+            await self._publish(pending, previous_files)
+            return True
+        except Exception as exc:
+            seconds = getattr(exc, "retry_after", None)
+            if seconds is None:
+                seconds = getattr(exc, "seconds", None)
+            if (
+                (type(seconds) is int or type(seconds) is float)
+                and math.isfinite(seconds)
+                and seconds > 0
+            ):
+                deadline = time.time() + seconds + 0.25
+                await self._save(pending, retry_at=deadline)
+                await self.pool.defer_channel(deadline)
+            elif pending.get("message_id") is None:
+                await self._count_send_failure(pending, exc)
+            self._last_error = (
+                str(exc)
+                if isinstance(exc, BackupError)
+                else ("The encrypted Telegram backup will retry automatically.")
+            )
+            raise
 
     async def _count_send_failure(self, row, error):
         """Only its sender may repeat a send, so a lost sender ends the attempt."""
@@ -1078,7 +1135,7 @@ class MongoProtection:
                 raise
             except Exception as error:
                 self._failures += 1
-                self._last_error = _reason(error)
+                self._last_error = failure_reason(error)
                 pause = max(
                     retry_seconds(self._failures), getattr(error, "retry_after", 0) or 0
                 )
@@ -1089,8 +1146,12 @@ class MongoProtection:
                     math.ceil(pause),
                 )
 
-    async def stop(self, store):
+    def request_stop(self):
+        """End long work within about a second; ``stop`` then waits for it."""
         self._stop.set()
+
+    async def stop(self, store):
+        self.request_stop()
         for task in (self._check, self.running):
             if task:
                 task.cancel()

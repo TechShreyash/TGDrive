@@ -84,7 +84,7 @@ def test_mongo_preservation_rechecks_and_removes_only_its_failed_temporary(
     db = {
         name: SimpleNamespace(
             find=lambda *args, **kwargs: Cursor(
-                [{"_id": "entry", "content": "x" * (128 * 1024)}]
+                [{"_id": "entry", "content": "x" * replica_activation._ARCHIVE_CHUNK}]
             )
         )
         for name in replica_activation._MONGO_ARCHIVE

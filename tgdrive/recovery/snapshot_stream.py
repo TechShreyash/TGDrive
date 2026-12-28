@@ -11,6 +11,7 @@ import tempfile
 import zlib
 from contextlib import ExitStack
 from datetime import UTC, datetime
+from itertools import batched, islice
 from pathlib import Path
 
 from bson import BSON, json_util
@@ -26,6 +27,7 @@ from tgdrive.recovery.recovery_file import (
     MAX_RECOVERY_BYTES,
     sanitize_database,
 )
+from tgdrive.recovery.stopping import check_stop
 from tgdrive.replication.replica_settings import POLICIES, credentials_from_snapshot
 from tgdrive.storage.capacity import (
     CapacityUnavailable,
@@ -34,11 +36,18 @@ from tgdrive.storage.capacity import (
     require_headroom,
 )
 
-IO_CHUNK_BYTES = 64 * 1024
+# Each write also measures the free space and asks whether to stop.
+IO_CHUNK_BYTES = 1024 * 1024
+# Many rows are encoded in one call, which is about ten times as fast as one by one.
+ROWS_PER_WRITE = 1000
+ROWS_BYTES = 512 * 1024
 # MongoDB keeps one consistent view for about five minutes. Reading many rows per
 # reply is what lets a large drive finish inside it; a batch takes a few MB.
 CURSOR_BATCH_RECORDS = 3000
 _SNAPSHOT_TOO_OLD = 239
+_ENCODER = json.JSONEncoder(
+    default=json_util.default, allow_nan=False, separators=(",", ":")
+)
 
 
 class _Writer:
@@ -59,13 +68,11 @@ class _Writer:
         self.outstanding_bytes = outstanding_bytes
         self.maximum = maximum
         self.size = 0
-        self.checksum = hashlib.sha256()
         self.buffer = bytearray()
 
     def write(self, content):
         if self.maximum is not None and self.size + len(content) > self.maximum:
             raise ValueError("The recovery file exceeds its configured byte limit")
-        self.checksum.update(content)
         self.size += len(content)
         offset = 0
         while offset < len(content):
@@ -76,6 +83,7 @@ class _Writer:
                 self.flush()
 
     def flush(self):
+        check_stop()
         if not self.buffer:
             return
         try:
@@ -100,14 +108,26 @@ class _Writer:
         self.buffer.clear()
 
     def json(self, value):
-        encoder = json.JSONEncoder(
-            default=json_util.default, allow_nan=False, separators=(",", ":")
-        )
-        for part in encoder.iterencode(value):
-            # A single MongoDB string may be large. Encode bounded slices rather
-            # than allocating another complete UTF-8 copy of that string.
-            for offset in range(0, len(part), IO_CHUNK_BYTES // 4):
-                self.write(part[offset : offset + IO_CHUNK_BYTES // 4].encode())
+        self.write(_ENCODER.encode(value).encode())
+
+    def rows(self, rows) -> int:
+        """Write rows separated by commas, and return how many there were.
+
+        MongoDB limits one row to 16 MiB. The number of rows per call follows
+        their size, so larger rows do not add up in memory.
+        """
+        written, count, iterator = 0, 1, iter(rows)
+        while batch := list(islice(iterator, count)):
+            check_stop()
+            content = _ENCODER.encode(batch).encode()
+            if written:
+                self.write(b",")
+            # Without the brackets of the list.
+            self.write(memoryview(content)[1:-1])
+            written += len(batch)
+            wanted = ROWS_BYTES * len(batch) // len(content)
+            count = max(1, min(wanted, 4 * count, ROWS_PER_WRITE))
+        return written
 
 
 def _sync_directory(directory):
@@ -126,6 +146,29 @@ def _capture(backend, stream, settings, max_records, max_database_bytes):
     credential_rows = []
     metadata = None
     size = count = 0
+
+    def checked(name, rows):
+        nonlocal metadata, size, count
+        for row in rows:
+            if max_database_bytes is not None:
+                size += len(BSON.encode(row))
+            count += 1
+            if (max_records is not None and count > max_records) or (
+                max_database_bytes is not None and size > max_database_bytes
+            ):
+                raise ValueError(
+                    "The recovery database exceeds its configured record or byte limit"
+                )
+            if name == "settings":
+                row = sanitize_database({name: [row]})[name][0]
+                if row.get("_id") in credential_ids:
+                    credential_rows.append(row)
+            if name == "catalog":
+                if metadata is not None:
+                    raise ValueError("Invalid recovery catalog metadata")
+                metadata = row
+            yield row
+
     stream.write(b'{"format":"tgdrive-backup","version":2,"created_at":')
     stream.json(datetime.now(UTC).isoformat(timespec="seconds"))
     stream.write(b',"complete":true,"database":{')
@@ -142,29 +185,7 @@ def _capture(backend, stream, settings, max_records, max_database_bytes):
                     .batch_size(CURSOR_BATCH_RECORDS)
                 )
                 try:
-                    for row in cursor:
-                        if max_database_bytes is not None:
-                            size += len(BSON.encode(row))
-                        count += 1
-                        if (max_records is not None and count > max_records) or (
-                            max_database_bytes is not None and size > max_database_bytes
-                        ):
-                            raise ValueError(
-                                "The recovery database exceeds its configured "
-                                "record or byte limit"
-                            )
-                        if name == "settings":
-                            row = sanitize_database({name: [row]})[name][0]
-                            if row.get("_id") in credential_ids:
-                                credential_rows.append(row)
-                        if name == "catalog":
-                            if metadata is not None:
-                                raise ValueError("Invalid recovery catalog metadata")
-                            metadata = row
-                        if counts[name]:
-                            stream.write(b",")
-                        stream.json(row)
-                        counts[name] += 1
+                    counts[name] = stream.rows(checked(name, cursor))
                 finally:
                     close = getattr(cursor, "close", None)
                     if close is not None:
@@ -189,7 +210,10 @@ def write_snapshot_json(
     max_expanded_bytes: int | None = None,
     outstanding_bytes=0,
 ):
-    """Write one consistent view of the drive to an open private file."""
+    """Write one consistent view of the drive to an open private file.
+
+    The caller reads the file back at once and removes it, so it is not synced.
+    """
     writer = _Writer(
         stream,
         directory,
@@ -209,7 +233,6 @@ def write_snapshot_json(
             ) from None
         raise
     writer.flush()
-    os.fsync(stream.fileno())
     return captured
 
 
@@ -305,21 +328,28 @@ def _encrypt_snapshot(plaintext, path, key, settings, maximum, *, outstanding_by
                 probe_directory=probe_for_directory(settings, path.parent),
                 outstanding_bytes=outstanding_bytes,
             )
+            checksum = hashlib.sha256()
+
+            def write(content):
+                checksum.update(content)
+                writer.write(content)
+
             nonce = secrets.token_bytes(12)
             cipher = Cipher(algorithms.AES(key), modes.GCM(nonce)).encryptor()
             cipher.authenticate_additional_data(MAGIC)
-            writer.write(MAGIC + nonce)
+            write(MAGIC + nonce)
             compressor = zlib.compressobj(level=6)
             while chunk := source.read(IO_CHUNK_BYTES):
-                writer.write(cipher.update(compressor.compress(chunk)))
-            writer.write(cipher.update(compressor.flush()))
-            writer.write(cipher.finalize())
-            writer.write(cipher.tag)
+                check_stop()
+                write(cipher.update(compressor.compress(chunk)))
+            write(cipher.update(compressor.flush()))
+            write(cipher.finalize())
+            write(cipher.tag)
             writer.flush()
             os.fsync(destination.fileno())
         os.replace(encrypted, path)
         _sync_directory(path.parent)
-        return writer.checksum.hexdigest()
+        return checksum.hexdigest()
     finally:
         encrypted.unlink(missing_ok=True)
 
@@ -355,6 +385,17 @@ def write_staged_json(
     temporary = Path(filename)
     counts = dict.fromkeys(COLLECTIONS, 0)
     rebased = target_channel is not None or node_channel is not None
+
+    def moved(name, rows):
+        for row in rows:
+            if name == "catalog" and rebased:
+                row["storage_channel_id"] = target_channel or node_channel
+                row["backed_up_revision"] = row["revision"]
+                row.pop("replica_activation_id", None)
+            if name == "nodes" and mapping is not None:
+                row = relocate_file(row, mapping)
+            yield row
+
     resources = ExitStack()
     for source in (mapping, replica_mapping, replica_missing):
         close_source = getattr(source, "close", None)
@@ -408,17 +449,7 @@ def write_staged_json(
                     "backups",
                 }:
                     rows = ()
-                for row in rows:
-                    if name == "catalog" and rebased:
-                        row["storage_channel_id"] = target_channel or node_channel
-                        row["backed_up_revision"] = row["revision"]
-                        row.pop("replica_activation_id", None)
-                    if name == "nodes" and mapping is not None:
-                        row = relocate_file(row, mapping)
-                    if counts[name]:
-                        writer.write(b",")
-                    writer.json(row)
-                    counts[name] += 1
+                counts[name] = writer.rows(moved(name, rows))
                 writer.write(b"]")
             writer.write(b'},"replica":')
             if replica_channel is None:
@@ -431,12 +462,16 @@ def write_staged_json(
                 writer.write(b'{"channel":')
                 writer.json(replica_channel)
                 writer.write(b',"messages":{')
-                for index, (source, destination) in enumerate(replica_mapping):
+                pairs = batched(replica_mapping, ROWS_PER_WRITE, strict=False)
+                for index, batch in enumerate(pairs):
                     if index:
                         writer.write(b",")
-                    writer.json(str(source))
-                    writer.write(b":")
-                    writer.json(destination)
+                    writer.write(
+                        ",".join(
+                            f'"{source:d}":{destination:d}'
+                            for source, destination in batch
+                        ).encode()
+                    )
                 writer.write(b"}")
                 index = -1
                 for index, source in enumerate(replica_missing):
@@ -444,10 +479,9 @@ def write_staged_json(
                     writer.json(source)
                 writer.write(b"]}" if index >= 0 else b"}")
             writer.write(b"}")
+            # Read back at once and then removed, so it is not synced.
             writer.flush()
-            os.fsync(target.fileno())
         os.replace(temporary, path)
-        _sync_directory(path.parent)
         return staged.catalog["revision"], counts
     finally:
         try:
@@ -565,10 +599,8 @@ def decrypt_snapshot(
                 if source.read(16) != tag or source.read(1):
                     raise ValueError("Recovery file changed during authentication")
                 writer.flush()
-                os.fsync(target.fileno())
         if not compressed_content:
             os.replace(compressed, destination)
-            _sync_directory(destination.parent)
             return writer.size
         descriptor, filename = tempfile.mkstemp(
             prefix=".recovery-json-", dir=destination.parent
@@ -597,9 +629,7 @@ def decrypt_snapshot(
             if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
                 raise ValueError("Incomplete recovery compression data")
             writer.flush()
-            os.fsync(target.fileno())
         os.replace(plaintext, destination)
-        _sync_directory(destination.parent)
         return writer.size
     finally:
         for temporary in temporaries:

@@ -28,6 +28,7 @@ from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.resolver import DefaultResolver
 
 from tgdrive import __version__
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import await_owned
 from tgdrive.storage.capacity import (
     measure_capacity,
@@ -50,8 +51,6 @@ KEEP_PARTIAL_SECONDS = 600.0
 # The longest name that Linux filesystems accept, in bytes.
 MAX_STAGED_NAME_BYTES = 255
 USER_AGENT = f"Mozilla/5.0 (compatible; TGDrive/{__version__})"
-# Slow disk writes wait here instead of in the pool that serves pages.
-DISK_THREADS = 4
 # Public-looking addresses that a cloud platform answers only from inside.
 _PLATFORM_ADDRESSES = frozenset({"168.63.129.16"})
 logger = logging.getLogger(__name__)
@@ -450,11 +449,14 @@ class RemoteClient:
         self._import_session: ContextVar[HTTPSessionLike | None] = ContextVar(
             "remote_import_session", default=None
         )
-        self._disk = ThreadPoolExecutor(DISK_THREADS, "tgdrive-staging")
+        # Slow disk writes wait here instead of in the pool that serves pages.
+        self._disk = ThreadPoolExecutor(
+            sizing.current().disk_threads, "tgdrive-staging"
+        )
         from tgdrive.transfers.remote_ranges import RangePolicy
 
         self.range_policy = range_policy or RangePolicy()
-        self._range_slots = asyncio.Semaphore(16)
+        self._range_slots = asyncio.Semaphore(sizing.current().range_connections)
         from tgdrive.transfers.remote_scheduler import URLDownloadScheduler
 
         self.scheduler = URLDownloadScheduler(download_concurrency)

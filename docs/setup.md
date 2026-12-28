@@ -93,7 +93,7 @@ Choose where it runs:
 
 | Option | Good for | Speed |
 | --- | --- | --- |
-| [Same server](#mongodb-on-the-same-server) | A server with 1 GB of free memory | Fastest |
+| [Same server](#mongodb-on-the-same-server) | A server with at least 1 GB of memory, better 2 GB | Fastest |
 | [MongoDB Atlas](#mongodb-atlas) | Small servers, or no database to look after | Depends on the distance |
 
 The distance matters, because each action makes several database requests one after
@@ -516,8 +516,8 @@ yourself:
 | **Persistent Storage** | A volume at `/app/data` and another at `/app/cache` | Each deployment deletes unfinished uploads, Telegram sessions and the cache |
 | **Consistent Container Names** | On | Coolify starts the new container while the old one still uses the drive. The new one cannot start, so the deployment can fail |
 | **Stop grace period** | `90` seconds | A forced stop makes the next start wait about a minute longer |
-| **Resource limits → Memory** | `2g` | A spike can stop other programs on the server |
-| **Custom Docker options** | `--init --pids-limit 256 --cap-drop ALL --security-opt no-new-privileges:true` | Less protection |
+| **Resource limits → Memory** | Empty, or a limit such as `2g` | Nothing: TGDrive sizes itself for the server or the limit |
+| **Custom Docker options** | `--init --pids-limit 2048 --oom-score-adj 500 --cap-drop ALL --security-opt no-new-privileges:true` | Less protection |
 | Variable | `TGDRIVE_PROXY_HOSTS=coolify-proxy` | All visitors share one login limit |
 | Variable | `TGDRIVE_AUTO_SECRETS=true` | You must set `SESSION_SECRET` yourself |
 

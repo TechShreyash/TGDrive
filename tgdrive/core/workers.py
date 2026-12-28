@@ -3,7 +3,8 @@
 Python's default pool has CPU count + 4 threads. Most of TGDrive's blocking work
 waits for the network, so that is far too few on a small server. Catalog writes
 also wait for each other, and password hashing is slow and needs much memory, so
-both have their own small pool. A fourth pool computes on file bytes.
+both have their own pool. A fourth pool computes on file bytes. The server's size
+decides the number of threads.
 """
 
 from __future__ import annotations
@@ -17,19 +18,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from typing import TypedDict
 
-from tgdrive.core.system_resources import cpu_snapshot
+from tgdrive.core import sizing
 from tgdrive.core.timings import RecentTimings, TimingSummary
 
-# Reads, disk and other short blocking work: everything sent to asyncio.to_thread.
-# MongoBackend's connection pool is sized to match.
-IO_THREADS = 32
-# One write runs at a time; the others wait here instead of in the pool above.
-WRITE_THREADS = 4
-# Each Argon2 check can use 64 MiB or more.
-HASH_THREADS = 2
-# Decryption and checksums release Python's lock, so each of these threads can keep
-# one more CPU busy. With a single CPU that work stays on the event loop.
-CPU_THREADS = min(8, int(cpu_snapshot()["capacity_cores"] or 1))
 # Handing over fewer bytes costs the event loop more than the work itself.
 CPU_THREAD_BYTES = 512 * 1024
 
@@ -88,12 +79,26 @@ class WorkerPool(ThreadPoolExecutor):
 
 _guard = threading.Lock()
 _pools: dict[str, WorkerPool] = {}
-_SIZES = {"write": WRITE_THREADS, "hash": HASH_THREADS, "cpu": CPU_THREADS}
+_NAMES = ("write", "hash", "cpu")
+
+
+def _threads(name: str) -> int:
+    sizes = sizing.current()
+    return {
+        # Reads, disk and other short blocking work: all of asyncio.to_thread.
+        "io": sizes.io_threads,
+        # One write runs at a time; the others wait here instead of in "io".
+        "write": sizes.write_threads,
+        "hash": sizes.hash_threads,
+        # Decryption and checksums release Python's lock, so each of these threads
+        # can keep one more CPU busy. With one CPU that work stays on the event loop.
+        "cpu": sizes.cpu_threads,
+    }[name]
 
 
 def install_default_pool() -> None:
     """Replace the running loop's default pool; the loop shuts it down."""
-    pool = WorkerPool("io", IO_THREADS)
+    pool = WorkerPool("io", _threads("io"))
     asyncio.get_running_loop().set_default_executor(pool)
     with _guard:
         _pools["io"] = pool
@@ -103,7 +108,7 @@ def _submit[T](name: str, call: Callable[[], T]) -> Future[T]:
     with _guard:
         pool = _pools.get(name)
         if pool is None:
-            pool = _pools[name] = WorkerPool(name, _SIZES[name])
+            pool = _pools[name] = WorkerPool(name, _threads(name))
         # Submit under the guard so close_worker_pools cannot come in between.
         return pool.submit(call)
 
@@ -132,7 +137,7 @@ def submit_cpu[**P, T](
     size: int, callback: Callable[P, T], *args: P.args, **kwargs: P.kwargs
 ) -> Future[T] | None:
     """Start work on ``size`` bytes in a thread, or None if the caller is faster."""
-    if CPU_THREADS < 2 or size < CPU_THREAD_BYTES:
+    if size < CPU_THREAD_BYTES or _threads("cpu") < 2:
         return None
     return _submit("cpu", partial(callback, *args, **kwargs))
 
@@ -140,7 +145,7 @@ def submit_cpu[**P, T](
 def close_worker_pools() -> None:
     """Finish accepted work and stop the threads. Later work starts a new pool."""
     with _guard:
-        closing = [_pools.pop(name) for name in _SIZES if name in _pools]
+        closing = [_pools.pop(name) for name in _NAMES if name in _pools]
         # The event loop owns the default pool; only stop reporting it.
         _pools.pop("io", None)
     for pool in closing:

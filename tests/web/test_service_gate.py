@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -199,3 +200,28 @@ async def test_shutdown_ends_playing_media_but_lets_short_responses_finish(
     delivered.clear()
     await request(ServiceGateMiddleware(short, gate=gate), "/api/v1/session")
     assert delivered[-1]["body"] == b"done"
+
+
+@pytest.mark.parametrize("starting", [False, True])
+async def test_backups_are_told_to_stop_before_open_requests_finish(
+    monkeypatch, starting
+):
+    """Requests may take ten seconds. A long backup step must not begin after that."""
+    import uvicorn
+
+    from tgdrive.server import Server
+
+    events = []
+
+    async def drain(_server, _sockets=None):
+        events.append("requests")
+
+    monkeypatch.setattr(uvicorn.Server, "shutdown", drain)
+    gate = ServiceGate()
+    gate.starting = starting
+    server = Server(uvicorn.Config(lambda: None))
+    runtime = SimpleNamespace(stop_backups=lambda: events.append("backups"))
+    server.app = SimpleNamespace(state=SimpleNamespace(gate=gate, runtime=runtime))
+    await server.shutdown()
+    # The end of its start task stops a drive that is still opening.
+    assert events == (["requests"] if starting else ["backups", "requests"])

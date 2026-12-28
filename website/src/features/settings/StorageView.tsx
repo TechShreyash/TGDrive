@@ -25,6 +25,7 @@ import {
 import { publishStatus } from "../../shared/statusFeed";
 import { usePolledResource } from "../../shared/usePolledResource";
 import ChannelBackup from "../backup/ChannelBackup";
+import { backupChannelNotice } from "./backupNotice";
 import { transfers, uploadBackupState } from "../transfers/transfers";
 import "./StorageView.css";
 
@@ -138,20 +139,8 @@ export default function StorageView({
         independent.last_success_at &&
         Number.isFinite(Date.parse(independent.last_success_at)),
     );
-    const priorIndependentSuccess = Boolean(
-        independent?.enabled &&
-        independent.protected_revision != null &&
-        independent.protected_revision > 0 &&
-        independent.last_success_at &&
-        Number.isFinite(Date.parse(independent.last_success_at)),
-    );
-    const confirmedDate = independent?.enabled
-        ? priorIndependentSuccess
-            ? independent.last_success_at
-            : null
-        : standalone || status?.backup?.[0]?.status === "confirmed"
-          ? recovery?.last_success_at
-          : null;
+    // The newest confirmed backup in either channel.
+    const confirmedDate = recovery?.last_success_at;
     const lastBackup = confirmedDate ? new Date(confirmedDate) : null;
     const lastTrigger =
         standalone?.last_trigger === "manual"
@@ -160,13 +149,20 @@ export default function StorageView({
               ? "Started on schedule"
               : null;
     const nextEligibleAt = standalone?.next_eligible_at;
+    const independentAttention = Boolean(
+        independent?.error && independent.phase !== "waiting",
+    );
     const independentState = confirmedIndependent
         ? "Current revision confirmed"
-        : independent?.error
+        : independentAttention
           ? "Needs attention"
           : independent?.phase === "syncing"
             ? "Copying files"
-            : "Awaiting confirmation";
+            : independent?.phase === "paused"
+              ? "Paused"
+              : independent?.error
+                ? "Waiting"
+                : "Awaiting confirmation";
     const label = loading
         ? "Checking backup status…"
         : unreadable
@@ -187,7 +183,11 @@ export default function StorageView({
         setBackingUp(true);
         setBackupError("");
         try {
-            await api.backup();
+            const { saved } = await api.backup();
+            if (!saved)
+                onNotice?.(
+                    "The backup is still running. This page shows when it is confirmed.",
+                );
         } catch (cause) {
             if (mounted.current) setBackupError(errorMessage(cause));
         } finally {
@@ -290,7 +290,7 @@ export default function StorageView({
                                     data-state={
                                         confirmedIndependent
                                             ? "protected"
-                                            : independent.error
+                                            : independentAttention
                                               ? "attention"
                                               : "neutral"
                                     }
@@ -348,13 +348,7 @@ export default function StorageView({
                 </p>
                 {independent?.enabled && !confirmedIndependent && (
                     <p role="status" className="backup-safety-note">
-                        {independent.error
-                            ? "The independent Telegram backup needs attention."
-                            : independent.phase === "syncing"
-                              ? "Files are being copied to the independent backup channel."
-                              : "The independent Telegram backup has not confirmed the current revision yet."}
-                        {independent.error?.detail &&
-                            " " + independent.error.detail}
+                        {backupChannelNotice(recovery!)}
                     </p>
                 )}
                 {unverifiedBackup &&

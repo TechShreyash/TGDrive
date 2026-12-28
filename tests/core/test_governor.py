@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from tgdrive.core import governor
+from tgdrive.core import governor, sizing
 from tgdrive.core.governor import CONCURRENCY, GIB, Governor, cpus, decide, memory
 from tgdrive.storage.mongo import DatabaseUnavailable
 
@@ -35,7 +35,11 @@ def test_missing_memory_metrics_preserve_cache_and_allow_disk_policy(tmp_path):
     sample = measurements() | {"memory_limit": None, "memory_available": None}
     result = decide(sample, state(cache_memory_bytes=1024))
     assert result["values"]["cache_memory_bytes"] == 1024
-    assert result["values"]["staging_budget_bytes"] == 16 * GIB
+    assert result["values"]["staging_budget_bytes"] == 45 * GIB
+
+
+# What the reference server of conftest.py keeps in its media cache.
+CACHE = sizing.current().cache_bytes
 
 
 def measurements(available=8 * GIB):
@@ -55,11 +59,11 @@ def state(**values):
 
 def test_memory_pressure_shrinks_cache_with_hysteresis():
     first = decide(measurements(), state())
-    assert first["values"]["cache_memory_bytes"] == 256 * 1024**2
-    assert first["values"]["staging_budget_bytes"] == 16 * GIB
+    assert first["values"]["cache_memory_bytes"] == CACHE
+    assert first["values"]["staging_budget_bytes"] == 45 * GIB
     assert first["values"]["min_free_bytes"] == 5 * GIB
     steady = decide(measurements(int(7.8 * GIB)), first)
-    assert steady["values"]["cache_memory_bytes"] == 256 * 1024**2
+    assert steady["values"]["cache_memory_bytes"] == CACHE
     tight = decide(measurements(GIB // 2), steady)
     assert tight["values"]["cache_memory_bytes"] == GIB // 8
     assert "25%" in tight["reasons"]["cache_memory_bytes"]
@@ -71,7 +75,7 @@ def test_staging_and_media_cache_use_their_own_disk_budgets():
         "cache_disk_free": 5 * GIB,
     }
     result = decide(sample, state())
-    assert result["values"]["staging_budget_bytes"] == 16 * GIB
+    assert result["values"]["staging_budget_bytes"] == 45 * GIB
     assert result["values"]["min_free_bytes"] == 5 * GIB
     assert result["values"]["cache_disk_bytes"] == 2 * GIB
     assert result["values"]["cache_min_free_bytes"] == GIB
@@ -117,12 +121,12 @@ def test_reserve_uses_verified_backing_total_with_backing_free(tmp_path, monkeyp
 
 
 def test_preload_resource_cap_recovers_only_to_its_startup_ceiling():
-    previous = state(preload_max_jobs=8)
+    previous = state(preload_max_jobs=12)
     result = decide(measurements(), previous)
     assert result["values"]["telegram_request_limit"] == 4
     assert result["values"]["preload_max_jobs"] == 4
     result = decide(measurements() | {"cpus": 4}, result)
-    assert result["values"]["preload_max_jobs"] == 8
+    assert result["values"]["preload_max_jobs"] == 12
     assert result["values"]["telegram_request_limit"] == 4
 
 
@@ -186,7 +190,7 @@ def test_tick_applies_through_performance_settings(monkeypatch):
 
     asyncio.run(item.tick())
     assert len(applied) == 1
-    assert applied[0]["cache_memory_bytes"] == 256 * 1024**2
+    assert applied[0]["cache_memory_bytes"] == CACHE
     asyncio.run(item.tick())
     # A failed cleanup save must not stop the rest of the tick.
     assert reclaim_uploads.await_count == 2
@@ -252,8 +256,32 @@ def test_automatic_ceilings_do_not_inherit_effective_values():
         measurements(), state(cache_disk_bytes=400 * GIB, cache_memory_bytes=2 * GIB)
     )
     assert result["values"]["cache_disk_bytes"] == 10 * GIB
-    assert result["values"]["cache_memory_bytes"] == 256 * 1024**2
-    assert result["values"]["staging_budget_bytes"] == 16 * GIB
+    assert result["values"]["cache_memory_bytes"] == CACHE
+    assert result["values"]["staging_budget_bytes"] == 45 * GIB
+
+
+def test_a_large_disk_raises_the_automatic_ceilings_but_not_the_owners():
+    sample = measurements() | {"disk_total": 4000 * GIB, "disk_free": 3000 * GIB}
+    result = decide(sample, state())
+    assert result["values"]["staging_budget_bytes"] == 2000 * GIB
+    assert result["values"]["cache_disk_bytes"] == 100 * GIB
+    owner = decide(sample, state(), {"staging_limit_bytes": GIB})
+    assert owner["values"]["staging_budget_bytes"] == GIB
+
+
+def test_a_waiting_helper_program_empties_the_media_cache_first():
+    steady = decide(measurements(), state())
+    waiting = decide(measurements() | {"helpers_need_memory": True}, steady)
+    assert waiting["values"]["cache_memory_bytes"] == 0
+    assert "helper program" in waiting["reasons"]["cache_memory_bytes"]
+    again = decide(measurements(), waiting)
+    assert again["values"]["cache_memory_bytes"] == CACHE
+
+
+def test_droppable_file_pages_do_not_shrink_the_media_cache():
+    """Staged uploads fill the page cache, which counts as used memory."""
+    sample = measurements(available=0) | {"stream_memory_available": 2 * GIB}
+    assert decide(sample, state())["values"]["cache_memory_bytes"] == CACHE
 
 
 def test_effective_backing_headroom_limits_governor_and_failure_disables_retention():
@@ -274,3 +302,96 @@ def test_effective_backing_headroom_limits_governor_and_failure_disables_retenti
     )
     assert unavailable["values"]["cache_disk_bytes"] == 0
     assert unavailable["values"]["staging_budget_bytes"] == 1
+
+
+def running_governor(monkeypatch, **runtime):
+    item = Governor(SimpleNamespace(), SimpleNamespace(**runtime))
+    item.measurements = measurements()
+    return item
+
+
+def test_the_snapshot_names_the_server_and_what_holds_work_back(monkeypatch):
+    from tgdrive.core import helper_memory
+
+    constraints = [{"code": "telegram_queue"}, {"code": "scratch_wait"}]
+    traffic = SimpleNamespace(
+        resources=SimpleNamespace(value={"cpu": {"percent": 97.0}}),
+        diagnosis=SimpleNamespace(snapshot=lambda: {"constraints": constraints}),
+    )
+    speeds = {"upload": {"waiting": 1}, "download": {"waiting": 0}}
+    item = running_governor(
+        monkeypatch,
+        traffic=traffic,
+        bandwidth=SimpleNamespace(snapshot=lambda: speeds),
+        transfers=SimpleNamespace(_semaphore=SimpleNamespace(waiting=3)),
+    )
+    report = item.snapshot()
+    assert report["server"]["cores"] == 2
+    assert report["sizes"]["transfers"] == 2
+    assert report["helpers"]["budget_bytes"] == sizing.current().helper_bytes
+    assert report["limited_by"] == [
+        "cpu",
+        "telegram",
+        "stream_memory",
+        "speed_limit",
+        "transfers",
+    ]
+    monkeypatch.setattr(helper_memory.helpers, "_line", [(False, 0)])
+    monkeypatch.setattr(helper_memory.helpers, "obstacle", "memory")
+    assert "memory" in item.limited_by()
+    monkeypatch.setattr(helper_memory.helpers, "obstacle", "helpers")
+    assert "helpers" in item.limited_by()
+    assert running_governor(monkeypatch).limited_by() == ["helpers"]
+
+
+@pytest.mark.parametrize(
+    ("available", "waiting", "low"),
+    [(8 * GIB, False, False), (GIB // 4, False, True), (8 * GIB, True, True)],
+)
+def test_memory_counts_as_low_before_it_runs_out(available, waiting, low):
+    sample = measurements(available) | {
+        "memory_limit": 8 * GIB,
+        "helpers_need_memory": waiting,
+    }
+    assert governor.memory_is_low(sample) is low
+    assert not governor.memory_is_low({"memory_available": None})
+
+
+async def test_a_changed_container_limit_is_applied_without_a_restart(monkeypatch):
+    applied = []
+
+    class Service:
+        _lock = asyncio.Lock()
+        value = SimpleNamespace(
+            **dict.fromkeys(CONCURRENCY, 2),
+            **dict.fromkeys(governor.BYTES, GIB),
+            model_copy=lambda update: update,
+        )
+        outgrown = False
+
+        async def _apply(self, value):
+            applied.append(value)
+            for key, item in value.items():
+                setattr(settings, key, item)
+                setattr(self.value, key, item)
+
+    settings = SimpleNamespace(
+        resolved_cache_dir="/",
+        resolved_data_dir=Path("/data"),
+        telegram_uploads_per_bot=2,
+    )
+    item = Governor(settings, SimpleNamespace(transfers=None, pool=None))
+    monkeypatch.setattr(item, "_service", Service)
+    monkeypatch.setattr(governor, "measure", lambda *_: measurements())
+    await item.tick()
+    await item.tick()
+    assert [value["cache_memory_bytes"] for value in applied] == [CACHE]
+    monkeypatch.setattr(sizing, "detect", lambda: sizing.Server(4, 8 * GIB))
+    await item.tick()
+    larger = sizing.current().cache_bytes
+    assert applied[-1]["cache_memory_bytes"] == larger > CACHE
+    # Values that did not change still reach the limiters when sizes did.
+    monkeypatch.setattr(Service, "outgrown", True)
+    count = len(applied)
+    await item.tick()
+    assert len(applied) == count + 1
