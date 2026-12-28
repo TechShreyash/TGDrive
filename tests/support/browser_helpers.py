@@ -253,6 +253,21 @@ def assert_pdf_header_layout(page: Any, dialog: Any) -> None:
             assert bounds["y"] + bounds["height"] <= header["y"] + header["height"] + 1
 
 
+def wait_for_opening_picture(page: Any) -> None:
+    """Wait until the player has finished its own seek to a preview picture.
+
+    On a slow CPU that seek can end after the test starts playback or adds its
+    own seek, and then it moves the position or ends the test's wait.
+    """
+    page.wait_for_function(
+        """() => {
+            const element = document.querySelector("movi-player");
+            return element?.duration > 4 && element.paused && !element.seeking &&
+                element.player.getState() === "paused";
+        }"""
+    )
+
+
 def assert_pdf_canvas_budget(dialog: Any, *, max_canvases: int | None = 5) -> None:
     sizes = dialog.locator(".pdf-page canvas").evaluate_all(
         "canvases=>canvases.map(canvas=>canvas.width*canvas.height)"

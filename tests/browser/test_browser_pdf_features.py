@@ -209,6 +209,32 @@ def test_preview_options_do_not_select_labels_and_file_text_remains_selectable(
     expect(dialog).not_to_be_visible()
 
 
+def test_a_chosen_page_survives_a_layout_that_is_still_changing(
+    server: Server, desktop
+):
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    dialog = open_sample(page, "long.pdf")
+    field = dialog.get_by_label("Page", exact=True)
+    expect(field).to_have_value("1")
+    assert_rendered_pdf_page(page, "long.pdf", 1)
+    # The reader notices a new width first; its new layout follows this click.
+    page.evaluate("""() => new Promise(done => {
+      const area = document.querySelector('.pdf-scroll');
+      const next = document.querySelector('button[aria-label="Next page"]');
+      const width = area.clientWidth;
+      new ResizeObserver((_, observer) => {
+        if (area.clientWidth === width) return;
+        observer.disconnect();
+        next.click();
+        setTimeout(done, 250);
+      }).observe(area);
+      requestAnimationFrame(() => { area.style.width = '600px'; });
+    })""")
+    expect(field).to_have_value("2")
+
+
 @pytest.mark.parametrize("width", [1440, 390])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_pdf_password_retry_cancel_and_reopen_keep_the_password_in_memory(

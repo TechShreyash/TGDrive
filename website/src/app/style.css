@@ -28,12 +28,37 @@
     font-style: italic;
     font-display: swap;
 }
+/* Letters Instrument Sans lacks: extended Latin, Greek and Cyrillic. Each alphabet
+   is a file of its own, loaded when a name uses it. Other scripts and symbols use
+   the device's fonts without a download. */
 @font-face {
     font-family: InterVariable;
-    src: url("/static/fonts/InterVariable.woff2") format("woff2");
-    /* Letters Instrument Sans lacks: extended Latin, Greek and Cyrillic. Other
-       scripts and symbols use the device's fonts without this download. */
-    unicode-range: U+0100-052F, U+1D00-1FFF;
+    src: url("/static/fonts/inter-latin.woff2") format("woff2");
+    unicode-range: U+0100-024F;
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: swap;
+}
+@font-face {
+    font-family: InterVariable;
+    src: url("/static/fonts/inter-latin-more.woff2") format("woff2");
+    unicode-range: U+0250-036F, U+1D00-1EFF;
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: swap;
+}
+@font-face {
+    font-family: InterVariable;
+    src: url("/static/fonts/inter-greek.woff2") format("woff2");
+    unicode-range: U+0370-03FF, U+1F00-1FFF;
+    font-style: normal;
+    font-weight: 100 900;
+    font-display: swap;
+}
+@font-face {
+    font-family: InterVariable;
+    src: url("/static/fonts/inter-cyrillic.woff2") format("woff2");
+    unicode-range: U+0400-052F;
     font-style: normal;
     font-weight: 100 900;
     font-display: swap;

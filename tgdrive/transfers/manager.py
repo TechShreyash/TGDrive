@@ -201,6 +201,10 @@ class TransferManager:
         self._archive_cleanup_pending: set[str] = set()
         self._torrent_cleanup_pending: set[str] = set()
         self._settled_startup_uploads = False
+        # Keeps previews that a saved file had to go without, to send them later.
+        self.keep_previews: (
+            Callable[[str, dict[str, bytes]], Awaitable[None]] | None
+        ) = None
         self._workspace_cleanup_lock = asyncio.Lock()
         self._recovery = TransferRecovery(self.registry, self)
         # Startup settlement can now also ask the catalog what was saved.
