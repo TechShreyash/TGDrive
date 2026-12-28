@@ -9,31 +9,31 @@ dependencies = [
     "aiofiles==25.1.0",
     "aiohttp==3.14.5",
     "argon2-cffi==25.1.0",
-    "cryptg==0.6.0",
+    "cryptg==0.6.1",
     "cryptography==50.0.2",
-    "fastapi==0.143.5",
+    "fastapi==0.168.4",
     "ijson==3.6.0",
     "libarchive-c==5.3",
-    "pydantic-settings==2.16.0",
+    "pydantic-settings==2.16.4",
     "pymongo==4.20.3",
-    "python-multipart==0.0.32",
-    "telethon==1.45.0",
-    "uvicorn[standard]==0.54.0",
+    "python-multipart==0.0.37",
+    "telethon==1.46.0",
+    "uvicorn[standard]==0.58.0",
 ]
 
 [dependency-groups]
 dev = [
     "bandit[toml]==1.9.4",
-    "httpx2==2.13.1",
+    "httpx2==2.18.2",
     "pip-audit==2.10.1",
     "pyright==1.1.414",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
-    "ruff==0.17.1",
+    "ruff==0.17.8",
 ]
 e2e = [
-    "playwright==1.64.0",
+    "playwright==1.66.1",
 ]
 
 [tool.uv]
