@@ -7,8 +7,6 @@ from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 
 MIB = 1024**2
-STREAM_MEMORY_BASELINE_BYTES = 32 * MIB
-AUTO_STREAM_MEMORY_LIMIT_BYTES = 256 * MIB
 MAX_READ_AHEAD_BLOCKS = 160
 
 
@@ -44,7 +42,7 @@ class MediaCachePolicy:
         if not 0 <= self.protected_fraction < 1:
             raise ValueError("protected_fraction must be between zero and one")
         for name, ceiling in (
-            ("max_background_jobs", 8),
+            ("max_background_jobs", 64),
             ("background_blocks", 8),
             ("read_ahead_blocks", MAX_READ_AHEAD_BLOCKS),
         ):

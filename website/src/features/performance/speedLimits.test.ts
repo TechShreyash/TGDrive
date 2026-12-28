@@ -9,7 +9,7 @@ const saved: PerformancePreferences = {
     revision: '"one"',
     timezone: "UTC",
     auto_preload: true,
-    max_concurrent_transfers: 2,
+    max_concurrent_transfers: null,
     upload_split_mib: 2000,
     cache_disk_limit_bytes: null,
     cache_memory_limit_bytes: null,

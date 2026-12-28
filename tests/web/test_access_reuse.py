@@ -1,6 +1,7 @@
 """Skipping a repeated catalog lookup must never outlive the access it proved."""
 
 import asyncio
+import dataclasses
 import time
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from tests.media.test_stream_delivery import request
 from tests.media.test_streaming import response_body
 from tests.support.app_fixtures import FakeRuntime, make_settings
 from tests.support.mongo_fixtures import new_store
+from tgdrive.core import sizing
 from tgdrive.core.security import SESSION_COOKIE
 from tgdrive.media.media_reader import BLOCK, media_cache_for
 from tgdrive.storage.mongo import DatabaseUnavailable
@@ -407,7 +409,8 @@ async def test_every_change_to_a_file_or_link_moves_the_change_token(drive, chan
 
 
 async def test_remembered_lookups_stay_bounded(drive, monkeypatch):
-    monkeypatch.setattr(file_delivery, "MAX_ACCESS_GRANTS", 2)
+    small = dataclasses.replace(sizing.current(), access_grants=2)
+    monkeypatch.setattr(sizing, "_sizes", small)
     first, *others = [drive.store.create_share(drive.folder) for _ in range(3)]
     for token in (first, *others):
         assert (await drive.get(auth=token))[0] == 200

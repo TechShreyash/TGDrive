@@ -433,13 +433,22 @@ def run():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     request = json.loads(sys.stdin.buffer.readline(16384))
     resource.setrlimit(resource.RLIMIT_FSIZE, (request["limit"], request["limit"]))
+    if memory := request.get("memory"):
+        resource.setrlimit(resource.RLIMIT_DATA, (memory, memory))
     try:
         send({"result": extract(request)})
     except Exception as error:
         message = str(error)
         if request.get("password") and "passphrase" in message.lower():
             message = "Incorrect ZIP password. Try again."
-        elif not isinstance(error, WorkerError):
+        elif isinstance(error, WorkerError):
+            pass
+        elif isinstance(error, MemoryError) or "memory" in message.lower():
+            message = (
+                "This archive needs more memory than this server has free for it. "
+                "Extract it on another computer, or give TGDrive more memory."
+            )
+        else:
             message = (
                 "Archive integrity/CRC verification failed, or the archive is "
                 "damaged, encrypted or unsupported. " + message

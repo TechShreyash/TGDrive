@@ -1,0 +1,60 @@
+"""Give memory that Python has freed back to the server.
+
+The C library keeps freed memory for later use, in one arena for each busy thread.
+TGDrive moves many 1 MiB blocks between threads, so without this module it held
+more than 100 MB that nothing used. Only glibc on Linux has these functions.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import time
+from pathlib import Path
+
+_M_ARENA_MAX = -8
+# Trimming locks one arena after another for some milliseconds, so do it rarely.
+TRIM_SECONDS = 60.0
+PRESSURE_TRIM_SECONDS = 10.0
+WORTH_TRIMMING_BYTES = 32 * 1024**2
+
+
+def limit_arenas(count: int) -> bool:
+    """Call this before other threads start. A deployment setting wins."""
+    if "MALLOC_ARENA_MAX" in os.environ or "GLIBC_TUNABLES" in os.environ:
+        return False
+    mallopt = getattr(ctypes.CDLL(None), "mallopt", None)
+    return mallopt is not None and mallopt(_M_ARENA_MAX, count) == 1
+
+
+def private_bytes() -> int:
+    """Memory of this process that is not a file, or 0 when it is unknown."""
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("RssAnon:"):
+                return int(line.split()[1]) * 1024
+    except OSError, ValueError, IndexError:
+        pass
+    return 0
+
+
+class HeapTrimmer:
+    """Return freed memory when the process has grown since the last time."""
+
+    def __init__(self) -> None:
+        self._trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+        self._size = 0
+        self._trimmed_at = float("-inf")
+
+    def trim_if_grown(self, *, pressure: bool) -> bool:
+        """Run this in a worker thread, one call at a time."""
+        now = time.monotonic()
+        wait = PRESSURE_TRIM_SECONDS if pressure else TRIM_SECONDS
+        if self._trim is None or now - self._trimmed_at < wait:
+            return False
+        if private_bytes() < self._size + WORTH_TRIMMING_BYTES:
+            return False
+        self._trim(0)
+        self._trimmed_at = now
+        self._size = private_bytes()
+        return True

@@ -243,6 +243,23 @@ Automated tests and synthetic browser checks cannot verify real Telegram through
 
 ## Upgrade notes
 
+### Upgrading from v2.3
+
+TGDrive now chooses its sizes from the CPU cores and memory of your server. You do not
+need to change anything.
+
+- **Concurrent transfers:** v2.3 saved its default of 2 with every settings change, so a
+  saved 2 becomes **Automatic**: one for each CPU core, 2–32. Any other number stays. To
+  use 2 again, open **Settings → Transfer limits**, change **Concurrent transfers** from
+  **Automatic** to **Custom limit**, enter 2 and save.
+- **Container memory:** the Compose files no longer limit TGDrive to 2 GB. It leaves about
+  a third of the server's memory to other programs. A `TGDRIVE_MEMORY_LIMIT` in your
+  `.env` still applies.
+- **Going back to v2.3** needs no step for these settings, also with a new backup. v2.3
+  runs at most 8 transfers and uses 2 when the setting is on Automatic. This version uses
+  your own number again after you return, unless you saved other performance settings in
+  v2.3.
+
 ### Upgrading to v2.3
 
 #### Links

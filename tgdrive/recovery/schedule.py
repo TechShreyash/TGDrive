@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from datetime import datetime
 
 # Back up once changes stop for this long.
 SETTLE_SECONDS = 10 * 60
 # Leave at least this long between two backups of a busy drive.
 MINIMUM_INTERVAL_SECONDS = 60 * 60
+# A backup may use about 5 % of one processor core, so a very large drive on a
+# small server waits longer.
+WORK_TO_INTERVAL = 20
+# Other work follows a start, and often another restart. Nothing is due before.
+QUIET_START_SECONDS = 5 * 60
 # How often a loop looks for changes in memory. It sends no database command.
 LOOK_INTERVAL_SECONDS = 15
 FIRST_RETRY_SECONDS = 30
@@ -18,6 +24,20 @@ MAXIMUM_RETRY_SECONDS = 60 * 60
 def retry_seconds(attempts: int) -> int:
     """Wait longer after each failure in a row, up to an hour."""
     return min(MAXIMUM_RETRY_SECONDS, FIRST_RETRY_SECONDS * 2 ** min(attempts - 1, 10))
+
+
+def interval_after(work_seconds: float) -> float:
+    """Return how long to wait after a backup that took this processor time."""
+    return max(MINIMUM_INTERVAL_SECONDS, WORK_TO_INTERVAL * work_seconds)
+
+
+def timed[**P, T](
+    function: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> tuple[T, float]:
+    """Return the result and the processor time this thread used for it."""
+    started = time.thread_time()
+    result = function(*args, **kwargs)
+    return result, time.thread_time() - started
 
 
 def timestamp(value) -> float:
@@ -39,11 +59,18 @@ class ChangeSchedule:
         self._changed_at = self._unsaved_since = 0.0
         self._unsaved = False
 
-    def due(self, current, saved, last_backup_at: float, now: float) -> bool:
+    def due(
+        self,
+        current,
+        saved,
+        last_backup_at: float,
+        now: float,
+        interval: float = MINIMUM_INTERVAL_SECONDS,
+    ) -> bool:
         """Return whether ``current`` should replace the backup of ``saved``.
 
-        Changes must settle first, but steady activity delays a backup by no
-        more than the minimum interval.
+        ``interval`` must have passed since the last backup. Changes must also
+        settle, but steady activity delays a backup by no more than an hour.
         """
         tick = self._clock()
         if current == saved:
@@ -52,9 +79,11 @@ class ChangeSchedule:
         if not self._unsaved:
             self._unsaved, self._unsaved_since = True, tick
         if current != self._seen:
-            self._seen, self._changed_at = current, tick
+            # Changes that the first look finds are from before it.
+            settled = SETTLE_SECONDS if self._seen is None else 0
+            self._seen, self._changed_at = current, tick - settled
         # A clock set back must not postpone backups until it catches up.
-        if 0 <= now - last_backup_at < MINIMUM_INTERVAL_SECONDS:
+        if 0 <= now - last_backup_at < interval:
             return False
         return (
             tick - self._changed_at >= SETTLE_SECONDS

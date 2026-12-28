@@ -520,7 +520,8 @@ def test_disk_reserve_is_checked_before_and_during_staging(
             total=1024**4, used=0, free=1024**2 if late and calls < 4 else 128 * 1024
         )
 
-    snapshot["database"]["jobs"] = [{"_id": f"job-{index}"} for index in range(500)]
+    rows = 3 * staged_snapshot.CHECK_EVERY_RECORDS
+    snapshot["database"]["jobs"] = [{"_id": f"job-{index}"} for index in range(rows)]
     source = tmp_path / "snapshot.json"
     source.write_text(json_util.dumps(snapshot), encoding="utf-8")
     monkeypatch.setattr("tgdrive.storage.capacity.shutil.disk_usage", usage)

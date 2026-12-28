@@ -388,8 +388,10 @@ Login password resets do not change `ENCRYPTION_KEY` or affect backups.
 
 **Before a rollback, wait until Transfers shows no unfinished upload.** This version
 continues uploads after a restart. An older one marks them as failed and
-deletes the received bytes, so you would have to upload those files again. For an
-earlier 2.3 build, also [revoke the renamed Download Links](backup-recovery.md#go-back-to-an-earlier-23-version)
+deletes the received bytes, so you would have to upload those files again.
+v2.3 runs at most 8 **Concurrent transfers**
+([what changes](release.md#upgrading-from-v23)). For an earlier 2.3 build, also
+[revoke the renamed Download Links](backup-recovery.md#go-back-to-an-earlier-23-version)
 that it can't back up.
 
 For a rollback within a compatible database format, stop the current app and

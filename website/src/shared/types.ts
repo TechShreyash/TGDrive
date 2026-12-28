@@ -98,6 +98,7 @@ export type StageState =
 export type WaitReason =
     | "telegram_reconnect"
     | "staging_space"
+    | "server_memory"
     | "source_queue"
     | "retry_backoff"
     | "file_selection"
@@ -236,7 +237,16 @@ export interface DriveProtection {
         phase: string | null;
         protected_revision: number | null;
         last_success_at: string | null;
-        error: { code?: string; detail?: string } | null;
+        error: {
+            code?: string;
+            detail?: string;
+            retry_at?: number | null;
+        } | null;
+    };
+    summary?: {
+        restore_point_at: string | null;
+        restore_point_revision: number;
+        unprotected_changes: number;
     };
     backend?: "mongodb";
     backup_error?: string | null;
@@ -429,6 +439,13 @@ export function formatDate(value: string | number | null | undefined): string {
     return Number.isNaN(date.getTime())
         ? "—"
         : dateFormat("date", { dateStyle: "medium" }).format(date);
+}
+/** The time of day, with the date unless it is today. */
+export function formatTime(seconds: number, now = Date.now()): string {
+    const date = new Date(seconds * 1000);
+    const time = dateFormat("time", { timeStyle: "short" }).format(date);
+    const day = formatDate(seconds);
+    return day === formatDate(now / 1000) ? time : `${day}, ${time}`;
 }
 export function formatShortDate(
     value: string | number | null | undefined,
