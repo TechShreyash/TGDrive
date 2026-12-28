@@ -975,7 +975,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             await check_exposure(manager, record, destination)
             # The operation row in this transaction proves that the file exists, so
             # a restart needs no separate marker in the job.
-            await asyncio.to_thread(
+            item = await asyncio.to_thread(
                 manager.store.add_file,
                 destination,
                 file_name,
@@ -998,16 +998,21 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         context["metadata_committed"] = True
         context["catalog_revision"] = manager.store.revision
         cache_dir = preview_cache_dir(manager.settings.resolved_cache_dir)
+        unsent: dict[str, bytes] = {}
         for kind, sidecar_path, maximum in (
             ("thumbnail", thumbnail_path, MAX_BYTES),
             ("poster", poster_path, MAX_POSTER_BYTES),
             ("storyboard", storyboard_path, MAX_STORYBOARD_BYTES),
         ):
             doc = sidecar_results.get(kind)
-            if not doc:
+            if not doc and (
+                kind == "storyboard" or failures_map.get(kind) != "upload_failed"
+            ):
                 continue
             content = await owned_worker(_read_image, sidecar_path, maximum)
-            if content:
+            if content and not doc:
+                unsent[kind] = content
+            elif content and doc:
                 with suppress(OSError):
                     await owned_worker(
                         save,
@@ -1020,6 +1025,8 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                         min_free_bytes=manager.settings.min_free_bytes,
                         outstanding_bytes=staging_usage(manager)[1],
                     )
+        if unsent and manager.keep_previews is not None:
+            await manager.keep_previews(item["id"], unsent)
         await manager._finish_committed_upload(record, local_path, size)
     except asyncio.CancelledError:
         # User cancellation before any message effect may safely release local bytes.

@@ -72,3 +72,33 @@ it("loads the stylesheet of every Mantine component in use, in library order", (
     expect(positions).not.toContain(-1);
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
 });
+
+it("offers each alphabet Instrument Sans lacks as one existing font file", () => {
+    const styles = readFileSync(join(src, "app/style.css"), "utf8");
+    const faces = [...styles.matchAll(/@font-face\s*\{([^}]*)\}/g)]
+        .map(([, body = ""]) => body)
+        .filter((body) => body.includes("font-family: InterVariable;"));
+    const parts = faces.map((body) => {
+        const [, file = ""] = /url\("\/(static\/[^"]+)"\)/.exec(body) ?? [];
+        // The browser would otherwise load a part for letters it does not have.
+        const [, ranges = ""] = /unicode-range:\s*([^;]+);/.exec(body) ?? [];
+        expect(existsSync(join(src, "../public", file))).toBe(true);
+        return ranges.split(",").map((range) =>
+            range
+                .trim()
+                .replace("U+", "")
+                .split("-")
+                .map((code) => parseInt(code, 16)),
+        );
+    });
+    const filesFor = (letter: string) =>
+        parts.filter((ranges) =>
+            ranges.some(
+                ([from = NaN, to = NaN]) =>
+                    from <= letter.codePointAt(0)! &&
+                    letter.codePointAt(0)! <= to,
+            ),
+        ).length;
+    for (const letter of "şęřĂậΩάἀДжїқ") expect(filesFor(letter)).toBe(1);
+    for (const letter of "aé日नع→") expect(filesFor(letter)).toBe(0);
+});

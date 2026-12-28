@@ -236,6 +236,7 @@ async def test_flood_limited_preview_never_fails_a_stored_file(
 
     monkeypatch.setattr(PosterAccount, "send_staged", send)
     manager, ledger = await manager_for(tmp_path)
+    manager.keep_previews = AsyncMock()
     source = multipart_tests.staged(manager, PAYLOAD)
     try:
         record = await manager.enqueue_upload(source, "/", "clip.mp4", len(PAYLOAD))
@@ -247,10 +248,14 @@ async def test_flood_limited_preview_never_fails_a_stored_file(
         assert item["thumbnail"]
         failures = item.get("preview_failures") or {}
         if flood_seconds:
+            manager.keep_previews.assert_awaited_once_with(
+                item["id"], {"poster": POSTER}
+            )
             assert "poster" not in item
             assert failures["poster"] == "upload_failed"
             assert len(attempts) == 1
         else:
+            manager.keep_previews.assert_not_awaited()
             assert item["poster"] and "poster" not in failures
             assert len(attempts) == 2 and len(set(attempts)) == 1
         assert not source.exists()

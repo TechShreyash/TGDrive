@@ -122,6 +122,28 @@ def test_protected_guest_can_preview_markdown_and_download_documents_until_revok
         expect(page.get_by_role("button", name="Sample.ppt")).to_have_count(0)
 
 
+def test_closing_a_preview_leaves_the_focus_on_the_next_file(server, desktop):
+    _, page = desktop
+    server.control("/document-samples", method="POST")
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).press("Enter")
+    page.get_by_role("button", name="Sample.doc", exact=True).press("Enter")
+    file_details_dialog(page, "Sample.doc")
+    # Move on as soon as the dialog is gone, before the next picture is drawn.
+    focused = page.evaluate("""() => new Promise(done => {
+      const next = [...document.querySelectorAll('.item-name-button')]
+        .find(button => button.textContent.trim() === 'Sample.odt');
+      new MutationObserver((_, observer) => {
+        if (document.querySelector('dialog.file-preview')) return;
+        observer.disconnect();
+        next.focus();
+        setTimeout(() => done(document.activeElement === next), 250);
+      }).observe(document.body, {childList: true, subtree: true});
+      document.querySelector('dialog [aria-label="Close Preview"]').click();
+    })""")
+    assert focused
+
+
 def test_unsupported_documents_offer_original_download(server, desktop):
     _, page = desktop
     server.control("/document-samples", method="POST")
