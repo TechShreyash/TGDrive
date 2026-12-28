@@ -360,9 +360,7 @@ def test_unconfirmed_telegram_backup_explains_how_to_check_again(
     ).to_be_visible()
     if retry_at:
         expect(
-            section.get_by_text(
-                re.compile(r"TGDrive checks again at .+\. You can")
-            )
+            section.get_by_text(re.compile(r"TGDrive checks again at .+\. You can"))
         ).to_be_visible()
     else:
         expect(

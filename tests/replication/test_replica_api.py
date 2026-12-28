@@ -383,7 +383,9 @@ def test_the_search_for_a_backup_continues_after_a_telegram_pause(
     ) as client:
         login(client)
         deadline = time.monotonic() + 5
-        while discovery.await_count < 3 or not runtime._backup_search.done():
+        search = runtime._backup_search
+        assert search is not None
+        while discovery.await_count < 3 or not search.done():
             assert time.monotonic() < deadline
             time.sleep(0.01)
         status = client.get("/api/v1/replica").json()

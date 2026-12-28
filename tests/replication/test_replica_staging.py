@@ -374,7 +374,7 @@ async def test_manifest_without_journal_flag_keeps_staged_index_across_disable(
             replica = ChannelReplica(
                 configured, runtime, transport_factory=remote.factory
             )
-            replica.start = lambda: None
+            monkeypatch.setattr(replica, "start", lambda: None)
         await replica.action("disable")
         assert replica.journal.get("candidate") is None
         assert replica.journal.get("recovery") is None
