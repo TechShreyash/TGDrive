@@ -9,7 +9,7 @@ import {
     X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, errorMessage } from "../../shared/api";
+import { errorMessage } from "../../shared/api";
 import { ErrorNotice, Spinner } from "../../shared/components";
 import { usePolledResource } from "../../shared/usePolledResource";
 import "./SpeedCheck.css";
@@ -108,7 +108,6 @@ export default function SpeedCheck({ active }: { active: boolean }) {
     // The browser part runs here before the server starts its own.
     const [preparing, setPreparing] = useState(false);
     const [stopping, setStopping] = useState(false);
-    const [refused, setRefused] = useState(false);
     const [error, setError] = useState("");
     const [round, setRound] = useState(0);
     const browser = useRef<AbortController | null>(null);
@@ -124,15 +123,11 @@ export default function SpeedCheck({ active }: { active: boolean }) {
             return value.phase === "running" ? 1000 : null;
         } catch (cause) {
             if (signal.aborted) return null;
-            if (cause instanceof ApiError && cause.status === 403) {
-                setRefused(true);
-                return null;
-            }
             setError(errorMessage(cause));
             return 5000;
         }
     }, []);
-    usePolledResource(poll, null, active && !refused, round);
+    usePolledResource(poll, null, active, round);
 
     const start = async () => {
         const controller = new AbortController();
@@ -173,7 +168,6 @@ export default function SpeedCheck({ active }: { active: boolean }) {
         }
     };
 
-    if (refused) return null;
     const running = state?.phase === "running";
     const busy = preparing || running;
     const step = preparing
