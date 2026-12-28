@@ -7,7 +7,7 @@ import {
     type FileSort,
     type SortOrder,
 } from "../features/files/fileSorting";
-import { itemLink, type View } from "../shared/types";
+import { isSharedPage, itemLink, type View } from "../shared/types";
 
 export type SettingsSection =
     "cache" | "transfers" | "bot-imports" | "regional";
@@ -166,12 +166,13 @@ export function readLocation(
     const url = new URL(host.href);
     const path = url.searchParams.get("path") || "/";
     const requested = url.searchParams.get("view");
+    const auth = url.searchParams.get("auth") || "";
     // Older bot messages link to these settings under Transfer limits.
     const section =
         url.hash === "#bot-mode"
             ? "bot-imports"
             : url.searchParams.get("section");
-    const view: View = path.startsWith("/share_")
+    const view: View = isSharedPage(path, auth)
         ? "files"
         : path === "/trash"
           ? "trash"
@@ -181,7 +182,7 @@ export function readLocation(
     const state = asRecord(host.state);
     return {
         path,
-        auth: url.searchParams.get("auth") || "",
+        auth,
         view,
         settingsSection,
         previewId: url.searchParams.get("preview") || "",

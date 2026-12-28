@@ -117,7 +117,15 @@ function FileRow({
     const Row = grid ? "li" : "tr";
     const Cell = grid ? "div" : "td";
     const folder = item.type === "folder";
-    const location = ["My Files", ...(item.parent_names || [])].join(" / ");
+    // A visitor's path starts at the shared folder, never above it.
+    const folders = item.parent_names || [];
+    const location = (
+        !isPublic
+            ? ["My Files", ...folders]
+            : folders.length
+              ? folders
+              : ["Shared Files"]
+    ).join(" / ");
     const starred = !isStarred && item.starred;
     const thumbnail = (
         <FileThumbnail

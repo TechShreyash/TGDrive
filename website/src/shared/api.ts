@@ -181,6 +181,20 @@ function nodeParams(query: Partial<NodeQuery> & { auth?: string; q?: string }) {
         ),
     );
 }
+function searchParams(
+    query: string,
+    offset: number,
+    sort: "name" | "date" | "size",
+    order?: "asc" | "desc",
+) {
+    return new URLSearchParams({
+        q: query,
+        offset: String(offset),
+        limit: "100",
+        sort,
+        ...(order ? { order } : {}),
+    });
+}
 export interface TransferHistoryContext {
     exclude_folders?: string[];
     offset?: number;
@@ -596,16 +610,26 @@ export const api = {
         signal?: AbortSignal,
         order?: "asc" | "desc",
     ) => {
-        const params = new URLSearchParams({
-            q: query,
-            offset: String(offset),
-            limit: "100",
-            sort,
-            ...(order ? { order } : {}),
-        });
+        const params = searchParams(query, offset, sort, order);
         return request<SearchResults>("/api/v1/search?" + params, undefined, {
             signal,
         });
+    },
+    sharedSearch: (
+        query: string,
+        offset: number,
+        sort: "name" | "date" | "size",
+        auth: string,
+        signal?: AbortSignal,
+        order?: "asc" | "desc",
+    ) => {
+        const params = searchParams(query, offset, sort, order);
+        params.set("auth", auth);
+        return request<SearchResults>(
+            "/api/v1/shared/search?" + params,
+            undefined,
+            { signal, notifySessionExpiry: false },
+        );
     },
     folder: (path: string, name: string) =>
         request<CreatedFolder>("/api/v1/folders", { path, name }),
@@ -627,6 +651,19 @@ export const api = {
                 allow_public_exposure,
             }),
         ),
+    /** How many active links moving these items to Trash would revoke. */
+    activeLinks: async (paths: string[]) => {
+        let active_links = 0;
+        await inParts(paths, async (part) => {
+            const found = await request<{ active_links: number }>(
+                "/api/v1/nodes/active-links",
+                { paths: part },
+            );
+            active_links += found.active_links;
+            return {};
+        });
+        return { active_links };
+    },
     move: (
         paths: string[],
         destination: string,
@@ -656,6 +693,22 @@ export const api = {
         } while (cursor);
         return { shares };
     },
+    /** The active Download Link of a file that lasts longest. */
+    downloadLink: (path: string, signal?: AbortSignal) =>
+        request<{ link: Share | null; password_link: boolean }>(
+            "/api/v1/download-links?" + new URLSearchParams({ path }),
+            undefined,
+            { signal },
+        ),
+    createDownloadLink: (
+        path: string,
+        expires_in_days: number | null,
+        expires_at?: string,
+    ) =>
+        request<{ id: string; url: string; expires_at: string | null }>(
+            "/api/v1/download-links",
+            { path, expires_in_days, expires_at, new: true },
+        ),
     shareLink: (path: string, share_id?: string) =>
         request<{
             auth: string;

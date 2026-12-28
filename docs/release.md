@@ -17,6 +17,7 @@ See the [owner approval rules](../AGENTS.md#owner-approval-rules).
 - [Verify a downloaded source archive](#verify-a-downloaded-source-archive)
 - [Fresh-install smoke checks](#fresh-install-smoke-checks)
 - [Owner-run device checklist](#owner-run-device-checklist)
+- [Owner-run sharing checklist](#owner-run-sharing-checklist)
 - [Owner-run transfers and staging checklist](#owner-run-transfers-and-staging-checklist)
 - [Owner-run bot import checklist](#owner-run-bot-import-checklist)
 - [Upgrade notes](#upgrade-notes)
@@ -207,6 +208,30 @@ physical devices:
   state, **Move** / **New Folder**, viewer controls, and regeneration progress
   status.
 
+## Owner-run sharing checklist
+
+Automated tests cannot verify Safari's clipboard and cookie rules, real download
+managers, or your proxy. Before promoting a release to `main`, check these over
+production HTTPS with disposable files, on iPhone and Mac Safari, Chrome,
+Firefox and Edge:
+
+- [ ] **One-tap copying:** copy a **Share Link**, **Embed Link** and **Download
+  Link** from **Shared Links**, and create one from **Copy Download Link**. Each
+  must reach the clipboard on the first tap. When a browser refuses, TGDrive
+  shows the address to copy by hand.
+- [ ] **Passwords:** unlock a protected link on its page and in an embed on
+  another website. Check Safari both before and after 26.2. Where the embed
+  can't stay unlocked, **Open in a new tab** must work.
+- [ ] **Downloads:** download through both link kinds, then pause and resume a
+  **Download Link** in a download manager and compare the checksum.
+- [ ] **Expiry and revocation:** let a link expire, and revoke another, while a
+  video plays and a file downloads. New requests must be refused with the shared
+  unavailable message.
+- [ ] **Visitor search on a phone:** open a shared folder signed out, search for
+  something in a subfolder, open it and go back to the results.
+- [ ] **Search engines:** confirm `X-Robots-Tag: noindex` reaches the browser
+  through your proxy on the home page, a shared page and a downloaded file.
+
 ## Owner-run transfers and staging checklist
 
 Automated tests and synthetic browser checks cannot verify real Telegram throughput, live container restarts, or sustained staging pressure. Before promoting a release to `main`, check these against a disposable staging installation:
@@ -250,6 +275,14 @@ need to change anything.
   v2.3.
 
 ### Upgrading to v2.3
+
+#### Links
+
+Links you already sent keep working. **Shared Links** now lists **Share Links**
+and **Download Links** in separate tabs. New Download Links still expire after
+1 day unless you choose another expiry.
+
+#### Thumbnails, posters and storyboards
 
 TGDrive v2.3 stores **Thumbnails**, **Posters**, and **Storyboards** as
 encrypted Telegram documents (copied to the **Channel Replica** when enabled)

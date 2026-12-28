@@ -109,7 +109,8 @@ def test_released_backup_restores_every_record(tmp_path, server, version, kind):
         [trashed] = store.list_trash().values()
         assert trashed["name"] == "old draft.txt"
         assert store.authorize_file(path, sample["share"])
-        assert store.list_shares()[0]["label"] == "Research team"
+        [link] = store.list_shares()
+        assert (link["label"], link["kind"]) == ("Research team", "share")
         found = store.search_page("SPLIT")["items"]
         assert [row["name"] for row in found] == ["split.bin"]
         # The restored drive is a normal one, not read-only history.

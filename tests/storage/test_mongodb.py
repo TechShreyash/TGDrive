@@ -1169,6 +1169,90 @@ def test_shared_file_lookup_revalidates_scope_password_and_expiry(
     assert backend.db.shares.count_documents({}) == 1
 
 
+@pytest.mark.parametrize("few", [0, 5000])
+def test_shared_search_stays_inside_the_share_across_folder_batches(
+    store, monkeypatch, few
+):
+    """It gives the same answer from the matching words and from the folders."""
+    listings = "tgdrive.storage.catalog_listings"
+    monkeypatch.setattr("tgdrive.storage.catalog_common.BATCH_SIZE", 2)
+    monkeypatch.setattr(f"{listings}._SHARED_FOLDER_BATCH", 2)
+    monkeypatch.setattr(f"{listings}._FEW_MATCHES", few)
+    store.add_file("/", "clip outside.mp4", 1, 1)
+    shared = path(store.create_folder("/", "Shared"))
+    for index in range(5):
+        season = path(store.create_folder(shared, f"Season {index}"))
+        extras = path(store.create_folder(season, "Extras"))
+        store.add_file(extras, f"clip {index}.mp4", index + 2, 1)
+        if index == 4:
+            store.set_trashed(season, True)
+    token = store.create_share(shared)
+    first = store.search_page("clip", limit=3, share_token=token)
+    rest = store.search_page("clip", limit=3, offset=3, share_token=token)
+    assert (first["total"], first["capped"]) == (4, False)
+    assert {
+        row["name"]: row["parent_names"] for row in first["items"] + rest["items"]
+    } == {
+        f"clip {index}.mp4": ["Shared", f"Season {index}", "Extras"]
+        for index in range(4)
+    }
+    assert store.search_page("clip 0", share_token=token)["total"] == 1
+    assert store.search_page("_", share_token=token)["total"] == 0
+    # Above the limit, the first names of all folders are among the results.
+    monkeypatch.setattr(f"{listings}.MAX_SEARCH_MATCHES", 2)
+    most = store.search_page("clip", sort="name", order="asc", share_token=token)
+    assert (most["total"], most["capped"]) == (2, True)
+    assert [row["name"] for row in most["items"]] == ["clip 0.mp4", "clip 1.mp4"]
+
+
+def test_shared_search_reads_only_the_shared_folder_or_the_few_matches(store):
+    """The size of the rest of the drive must not decide what a visitor costs."""
+    from tgdrive.storage.portable_catalog import PortableCatalog
+
+    db = store.backend.db
+    shared, private = (store.create_folder("/", name) for name in ("Shared", "Private"))
+
+    def add(parent, word, count):
+        db.nodes.insert_many(
+            PortableCatalog.node_document(
+                f"{word}-{parent['id']}-{index}",
+                parent["id"],
+                f"{word} {index}.jpg",
+                "file",
+                message_id=index + 1,
+                size=1,
+                upload_date=datetime(2020, 1, 1, tzinfo=UTC).isoformat(),
+            )
+            for index in range(count)
+        )
+
+    add(private, "scan", 20_000)
+    add(shared, "scan", 200)
+    add(shared, "other", 1_800)
+    add(shared, "unique", 1)
+    token = store.create_share(path(shared))
+
+    def documents_read(query):
+        """How many documents one search loads, and how many it finds."""
+        db.system.profile.drop()
+        db.command("profile", 2)
+        try:
+            found = store.search_page(query, limit=50, share_token=token)["total"]
+        finally:
+            db.command("profile", 0)
+        reads = db.system.profile.find({"ns": f"{db.name}.nodes"})
+        return sum(row.get("docsExamined", 0) for row in reads), found
+
+    read, found = documents_read("scan")
+    assert found == 200 and 200 <= read <= 2_500
+    read, found = documents_read("unique")
+    assert found == 1 and 1 <= read <= 50
+    read, found = documents_read("scan unique")
+    assert found == 0 and read <= 50
+    read, found = documents_read("absent")
+    assert found == 0 and read <= 50
+
+
 def test_share_opens_concurrently_deduplicate_and_restore_legacy_counts(store, backend):
     from concurrent.futures import ThreadPoolExecutor
 

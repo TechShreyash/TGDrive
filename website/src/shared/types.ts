@@ -25,6 +25,7 @@ export interface Directory {
     name?: string;
     read_only?: boolean;
     breadcrumbs?: Breadcrumb[];
+    share_home?: string;
     contents: Record<string, DriveItem>;
 }
 export type NodeType = "folder" | "media" | "docs" | "audio" | "other";
@@ -47,6 +48,12 @@ export interface NodePage {
     folder?: DriveItem & { breadcrumbs: Breadcrumb[] };
     index?: number;
     share_home?: string;
+}
+/** A page opened with a link's credential: a shared folder or a search of it. */
+export function isSharedPage(path: string, auth: string): boolean {
+    return (
+        path.startsWith("/share_") || (path.startsWith("/search_") && !!auth)
+    );
 }
 /** Short link to an item: its own ID, independent of folder depth. */
 export function itemLink(path: string): string {
@@ -209,6 +216,7 @@ export interface UploadSnapshot {
     checksums?: { offset: number; size: number; sha256: string }[];
 }
 export interface Share {
+    kind?: "share" | "download";
     label?: string;
     id?: string;
     node_id?: string;
@@ -654,6 +662,8 @@ export interface SearchResults {
     total?: number;
     /** More than 1,000 names matched; only the first 1,000 are ranked. */
     capped?: boolean;
+    /** The shared folder that a visitor's search covered. */
+    share_home?: string;
 }
 
 /** A shared unit keeps precise progress counters compact in narrow columns. */

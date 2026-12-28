@@ -88,7 +88,8 @@ def test_marked_next_retry_and_cross_page_bulk_selection(server, desktop, view, 
     expect(page.get_by_text("2 selected", exact=True)).to_be_visible()
     assert page_requests[-1] == {"sort": ["name"], "order": ["asc"], "limit": ["100"]}
 
-    page.get_by_role("button", name=action, exact=True).click()
+    with page.expect_response("**/api/v1/nodes/bulk"):
+        page.get_by_role("button", name=action, exact=True).click()
     assert bulk == [
         {
             "action": action.lower(),

@@ -19,7 +19,7 @@ Open **⋯** next to a file or folder for actions like **Rename**, **Move**, or 
 | To… | Do this |
 | --- | --- |
 | Make a folder | **New → New Folder**. In **Move** or the **Bot imports** folder picker, you can also create a subfolder inline with **New Folder** without leaving the picker. |
-| Move items | Choose **Move**, pick a destination, then choose **Move Here**. A long folder list has a filter above it. TGDrive asks before moving items into a shared folder if the move will give others access. |
+| Move items | Choose **Move**, pick a destination, then choose **Move Here**. A long folder list has a filter above it. TGDrive asks first if a link to the destination folder, or a folder above it, would give people access they don't already have. |
 | Find something you just used | Open **Recent**. From the file menu, choose **Show in Folder** to see where it is. |
 | Keep something handy | Choose **Add to Starred**. Find it in **Starred** in the sidebar. |
 
@@ -96,8 +96,8 @@ Follow the job in **Transfers**. It can finish with the tab closed while TGDrive
 
 ## Trash and permanent deletion
 
-- **Move to Trash** revokes share links for the item and everything inside it. Choose **Undo** in the notice to restore the item. Its share links stay revoked.
-- **Restore** brings the item back. Create a new share link if you want to share it again.
+- **Move to Trash** revokes every Share Link and Download Link for the item and everything inside it. If any are still active, TGDrive shows how many and asks first. Choose **Undo** in the notice to restore the item. Its links stay revoked.
+- **Restore** brings the item back without its old links. Create a new link if you want to share it again.
 - **Empty Trash** counts every item in Trash and asks you to confirm before it deletes them permanently.
 - **Delete permanently** removes the item from TGDrive. If the job fails, check **View Failed Items** before retrying.
 

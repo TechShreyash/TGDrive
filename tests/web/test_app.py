@@ -1861,6 +1861,9 @@ def test_drive_mode_seam_resolves_precedence_and_consistent_route_admission(
         response = client.post(denied, json={"path": "/file"})
         assert response.status_code == 409
         assert response.json()["code"] == "RECOVERY_REQUIRED"
+    for shared in ("/api/v1/shared/nodes", "/api/v1/shared/search"):
+        paused = client.get(shared, params={"auth": "token", "q": "photo"})
+        assert paused.status_code == 409, shared
     location_denied = client.post(
         "/api/v1/transfers/location", json={"destination": "/"}
     )

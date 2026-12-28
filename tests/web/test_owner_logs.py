@@ -151,6 +151,37 @@ def test_log_records_share_outcomes_without_private_details(app_client):
         assert private not in logs.text
 
 
+def test_log_records_new_links_from_every_route_but_not_reused_links(app_client):
+    client, store, _, _ = app_client
+    login(client)
+    file = store.add_file("/", "private-brief.pdf", 12, 42)
+    folder = store.create_folder("/", "private-folder")
+    path = "/" + file["id"]
+
+    def summaries():
+        logs = client.get("/api/v1/logs")
+        for private in ("private-", file["id"], folder["id"]):
+            assert private not in logs.text
+        return [event["summary"] for event in logs.json()["events"]]
+
+    for route, target in (
+        ("/api/v1/download-links", path),
+        ("/api/getFileShareAuth", path),
+        ("/api/getFolderShareAuth", "/" + folder["id"]),
+    ):
+        before = len(summaries())
+        assert client.post(route, json={"path": target}).status_code == 200
+        assert summaries()[: len(summaries()) - before] == ["A share link was created."]
+
+    before = summaries()
+    assert client.post("/api/v1/download-links", json={"path": path}).status_code == 200
+    assert summaries() == before
+
+    missing = client.post("/api/v1/download-links", json={"path": "/unknown-item"})
+    assert missing.status_code == 404
+    assert summaries()[0] == "A share link could not be created."
+
+
 def test_refused_sign_ins_are_counted_without_addresses(app_client):
     client, _, _, _ = app_client
     for _ in range(3):

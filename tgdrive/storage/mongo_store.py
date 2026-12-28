@@ -36,7 +36,7 @@ from tgdrive.storage.catalog_listings import (
 )
 from tgdrive.storage.catalog_progress import CatalogProgressDomain
 from tgdrive.storage.catalog_session import CatalogSession
-from tgdrive.storage.catalog_shares import CatalogShareDomain
+from tgdrive.storage.catalog_shares import CatalogShareDomain, DownloadLinkState
 from tgdrive.storage.catalog_totals import CatalogTotals
 from tgdrive.storage.catalog_tree import _UNSET as _PREVIEW_UNSET
 from tgdrive.storage.catalog_tree import CatalogTreeDomain
@@ -51,6 +51,7 @@ from tgdrive.storage.store import (
     MAX_NAME_LENGTH,
     ROOT_ID,
     SCHEMA_VERSION,
+    ShareKind,
     _strict_int,
     _validate_channel_id,
     _validate_id,
@@ -554,6 +555,8 @@ class MongoStore:
         sort="name",
         order=None,
         include_trashed=False,
+        share_token=None,
+        share_unlock=None,
     ):
         return self._listings.search_page(
             query,
@@ -562,6 +565,8 @@ class MongoStore:
             sort=sort,
             order=order,
             include_trashed=include_trashed,
+            share_token=share_token,
+            share_unlock=share_unlock,
         )
 
     # ------------------------------------------------------ messages/delete
@@ -589,6 +594,7 @@ class MongoStore:
         label="",
         replace_existing=False,
         password_hash=None,
+        kind: ShareKind = "share",
     ):
         return self.create_share_record(
             path,
@@ -597,6 +603,7 @@ class MongoStore:
             label=label,
             replace_existing=replace_existing,
             password_hash=password_hash,
+            kind=kind,
         )[0]
 
     def create_share_record(self, path, **options) -> tuple[str, dict[str, Any]]:
@@ -610,6 +617,18 @@ class MongoStore:
     def is_public(self, *paths: str) -> bool:
         """Whether an active link covers any of these folders."""
         return self._shares.is_public(*paths)
+
+    def move_adds_access(self, paths: list[str], destination: str) -> bool:
+        """Whether an active link would cover an item it did not cover before."""
+        return self._shares.move_adds_access(paths, destination)
+
+    def count_active_links(self, paths: list[str]) -> int:
+        """Active links to these items or anything inside them."""
+        return self._shares.count_active_links(paths)
+
+    def download_link(self, path, *, token_factory) -> DownloadLinkState:
+        """The file's Download Link that lasts longest, and its password notice."""
+        return self._shares.download_link(path, token_factory=token_factory)
 
     def mark_shared(self, items):
         """Add ``shared`` to the listed items that an active link covers."""

@@ -1348,7 +1348,28 @@ is closed after completion or cancellation.
 See the [operator guide](backup-recovery.md#interruptions) for retry,
 credential replacement and key custody.
 
-### Shared-link identity and re-copying
+### Link kinds, identity and re-copying
+
+Every link is a **Share Link** or a **Download Link**. Records from before v2.3
+have no kind, so TGDrive sorts them when it reads them: a link to a file, labelled
+exactly `Download link` and without a password, is a Download Link. Every other
+link is a Share Link. New Download Links get that label too, and listings leave it
+out. A link that this rule would sort wrongly stores its `kind`, when it is created
+or when an edit changes its label or password. Renaming a link therefore never
+changes its kind. No migration runs, and both kinds open at both
+addresses, so links already sent keep working.
+
+A link with a password is always a Share Link. The kind only decides where the
+owner finds a link and which address TGDrive copies. Access checks don't look at
+it: scope, expiry, password and revocation work the same for both.
+
+A visitor's search first reads the link, the shared folder's location and every
+visible folder below it, one request per level. It then looks for matches only in
+those folders. If the whole drive has more than 5,000 matches for the longest word,
+it reads the shared folders; otherwise it reads those few matches. So a search never
+reads much more than the smaller of the two. Everything comes from one MongoDB snapshot, so a move or Trash that
+happens meanwhile can't mix two states. Matches elsewhere in the drive neither use
+up the 1,000-match limit nor change how many requests a search needs.
 
 Shares resolve stable item IDs and current scope, so explicit links survive
 moves/renames. Owner listings include expired links; access and exposure warnings

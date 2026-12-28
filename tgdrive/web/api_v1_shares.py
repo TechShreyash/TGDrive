@@ -4,27 +4,30 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlencode
 
+import pymongo
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, StrictBool
+from pymongo.errors import PyMongoError
 
 from tgdrive.core.errors import NotDirectoryError, NotFoundError, TrashedItemError
 from tgdrive.core.errors import ValidationError as DriveValidationError
 from tgdrive.core.runtime import drive_admission
-from tgdrive.core.security import LoginLimiter, verify_password
+from tgdrive.core.security import LoginLimiter, client_group, verify_password
 from tgdrive.observability.log_descriptions import SystemOperation
-from tgdrive.observability.owner_logs_api import log_operation
+from tgdrive.observability.owner_logs_api import log_operation, skip_operation_log
 from tgdrive.storage.catalog_common import MAX_CURSOR_LENGTH
 from tgdrive.storage.catalog_shares import ShareDenied
 from tgdrive.storage.demo_files import annotate, check_path
 from tgdrive.storage.mongo_store import MongoStore
-from tgdrive.storage.store import ROOT_ID
+from tgdrive.storage.store import MAX_NAME_LENGTH, ROOT_ID
 from tgdrive.web.admission import enforce_share_mutation_admission
-from tgdrive.web.api_v1_catalog import folder_page
+from tgdrive.web.api_v1_catalog import SEARCH_PAGE_SIZES, folder_page
 from tgdrive.web.archive_api import ArchivePassword
 from tgdrive.web.context import WebContext
 from tgdrive.web.share_links import (
@@ -45,6 +48,12 @@ UNLOCK_WAIT_SECONDS = 2.0
 UNLOCK_QUEUE = 8
 # "Download link" gives an existing link again only if it stays valid this long.
 DOWNLOAD_LINK_MIN_LEFT = timedelta(hours=12)
+# A visitor's search can read many folders. Only a few run at a time, so the owner
+# hardly notices them, and one visitor can neither fill every place nor ask forever.
+MAX_VISITOR_SEARCHES = 4
+MAX_SEARCHES_EACH = 2
+SEARCHES_PER_VISITOR = 120
+VISITOR_SEARCH_SECONDS = 10
 
 
 class ShareCreate(BaseModel):
@@ -53,6 +62,14 @@ class ShareCreate(BaseModel):
     expires_at: datetime | None = None
     label: str = Field(default="", max_length=80)
     password: ArchivePassword | None = None
+
+
+class DownloadLinkCreate(BaseModel):
+    path: str = Field(min_length=1)
+    # Used only when a link is created. An omitted expiry means one day.
+    expires_in_days: int | None = Field(default=1, ge=1, le=3650)
+    expires_at: datetime | None = None
+    new: StrictBool = False
 
 
 class RevokeShare(BaseModel):
@@ -81,6 +98,19 @@ class ShareUnlock(BaseModel):
     embedded: bool = False
 
 
+def chosen_expiry(payload: ShareCreate | DownloadLinkCreate) -> str | None:
+    if payload.expires_at:
+        return payload.expires_at.isoformat()
+    if payload.expires_in_days:
+        return (datetime.now(UTC) + timedelta(days=payload.expires_in_days)).isoformat()
+    return None
+
+
+def item_address(path: str) -> str:
+    """The item's own address, which stays right after its folder moves."""
+    return "/" + path.rstrip("/").rsplit("/", 1)[-1]
+
+
 def build_shares_router(context: WebContext) -> APIRouter:
     router = APIRouter()
     settings = context.settings
@@ -90,9 +120,17 @@ def build_shares_router(context: WebContext) -> APIRouter:
     unlock_queue = asyncio.Semaphore(UNLOCK_QUEUE)
     visitor_opens = LoginLimiter(OPENS_PER_VISITOR, 60)
     link_opens = LoginLimiter(OPENS_PER_LINK, 60)
+    visitor_searches = LoginLimiter(SEARCHES_PER_VISITOR, 60)
+    searching: Counter[str] = Counter()  # Running searches of each visitor.
 
     def describe(value: dict[str, object]) -> dict[str, object]:
         return annotate(value) if settings.demo_mode else value
+
+    def require_shared_access(request: Request) -> None:
+        if drive_admission(
+            context.runtime(request), check_replica=False
+        ).blocks_media_and_shares:
+            raise HTTPException(409, "Shared access is paused until recovery completes")
 
     @router.get("/api/v1/shared/nodes")
     async def shared_nodes(
@@ -110,10 +148,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
     ) -> dict[str, object]:
         """A paged folder listing inside a share, authorized by its token."""
         response.headers["Cache-Control"] = "private, no-store"
-        if drive_admission(
-            context.runtime(request), check_replica=False
-        ).blocks_media_and_shares:
-            raise HTTPException(409, "Shared access is paused until recovery completes")
+        require_shared_access(request)
         try:
             page = await folder_page(
                 context,
@@ -132,6 +167,72 @@ def build_shares_router(context: WebContext) -> APIRouter:
         except ShareDenied, NotFoundError, NotDirectoryError, TrashedItemError:
             # One answer for "no such folder" and "not shared": IDs stay secret.
             raise HTTPException(403, "Invalid share link") from None
+        return describe(page)
+
+    @router.get("/api/v1/shared/search", response_model=None)
+    async def search_shared_folder(
+        request: Request,
+        response: Response,
+        auth: str = Query(min_length=1, max_length=512),
+        q: str = Query(min_length=1, max_length=MAX_NAME_LENGTH),
+        offset: int = Query(default=0, ge=0),
+        limit: int = 50,
+        sort: Literal["name", "date", "size"] = "name",
+        order: Literal["asc", "desc"] | None = None,
+    ) -> dict[str, object] | JSONResponse:
+        """Search a whole shared folder, authorized by its token."""
+        response.headers["Cache-Control"] = "private, no-store"
+        require_shared_access(request)
+        if limit not in SEARCH_PAGE_SIZES:
+            raise HTTPException(422, "Results per page must be 25, 50 or 100")
+        visitor = client_group(request.client.host if request.client else "unknown")
+        decision = visitor_searches.check(visitor)
+        if (
+            not decision.allowed
+            or searching.total() >= MAX_VISITOR_SEARCHES
+            or searching[visitor] >= MAX_SEARCHES_EACH
+        ):
+            raise HTTPException(
+                429,
+                "Search is busy. Try again shortly.",
+                headers={"Retry-After": str(max(1, decision.retry_after))},
+            )
+        visitor_searches.failure(visitor)
+
+        def search() -> dict[str, object]:
+            with pymongo.timeout(VISITOR_SEARCH_SECONDS):
+                return context.store(request).search_page(
+                    q,
+                    offset=offset,
+                    limit=limit,
+                    sort=sort,
+                    order=order,
+                    share_token=auth,
+                    share_unlock=share_unlock(request, settings, auth),
+                )
+
+        searching[visitor] += 1
+        try:
+            page = await asyncio.to_thread(search)
+        except DriveValidationError as error:
+            raise HTTPException(422, str(error)) from None
+        except ShareDenied, NotFoundError:
+            raise HTTPException(403, "Invalid share link") from None
+        except PyMongoError as error:
+            if not error.timeout:
+                raise
+            return JSONResponse(
+                {
+                    "code": "SEARCH_TOO_SLOW",
+                    "detail": "This search took too long. Try a longer name.",
+                },
+                status_code=503,
+                headers={"Cache-Control": "private, no-store"},
+            )
+        finally:
+            searching[visitor] -= 1
+            if not searching[visitor]:
+                del searching[visitor]
         return describe(page)
 
     @router.post("/api/v1/shared/opens", status_code=204)
@@ -288,6 +389,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
             return {
                 "auth": token_factory(settings)(str(row["id"])),
                 "id": row["id"],
+                "kind": row["kind"],
                 "path": row["path"],
                 "type": row["type"],
                 "node_id": row["node_id"],
@@ -315,15 +417,7 @@ def build_shares_router(context: WebContext) -> APIRouter:
             if payload.password is not None
             else None
         )
-        expires = (
-            payload.expires_at.isoformat()
-            if payload.expires_at
-            else (
-                datetime.now(UTC) + timedelta(days=payload.expires_in_days)
-            ).isoformat()
-            if payload.expires_in_days
-            else None
-        )
+        expires = chosen_expiry(payload)
 
         def create() -> dict[str, object]:
             token, row = store.create_share_record(
@@ -375,39 +469,59 @@ def build_shares_router(context: WebContext) -> APIRouter:
         )
         return {"status": "ok"}
 
-    @router.post("/api/v1/download-links", dependencies=admin)
-    async def download_link(payload: RevokeShare, request: Request) -> Response:
+    @router.get("/api/v1/download-links", dependencies=admin)
+    async def file_download_link(
+        request: Request, response: Response, path: str = Query(min_length=1)
+    ) -> dict[str, object]:
+        """The active Download Link of one file, without its address."""
+        response.headers["Cache-Control"] = "no-store"
+
+        state = await asyncio.to_thread(
+            context.store(request).download_link,
+            item_address(path),
+            token_factory=token_factory(settings),
+        )
+        return dict(state)
+
+    @router.post(
+        "/api/v1/download-links",
+        dependencies=[
+            *admin,
+            Depends(log_operation(SystemOperation.SHARE_CREATE), scope="function"),
+        ],
+    )
+    async def download_link(payload: DownloadLinkCreate, request: Request) -> Response:
         def create_or_reuse() -> dict[str, object]:
             store = context.store(request)
-            if not payload.path:
-                raise HTTPException(422, "An item path is required.")
-            path = store.resolve_id(payload.path.rstrip("/").rsplit("/", 1)[-1])
-            store.get_file(path)
             factory = token_factory(settings)
+            address = item_address(payload.path)
+            link = store.download_link(address, token_factory=factory)["link"]
             lasting = (datetime.now(UTC) + DOWNLOAD_LINK_MIN_LEFT).isoformat()
-            for row in store.list_shares(path, token_factory=factory):
-                if (
-                    row["label"] == "Download link"
-                    and row["copyable"]
-                    and not row["password_required"]
-                    and (row["expires_at"] is None or row["expires_at"] > lasting)
-                ):
-                    token, expires = factory(row["id"]), row["expires_at"]
-                    break
+            if (
+                link is not None
+                and not payload.new
+                and (link["expires_at"] is None or link["expires_at"] > lasting)
+            ):
+                skip_operation_log(request)
+                token = factory(link["id"])
             else:
-                expires = (datetime.now(UTC) + timedelta(days=1)).isoformat()
-                token = store.create_share(
-                    path,
-                    expires_at=expires,
+                token, link = store.create_share_record(
+                    address,
+                    expires_at=chosen_expiry(payload),
                     token_factory=factory,
-                    label="Download link",
+                    kind="download",
                 )
             url = (
                 str(request.base_url).rstrip("/")
                 + "/file?"
-                + urlencode({"path": path, "auth": token, "download": "1"})
+                + urlencode({"path": link["path"], "auth": token, "download": "1"})
             )
-            return {"url": url, "expires_at": expires, "path": path}
+            return {
+                "id": link["id"],
+                "url": url,
+                "expires_at": link["expires_at"],
+                "path": link["path"],
+            }
 
         return JSONResponse(
             await asyncio.to_thread(create_or_reuse),

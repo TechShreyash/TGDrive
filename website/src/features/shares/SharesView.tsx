@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PasswordInput, Tooltip } from "@mantine/core";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
 import {
     Link,
     LockKeyhole,
@@ -13,6 +14,7 @@ import {
     Code,
 } from "lucide-react";
 import { api, errorMessage, request } from "../../shared/api";
+import { copyText } from "../../shared/clipboard";
 import { useManualRefresh } from "../../shared/useManualRefresh";
 import { useTimezone } from "../../shared/useTimezone";
 import {
@@ -25,7 +27,7 @@ import {
 } from "../../shared/types";
 import { FileIcon, Spinner, ErrorNotice, Modal } from "../../shared/components";
 import { embedUrl } from "./embedLinks";
-import { shareExpired, shareUrl } from "./shareLinks";
+import { downloadUrl, shareExpired, shareUrl } from "./shareLinks";
 import "./SharesView.css";
 
 export function shareCopyIssue(share: Share) {
@@ -82,6 +84,14 @@ export async function currentShareLocation(
     }
     return (await api.shares(signal)).shares.find((row) => row.id === share.id);
 }
+type LinkKind = NonNullable<Share["kind"]>;
+const KINDS = [
+    { kind: "share", name: "Share Link" },
+    { kind: "download", name: "Download Link" },
+] as const;
+const kindName = (kind: LinkKind) =>
+    kind === "download" ? "Download Link" : "Share Link";
+
 export default function SharesView({
     refresh,
     onError,
@@ -107,9 +117,10 @@ export default function SharesView({
     const [filter, setFilter] = useState<"active" | "expired" | "all">(
         "active",
     );
+    const [kind, setKind] = useState<LinkKind>("share");
     const { timezone } = useTimezone();
     const [limit, setLimit] = useState(SHARES_PAGE);
-    useEffect(() => setLimit(SHARES_PAGE), [filter, query]);
+    useEffect(() => setLimit(SHARES_PAGE), [filter, kind, query]);
     const list = useRef<HTMLUListElement>(null);
     const generation = useRef(0);
     const filterControls = useRef<HTMLDivElement>(null);
@@ -130,7 +141,7 @@ export default function SharesView({
     const [revokeError, setRevokeError] = useState("");
     const [manualLink, setManualLink] = useState<{
         url: string;
-        embed: boolean;
+        name: string;
     } | null>(null);
     const [editing, setEditing] = useState<Share | null>(null);
     const [locatingId, setLocatingId] = useState<string>();
@@ -202,7 +213,10 @@ export default function SharesView({
             .normalize("NFC")
             .toLocaleLowerCase()
             .includes(normalizedQuery);
-    const matching = shares.filter(matchesQuery);
+    const matches = shares.filter(matchesQuery);
+    const ofKind = (wanted: LinkKind) =>
+        matches.filter((share) => (share.kind ?? "share") === wanted);
+    const matching = ofKind(kind);
     const active = matching.filter((share) => !shareExpired(share));
     const expired = matching.filter(shareExpired);
     const visible = (
@@ -249,20 +263,26 @@ export default function SharesView({
         if (issue) return;
         setBusy({ id: share.id!, action: embed ? "embed" : "copy" });
         setCopied("");
-        try {
-            const result = await api.shareLink(share.path, share.id);
+        const address = api.shareLink(share.path, share.id).then((result) => {
+            if (share.kind === "download")
+                return downloadUrl(result.auth, result.node_id);
             const link = shareUrl(
                 result.auth,
                 result.node_id,
                 result.type === "folder",
             );
-            const url = embed ? embedUrl(link) : link;
-            try {
-                await navigator.clipboard.writeText(url);
+            return embed ? embedUrl(link) : link;
+        });
+        try {
+            if (await copyText(address))
                 setCopied((embed ? "embed:" : "") + share.id!);
-            } catch {
-                setManualLink({ url, embed });
-            }
+            else
+                setManualLink({
+                    url: await address,
+                    name: embed
+                        ? "Embed Link"
+                        : kindName(share.kind ?? "share"),
+                });
         } catch (cause) {
             onError(errorMessage(cause));
         } finally {
@@ -297,675 +317,719 @@ export default function SharesView({
         (share) => share.id === copied || "embed:" + share.id === copied,
     );
     return (
-        <div className="shares-page" aria-busy={loading || refreshing}>
-            <div className="shares-toolbar">
-                <div
-                    className="shares-filters"
-                    ref={filterControls}
-                    role="group"
-                    aria-label="Filter Shared Links"
-                >
-                    {(["active", "expired", "all"] as const).map((value) => (
-                        <button
-                            key={value}
-                            ref={value === "all" ? allFilter : undefined}
-                            className="text-button"
-                            aria-pressed={filter === value}
-                            onClick={() => setFilter(value)}
-                        >
-                            {
-                                {
-                                    active: "Active",
-                                    expired: "Expired",
-                                    all: "All",
-                                }[value]
-                            }
-                            <span>
-                                {value === "all"
-                                    ? matching.length
-                                    : value === "active"
-                                      ? active.length
-                                      : expired.length}
-                            </span>
-                        </button>
-                    ))}
-                </div>
-                <button
-                    className="icon-button"
-                    aria-label="Refresh Shared Links"
-                    title="Refresh"
-                    disabled={loading || refreshing}
-                    onClick={() => void refreshShares()}
-                >
-                    {refreshing ? <Spinner /> : <RefreshCw size={18} />}
-                </button>
-            </div>
-            {error && (
-                <div className="page-load-error">
-                    <ErrorNotice message={error} />
+        <Tabs
+            className="shares-page"
+            data-kind={kind}
+            value={kind}
+            onValueChange={(value) => {
+                if (value) setKind(value as LinkKind);
+            }}
+            aria-busy={loading || refreshing}
+        >
+            <TabsList className="shares-kinds" aria-label="Link kinds">
+                {KINDS.map((entry) => (
+                    <TabsTab key={entry.kind} value={entry.kind}>
+                        {entry.name}s <span>{ofKind(entry.kind).length}</span>
+                    </TabsTab>
+                ))}
+            </TabsList>
+            <TabsPanel value={kind}>
+                <div className="shares-toolbar">
+                    <div
+                        className="shares-filters"
+                        ref={filterControls}
+                        role="group"
+                        aria-label="Filter Shared Links"
+                    >
+                        {(["active", "expired", "all"] as const).map(
+                            (value) => (
+                                <button
+                                    key={value}
+                                    ref={
+                                        value === "all" ? allFilter : undefined
+                                    }
+                                    className="text-button"
+                                    aria-pressed={filter === value}
+                                    onClick={() => setFilter(value)}
+                                >
+                                    {
+                                        {
+                                            active: "Active",
+                                            expired: "Expired",
+                                            all: "All",
+                                        }[value]
+                                    }
+                                    <span>
+                                        {value === "all"
+                                            ? matching.length
+                                            : value === "active"
+                                              ? active.length
+                                              : expired.length}
+                                    </span>
+                                </button>
+                            ),
+                        )}
+                    </div>
                     <button
-                        className="secondary-button"
-                        disabled={refreshing}
+                        className="icon-button"
+                        aria-label="Refresh Shared Links"
+                        title="Refresh"
+                        disabled={loading || refreshing}
                         onClick={() => void refreshShares()}
                     >
-                        {refreshing && <Spinner />} Try Again
+                        {refreshing ? <Spinner /> : <RefreshCw size={18} />}
                     </button>
                 </div>
-            )}
-            {loading && !shares.length ? (
-                <div
-                    className="share-skeleton-list"
-                    role="status"
-                    aria-label="Loading shared links"
-                >
-                    <span className="sr-only">Loading shared links…</span>
-                    {Array.from({ length: 4 }, (_, i) => (
-                        <div
-                            key={i}
-                            className="share-skeleton-row"
-                            aria-hidden="true"
-                        >
-                            <span className="share-skeleton-icon skeleton-block" />
-                            <div className="share-skeleton-details">
-                                <span
-                                    className="skeleton-line"
-                                    style={{
-                                        width: `${55 - (i % 3) * 10}%`,
-                                    }}
-                                />
-                                <span className="skeleton-line short" />
-                            </div>
-                            <span className="share-skeleton-badge skeleton-block" />
-                        </div>
-                    ))}
-                </div>
-            ) : error && !shares.length ? null : !visible.length ? (
-                <div className="empty-state">
-                    <EmptyIcon aria-hidden="true" />
-                    <h2>
-                        {query && !matching.length
-                            ? "No Matching Shared Links"
-                            : filter === "expired"
-                              ? "No Expired Links"
-                              : filter === "all"
-                                ? "No Shared Links"
-                                : "No Active Shared Links"}
-                    </h2>
-                    <p>
-                        {matching.length
-                            ? filter === "expired"
-                                ? "The links found are still active."
-                                : "The links found have expired."
-                            : query
-                              ? "Try another name or clear the search."
-                              : filter === "expired"
-                                ? "Links that reach their expiry date will appear here."
-                                : "Use an item’s Share Link action in My Files to share it."}
-                    </p>
-                    {matching.length || query || filter !== "expired" ? (
+                {error && (
+                    <div className="page-load-error">
+                        <ErrorNotice message={error} />
                         <button
                             className="secondary-button"
-                            type="button"
-                            onClick={
-                                matching.length
-                                    ? showAllLinks
-                                    : query
-                                      ? onClearSearch
-                                      : onBrowseFiles
-                            }
+                            disabled={refreshing}
+                            onClick={() => void refreshShares()}
                         >
-                            {matching.length
-                                ? "Show all links"
-                                : query
-                                  ? "Reset search"
-                                  : "Open My Files"}
+                            {refreshing && <Spinner />} Try Again
                         </button>
-                    ) : null}
-                </div>
-            ) : (
-                <>
-                    <div className="share-columns" aria-hidden="true">
-                        <span>Shared item</span>
-                        <span>Link dates</span>
-                        <span>Link opens</span>
-                        <span>Actions</span>
                     </div>
-                    <ul
-                        ref={list}
-                        className="shares-rows"
-                        aria-label="Shared Links"
+                )}
+                {loading && !shares.length ? (
+                    <div
+                        className="share-skeleton-list"
+                        role="status"
+                        aria-label="Loading shared links"
                     >
-                        {visible.slice(0, limit).map((share, index) => {
-                            const ended = shareExpired(share);
-                            const name = share.name || "Shared Item";
-                            const copyIssue = shareCopyIssue(share);
-                            const revoking =
-                                busy?.id === share.id &&
-                                busy?.action === "revoke";
-                            const detailsId = share.id
-                                ? `share-details-${share.id}`
-                                : undefined;
-                            const expiryTooltipId = `share-expiry-${index}`;
-                            const description = shareDescription(share);
-                            const locating =
-                                locatingId !== undefined &&
-                                locatingId === share.id;
-                            const expiryDate = new Date(
-                                typeof share.expires_at === "number"
-                                    ? share.expires_at * 1000
-                                    : (share.expires_at ?? ""),
-                            );
-                            return (
-                                <li
-                                    key={
-                                        share.id ||
-                                        `${share.path}:${share.created_at}`
-                                    }
-                                    className="share-row"
-                                    data-share-id={share.id}
-                                    data-status={ended ? "expired" : "active"}
-                                    onDoubleClick={(event) => {
-                                        if (
-                                            !(
-                                                event.target as HTMLElement
-                                            ).closest("button,a")
-                                        )
-                                            void locate(share);
-                                    }}
-                                >
-                                    <FileIcon
-                                        name={name}
-                                        folder={share.type === "folder"}
+                        <span className="sr-only">Loading shared links…</span>
+                        {Array.from({ length: 4 }, (_, i) => (
+                            <div
+                                key={i}
+                                className="share-skeleton-row"
+                                aria-hidden="true"
+                            >
+                                <span className="share-skeleton-icon skeleton-block" />
+                                <div className="share-skeleton-details">
+                                    <span
+                                        className="skeleton-line"
+                                        style={{
+                                            width: `${55 - (i % 3) * 10}%`,
+                                        }}
                                     />
-                                    <div className="share-item">
-                                        <button
-                                            className="share-name"
-                                            title={name}
-                                            aria-describedby={detailsId}
-                                            aria-busy={locating}
-                                            aria-disabled={!!locatingId}
-                                            onClick={() => void locate(share)}
-                                        >
-                                            {name}
-                                        </button>
-                                        <span
-                                            className="share-location"
-                                            title={[
-                                                share.label,
-                                                share.folder_label ||
-                                                    "My Files",
-                                            ]
-                                                .filter(Boolean)
-                                                .join(" · ")}
-                                        >
-                                            {share.label && (
-                                                <>
-                                                    <span className="share-link-label">
-                                                        {share.label}
-                                                    </span>
-                                                    {" · "}
-                                                </>
-                                            )}
-                                            {share.folder_label || "My Files"}
-                                        </span>
-                                        {share.password_required && (
-                                            <span
-                                                className="share-protection"
-                                                aria-hidden="true"
-                                            >
-                                                <LockKeyhole size={12} />
-                                                Password protected
-                                            </span>
-                                        )}
-                                        <span
-                                            className="sr-only"
-                                            id={detailsId}
-                                        >
-                                            {description}
-                                        </span>
-                                    </div>
-                                    <div className="share-stats">
-                                        <div className="share-dates">
-                                            <div
-                                                className={
-                                                    "share-expiry" +
-                                                    (ended ? " ended" : "")
+                                    <span className="skeleton-line short" />
+                                </div>
+                                <span className="share-skeleton-badge skeleton-block" />
+                            </div>
+                        ))}
+                    </div>
+                ) : error && !shares.length ? null : !visible.length ? (
+                    <div className="empty-state">
+                        <EmptyIcon aria-hidden="true" />
+                        <h2>
+                            {query && !matching.length
+                                ? `No Matching ${kindName(kind)}s`
+                                : filter === "expired"
+                                  ? "No Expired Links"
+                                  : filter === "all"
+                                    ? `No ${kindName(kind)}s`
+                                    : `No Active ${kindName(kind)}s`}
+                        </h2>
+                        <p>
+                            {matching.length
+                                ? filter === "expired"
+                                    ? "The links found are still active."
+                                    : "The links found have expired."
+                                : query
+                                  ? "Try another name or clear the search."
+                                  : filter === "expired"
+                                    ? "Links that reach their expiry date will appear here."
+                                    : kind === "download"
+                                      ? "Use a file’s Copy Download Link action in My Files to create one."
+                                      : "Use an item’s Share Link action in My Files to share it."}
+                        </p>
+                        {matching.length || query || filter !== "expired" ? (
+                            <button
+                                className="secondary-button"
+                                type="button"
+                                onClick={
+                                    matching.length
+                                        ? showAllLinks
+                                        : query
+                                          ? onClearSearch
+                                          : onBrowseFiles
+                                }
+                            >
+                                {matching.length
+                                    ? "Show all links"
+                                    : query
+                                      ? "Reset search"
+                                      : "Open My Files"}
+                            </button>
+                        ) : null}
+                    </div>
+                ) : (
+                    <>
+                        <div className="share-columns" aria-hidden="true">
+                            <span>Shared item</span>
+                            <span>Link dates</span>
+                            {kind === "share" && <span>Link opens</span>}
+                            <span>Actions</span>
+                        </div>
+                        <ul
+                            ref={list}
+                            className="shares-rows"
+                            aria-label={kindName(kind) + "s"}
+                        >
+                            {visible.slice(0, limit).map((share, index) => {
+                                const ended = shareExpired(share);
+                                const name = share.name || "Shared Item";
+                                const copyIssue = shareCopyIssue(share);
+                                const revoking =
+                                    busy?.id === share.id &&
+                                    busy?.action === "revoke";
+                                const detailsId = share.id
+                                    ? `share-details-${share.id}`
+                                    : undefined;
+                                const expiryTooltipId = `share-expiry-${index}`;
+                                const description = shareDescription(share);
+                                const locating =
+                                    locatingId !== undefined &&
+                                    locatingId === share.id;
+                                const expiryDate = new Date(
+                                    typeof share.expires_at === "number"
+                                        ? share.expires_at * 1000
+                                        : (share.expires_at ?? ""),
+                                );
+                                return (
+                                    <li
+                                        key={
+                                            share.id ||
+                                            `${share.path}:${share.created_at}`
+                                        }
+                                        className="share-row"
+                                        data-share-id={share.id}
+                                        data-status={
+                                            ended ? "expired" : "active"
+                                        }
+                                        onDoubleClick={(event) => {
+                                            if (
+                                                !(
+                                                    event.target as HTMLElement
+                                                ).closest("button,a")
+                                            )
+                                                void locate(share);
+                                        }}
+                                    >
+                                        <FileIcon
+                                            name={name}
+                                            folder={share.type === "folder"}
+                                        />
+                                        <div className="share-item">
+                                            <button
+                                                className="share-name"
+                                                title={name}
+                                                aria-describedby={detailsId}
+                                                aria-busy={locating}
+                                                aria-disabled={!!locatingId}
+                                                onClick={() =>
+                                                    void locate(share)
                                                 }
                                             >
-                                                {share.expires_at ? (
-                                                    <time
-                                                        dateTime={
-                                                            Number.isFinite(
-                                                                expiryDate.getTime(),
-                                                            )
-                                                                ? expiryDate.toISOString()
-                                                                : undefined
-                                                        }
-                                                        tabIndex={0}
-                                                        aria-describedby={
-                                                            expiryTooltipId
-                                                        }
-                                                    >
-                                                        <span className="share-expiry-label">
-                                                            {ended
-                                                                ? "Expired"
-                                                                : "Expires"}
+                                                {name}
+                                            </button>
+                                            <span
+                                                className="share-location"
+                                                title={[
+                                                    share.label,
+                                                    share.folder_label ||
+                                                        "My Files",
+                                                ]
+                                                    .filter(Boolean)
+                                                    .join(" · ")}
+                                            >
+                                                {share.label && (
+                                                    <>
+                                                        <span className="share-link-label">
+                                                            {share.label}
                                                         </span>
-                                                        {formatDate(
-                                                            share.expires_at,
-                                                        )}
-                                                        <span
-                                                            className="share-expiry-tooltip"
-                                                            id={expiryTooltipId}
-                                                            role="tooltip"
-                                                            aria-hidden="true"
+                                                        {" · "}
+                                                    </>
+                                                )}
+                                                {share.folder_label ||
+                                                    "My Files"}
+                                            </span>
+                                            {share.password_required && (
+                                                <span
+                                                    className="share-protection"
+                                                    aria-hidden="true"
+                                                >
+                                                    <LockKeyhole size={12} />
+                                                    Password protected
+                                                </span>
+                                            )}
+                                            <span
+                                                className="sr-only"
+                                                id={detailsId}
+                                            >
+                                                {description}
+                                            </span>
+                                        </div>
+                                        <div className="share-stats">
+                                            <div className="share-dates">
+                                                <div
+                                                    className={
+                                                        "share-expiry" +
+                                                        (ended ? " ended" : "")
+                                                    }
+                                                >
+                                                    {share.expires_at ? (
+                                                        <time
+                                                            dateTime={
+                                                                Number.isFinite(
+                                                                    expiryDate.getTime(),
+                                                                )
+                                                                    ? expiryDate.toISOString()
+                                                                    : undefined
+                                                            }
+                                                            tabIndex={0}
+                                                            aria-describedby={
+                                                                expiryTooltipId
+                                                            }
                                                         >
-                                                            {formatTimestamp(
+                                                            <span className="share-expiry-label">
+                                                                {ended
+                                                                    ? "Expired"
+                                                                    : "Expires"}
+                                                            </span>
+                                                            {formatDate(
                                                                 share.expires_at,
                                                             )}
-                                                        </span>
-                                                    </time>
-                                                ) : (
-                                                    "No expiry"
-                                                )}
-                                            </div>
-                                            <time
-                                                className="share-created"
-                                                dateTime={share.created_at}
-                                                title={
-                                                    "Created " +
-                                                    formatTimestamp(
-                                                        share.created_at,
-                                                    )
-                                                }
-                                            >
-                                                Created {createdTime(share)}
-                                            </time>
-                                        </div>
-                                        <div
-                                            className="share-opens"
-                                            title={
-                                                share.opens_since
-                                                    ? "Tracking since " +
-                                                      formatTimestamp(
-                                                          share.opens_since,
-                                                      )
-                                                    : "Tracking starts with the next open"
-                                            }
-                                        >
-                                            <strong>
-                                                {(
-                                                    share.open_count ?? 0
-                                                ).toLocaleString()}
-                                            </strong>
-                                            <span>
-                                                {share.open_count === 1
-                                                    ? " open"
-                                                    : " opens"}
-                                            </span>
-                                            <span className="share-open-since">
-                                                {share.opens_since
-                                                    ? "Since " +
-                                                      formatDate(
-                                                          share.opens_since,
-                                                      )
-                                                    : "New tracking"}
-                                            </span>
-                                        </div>
-                                    </div>
-                                    <div className="share-row-actions">
-                                        {(share.type === "folder"
-                                            ? [false, true]
-                                            : [false]
-                                        ).map((embed) => {
-                                            const copying =
-                                                busy?.id === share.id &&
-                                                busy?.action ===
-                                                    (embed ? "embed" : "copy");
-                                            const wasCopied =
-                                                !!share.id &&
-                                                copied ===
-                                                    (embed ? "embed:" : "") +
-                                                        share.id;
-                                            const linkName = embed
-                                                ? "embed link"
-                                                : "link";
-                                            const copyTitle = copying
-                                                ? "Copying " + linkName
-                                                : wasCopied
-                                                  ? (embed
-                                                        ? "Embed link"
-                                                        : "Link") + " copied"
-                                                  : "Copy " + linkName;
-                                            const control = (
-                                                <span
-                                                    key={linkName}
-                                                    className={
-                                                        embed
-                                                            ? "share-embed-control"
-                                                            : "share-copy-control"
-                                                    }
-                                                    data-unavailable={
-                                                        !!copyIssue
-                                                    }
-                                                    role={
-                                                        copyIssue
-                                                            ? "group"
-                                                            : undefined
-                                                    }
-                                                    tabIndex={
-                                                        copyIssue
-                                                            ? 0
-                                                            : undefined
-                                                    }
-                                                    aria-label={
-                                                        copyIssue
-                                                            ? `Copy ${linkName} unavailable for ${share.label || name}`
-                                                            : undefined
-                                                    }
-                                                    aria-description={
-                                                        copyIssue
-                                                            ? copyIssue
-                                                            : undefined
-                                                    }
-                                                    onClick={
-                                                        copyIssue
-                                                            ? (event) =>
-                                                                  event.currentTarget.focus()
-                                                            : undefined
+                                                            <span
+                                                                className="share-expiry-tooltip"
+                                                                id={
+                                                                    expiryTooltipId
+                                                                }
+                                                                role="tooltip"
+                                                                aria-hidden="true"
+                                                            >
+                                                                {formatTimestamp(
+                                                                    share.expires_at,
+                                                                )}
+                                                            </span>
+                                                        </time>
+                                                    ) : (
+                                                        "No expiry"
+                                                    )}
+                                                </div>
+                                                <time
+                                                    className="share-created"
+                                                    dateTime={share.created_at}
+                                                    title={
+                                                        "Created " +
+                                                        formatTimestamp(
+                                                            share.created_at,
+                                                        )
                                                     }
                                                 >
-                                                    <button
+                                                    Created {createdTime(share)}
+                                                </time>
+                                            </div>
+                                            {kind === "share" && (
+                                                <div
+                                                    className="share-opens"
+                                                    title={
+                                                        share.opens_since
+                                                            ? "Tracking since " +
+                                                              formatTimestamp(
+                                                                  share.opens_since,
+                                                              )
+                                                            : "Tracking starts with the next open"
+                                                    }
+                                                >
+                                                    <strong>
+                                                        {(
+                                                            share.open_count ??
+                                                            0
+                                                        ).toLocaleString()}
+                                                    </strong>
+                                                    <span>
+                                                        {share.open_count === 1
+                                                            ? " open"
+                                                            : " opens"}
+                                                    </span>
+                                                    <span className="share-open-since">
+                                                        {share.opens_since
+                                                            ? "Since " +
+                                                              formatDate(
+                                                                  share.opens_since,
+                                                              )
+                                                            : "New tracking"}
+                                                    </span>
+                                                </div>
+                                            )}
+                                        </div>
+                                        <div className="share-row-actions">
+                                            {(share.type === "folder"
+                                                ? [false, true]
+                                                : [false]
+                                            ).map((embed) => {
+                                                const copying =
+                                                    busy?.id === share.id &&
+                                                    busy?.action ===
+                                                        (embed
+                                                            ? "embed"
+                                                            : "copy");
+                                                const wasCopied =
+                                                    !!share.id &&
+                                                    copied ===
+                                                        (embed
+                                                            ? "embed:"
+                                                            : "") +
+                                                            share.id;
+                                                const linkName = embed
+                                                    ? "embed link"
+                                                    : "link";
+                                                const copyTitle = copying
+                                                    ? "Copying " + linkName
+                                                    : wasCopied
+                                                      ? (embed
+                                                            ? "Embed link"
+                                                            : "Link") +
+                                                        " copied"
+                                                      : "Copy " + linkName;
+                                                const control = (
+                                                    <span
+                                                        key={linkName}
                                                         className={
-                                                            "icon-button " +
-                                                            (embed
-                                                                ? "share-embed-copy"
-                                                                : "share-copy")
+                                                            embed
+                                                                ? "share-embed-control"
+                                                                : "share-copy-control"
                                                         }
-                                                        disabled={
-                                                            !!busy ||
+                                                        data-unavailable={
                                                             !!copyIssue
                                                         }
-                                                        aria-disabled={
-                                                            !!copyIssue
-                                                        }
-                                                        aria-busy={copying}
-                                                        aria-label={`${copyTitle} for ${share.label || name}${copyIssue ? ". " + copyIssue : ""}`}
-                                                        aria-describedby={
-                                                            detailsId
-                                                        }
-                                                        title={
+                                                        role={
                                                             copyIssue
-                                                                ? undefined
-                                                                : copyTitle
+                                                                ? "group"
+                                                                : undefined
                                                         }
-                                                        onClick={() =>
-                                                            void copy(
-                                                                share,
-                                                                embed,
-                                                            )
+                                                        tabIndex={
+                                                            copyIssue
+                                                                ? 0
+                                                                : undefined
+                                                        }
+                                                        aria-label={
+                                                            copyIssue
+                                                                ? `Copy ${linkName} unavailable for ${share.label || name}`
+                                                                : undefined
+                                                        }
+                                                        aria-description={
+                                                            copyIssue
+                                                                ? copyIssue
+                                                                : undefined
+                                                        }
+                                                        onClick={
+                                                            copyIssue
+                                                                ? (event) =>
+                                                                      event.currentTarget.focus()
+                                                                : undefined
                                                         }
                                                     >
-                                                        {copying ? (
-                                                            <Spinner />
-                                                        ) : wasCopied ? (
-                                                            <Check
-                                                                size={18}
-                                                                aria-hidden="true"
-                                                            />
-                                                        ) : embed ? (
-                                                            <Code
-                                                                size={18}
-                                                                aria-hidden="true"
-                                                            />
-                                                        ) : (
-                                                            <Copy
-                                                                size={18}
-                                                                aria-hidden="true"
-                                                            />
-                                                        )}
-                                                    </button>
-                                                </span>
-                                            );
-                                            return copyIssue ? (
-                                                <Tooltip
-                                                    key={linkName}
-                                                    label={copyIssue}
-                                                    className="share-copy-explanation"
-                                                    floatingStrategy="fixed"
-                                                    events={{
-                                                        focus: true,
-                                                        hover: true,
-                                                        touch: true,
-                                                    }}
-                                                    multiline
-                                                    w={230}
+                                                        <button
+                                                            className={
+                                                                "icon-button " +
+                                                                (embed
+                                                                    ? "share-embed-copy"
+                                                                    : "share-copy")
+                                                            }
+                                                            disabled={
+                                                                !!busy ||
+                                                                !!copyIssue
+                                                            }
+                                                            aria-disabled={
+                                                                !!copyIssue
+                                                            }
+                                                            aria-busy={copying}
+                                                            aria-label={`${copyTitle} for ${share.label || name}${copyIssue ? ". " + copyIssue : ""}`}
+                                                            aria-describedby={
+                                                                detailsId
+                                                            }
+                                                            title={
+                                                                copyIssue
+                                                                    ? undefined
+                                                                    : copyTitle
+                                                            }
+                                                            onClick={() =>
+                                                                void copy(
+                                                                    share,
+                                                                    embed,
+                                                                )
+                                                            }
+                                                        >
+                                                            {copying ? (
+                                                                <Spinner />
+                                                            ) : wasCopied ? (
+                                                                <Check
+                                                                    size={18}
+                                                                    aria-hidden="true"
+                                                                />
+                                                            ) : embed ? (
+                                                                <Code
+                                                                    size={18}
+                                                                    aria-hidden="true"
+                                                                />
+                                                            ) : (
+                                                                <Copy
+                                                                    size={18}
+                                                                    aria-hidden="true"
+                                                                />
+                                                            )}
+                                                        </button>
+                                                    </span>
+                                                );
+                                                return copyIssue ? (
+                                                    <Tooltip
+                                                        key={linkName}
+                                                        label={copyIssue}
+                                                        className="share-copy-explanation"
+                                                        floatingStrategy="fixed"
+                                                        events={{
+                                                            focus: true,
+                                                            hover: true,
+                                                            touch: true,
+                                                        }}
+                                                        multiline
+                                                        w={230}
+                                                    >
+                                                        {control}
+                                                    </Tooltip>
+                                                ) : (
+                                                    control
+                                                );
+                                            })}
+                                            {share.id && (
+                                                <button
+                                                    className="icon-button"
+                                                    disabled={!!busy}
+                                                    title="Edit link"
+                                                    aria-label={
+                                                        "Edit link " +
+                                                        (share.label ||
+                                                            "for " + name)
+                                                    }
+                                                    aria-describedby={detailsId}
+                                                    onClick={() =>
+                                                        setEditing(share)
+                                                    }
                                                 >
-                                                    {control}
-                                                </Tooltip>
-                                            ) : (
-                                                control
-                                            );
-                                        })}
-                                        {share.id && (
+                                                    <Pencil
+                                                        size={18}
+                                                        aria-hidden="true"
+                                                    />
+                                                </button>
+                                            )}
                                             <button
-                                                className="icon-button"
-                                                disabled={!!busy}
-                                                title="Edit link"
+                                                className="icon-button share-locate"
+                                                title="Show in folder"
                                                 aria-label={
-                                                    "Edit link " +
-                                                    (share.label ||
-                                                        "for " + name)
+                                                    "Show " +
+                                                    name +
+                                                    " in folder"
                                                 }
                                                 aria-describedby={detailsId}
+                                                aria-busy={locating}
+                                                aria-disabled={!!locatingId}
                                                 onClick={() =>
-                                                    setEditing(share)
+                                                    void locate(share)
                                                 }
                                             >
-                                                <Pencil
-                                                    size={18}
-                                                    aria-hidden="true"
-                                                />
+                                                {locating ? (
+                                                    <Spinner />
+                                                ) : (
+                                                    <FolderOpen
+                                                        size={18}
+                                                        aria-hidden="true"
+                                                    />
+                                                )}
                                             </button>
-                                        )}
-                                        <button
-                                            className="icon-button share-locate"
-                                            title="Show in folder"
-                                            aria-label={
-                                                "Show " + name + " in folder"
-                                            }
-                                            aria-describedby={detailsId}
-                                            aria-busy={locating}
-                                            aria-disabled={!!locatingId}
-                                            onClick={() => void locate(share)}
-                                        >
-                                            {locating ? (
-                                                <Spinner />
-                                            ) : (
-                                                <FolderOpen
-                                                    size={18}
-                                                    aria-hidden="true"
-                                                />
-                                            )}
-                                        </button>
-                                        <button
-                                            className="icon-button"
-                                            disabled={!!busy || !share.id}
-                                            aria-busy={revoking}
-                                            title={
-                                                ended
-                                                    ? "Remove expired link"
-                                                    : "Revoke link"
-                                            }
-                                            aria-label={
-                                                (ended
-                                                    ? "Remove Expired Link for "
-                                                    : "Revoke Link for ") + name
-                                            }
-                                            aria-describedby={detailsId}
-                                            onClick={() => (
-                                                setRevokeError(""),
-                                                setConfirm(share)
-                                            )}
-                                        >
-                                            {revoking ? (
-                                                <Spinner />
-                                            ) : (
-                                                <X
-                                                    size={18}
-                                                    aria-hidden="true"
-                                                />
-                                            )}
-                                        </button>
-                                    </div>
-                                </li>
-                            );
-                        })}
-                    </ul>
-                    {visible.length > limit && (
-                        <div className="pagination">
-                            <span>
-                                Showing {limit} of {visible.length}
-                            </span>
+                                            <button
+                                                className="icon-button"
+                                                disabled={!!busy || !share.id}
+                                                aria-busy={revoking}
+                                                title={
+                                                    ended
+                                                        ? "Remove expired link"
+                                                        : "Revoke link"
+                                                }
+                                                aria-label={
+                                                    (ended
+                                                        ? "Remove Expired Link for "
+                                                        : "Revoke Link for ") +
+                                                    name
+                                                }
+                                                aria-describedby={detailsId}
+                                                onClick={() => (
+                                                    setRevokeError(""),
+                                                    setConfirm(share)
+                                                )}
+                                            >
+                                                {revoking ? (
+                                                    <Spinner />
+                                                ) : (
+                                                    <X
+                                                        size={18}
+                                                        aria-hidden="true"
+                                                    />
+                                                )}
+                                            </button>
+                                        </div>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                        {visible.length > limit && (
+                            <div className="pagination">
+                                <span>
+                                    Showing {limit} of {visible.length}
+                                </span>
+                                <button
+                                    type="button"
+                                    className="secondary-button"
+                                    onClick={() => {
+                                        const next = limit + SHARES_PAGE;
+                                        setLimit(next);
+                                        // The button goes away with the last rows.
+                                        if (next >= visible.length)
+                                            requestAnimationFrame(() =>
+                                                list.current
+                                                    ?.querySelectorAll<HTMLElement>(
+                                                        ".share-name",
+                                                    )
+                                                    [limit]?.focus(),
+                                            );
+                                    }}
+                                >
+                                    Show more links
+                                </button>
+                            </div>
+                        )}
+                    </>
+                )}
+                <span className="sr-only" role="status">
+                    {busy?.action === "copy" || busy?.action === "embed"
+                        ? "Copying " +
+                          (busy.action === "embed"
+                              ? "Embed Link"
+                              : kindName(kind))
+                        : copiedShare
+                          ? (copied.startsWith("embed:")
+                                ? "Embed Link"
+                                : kindName(copiedShare.kind ?? "share")) +
+                            " copied. " +
+                            shareDescription(copiedShare)
+                          : ""}
+                </span>
+                {confirm && (
+                    <Modal
+                        getFallbackFocus={getActiveFilter}
+                        title={
+                            shareExpired(confirm)
+                                ? "Remove Expired Link?"
+                                : "Revoke This Link?"
+                        }
+                        onClose={() => {
+                            if (!busy) setConfirm(null);
+                        }}
+                    >
+                        <ShareIdentity share={confirm} />
+                        <p>
+                            {shareExpired(confirm)
+                                ? "Remove this expired entry from Shared Links."
+                                : "People with this link will lose access."}{" "}
+                            Other links are unaffected.
+                        </p>
+                        <ErrorNotice message={revokeError} />
+                        <div className="dialog-actions">
                             <button
-                                type="button"
                                 className="secondary-button"
-                                onClick={() => {
-                                    const next = limit + SHARES_PAGE;
-                                    setLimit(next);
-                                    // The button goes away with the last rows.
-                                    if (next >= visible.length)
-                                        requestAnimationFrame(() =>
-                                            list.current
-                                                ?.querySelectorAll<HTMLElement>(
-                                                    ".share-name",
-                                                )
-                                                [limit]?.focus(),
-                                        );
-                                }}
+                                disabled={!!busy}
+                                onClick={() => setConfirm(null)}
                             >
-                                Show more links
+                                Cancel
+                            </button>
+                            <button
+                                className="danger-button"
+                                disabled={!!busy}
+                                onClick={() => void revoke(confirm)}
+                            >
+                                {busy ? (
+                                    <Spinner />
+                                ) : (
+                                    <X size={16} aria-hidden="true" />
+                                )}
+                                {shareExpired(confirm)
+                                    ? "Remove Entry"
+                                    : "Revoke Link"}
                             </button>
                         </div>
-                    )}
-                </>
-            )}
-            <span className="sr-only" role="status">
-                {busy?.action === "copy" || busy?.action === "embed"
-                    ? "Copying " +
-                      (busy.action === "embed" ? "embed" : "share") +
-                      " link"
-                    : copiedShare
-                      ? (copied.startsWith("embed:") ? "Embed" : "Share") +
-                        " link copied. " +
-                        shareDescription(copiedShare)
-                      : ""}
-            </span>
-            {confirm && (
-                <Modal
-                    getFallbackFocus={getActiveFilter}
-                    title={
-                        shareExpired(confirm)
-                            ? "Remove Expired Link?"
-                            : "Revoke This Link?"
-                    }
-                    onClose={() => {
-                        if (!busy) setConfirm(null);
-                    }}
-                >
-                    <ShareIdentity share={confirm} />
-                    <p>
-                        {shareExpired(confirm)
-                            ? "Remove this expired entry from Shared Links."
-                            : "People with this link will lose access."}{" "}
-                        Other links are unaffected.
-                    </p>
-                    <ErrorNotice message={revokeError} />
-                    <div className="dialog-actions">
-                        <button
-                            className="secondary-button"
-                            disabled={!!busy}
-                            onClick={() => setConfirm(null)}
-                        >
-                            Cancel
-                        </button>
-                        <button
-                            className="danger-button"
-                            disabled={!!busy}
-                            onClick={() => void revoke(confirm)}
-                        >
-                            {busy ? (
-                                <Spinner />
-                            ) : (
-                                <X size={16} aria-hidden="true" />
-                            )}
-                            {shareExpired(confirm)
-                                ? "Remove Entry"
-                                : "Revoke Link"}
-                        </button>
-                    </div>
-                </Modal>
-            )}
-            {editing && (
-                <EditShare
-                    key={timezone}
-                    share={editing}
-                    getFallbackFocus={getActiveFilter}
-                    onClose={() => setEditing(null)}
-                    onSaved={(changes) => {
-                        const updated = {
-                            ...editing,
-                            label: changes.label ?? editing.label,
-                            expires_at:
-                                changes.expires_at === undefined
-                                    ? editing.expires_at
-                                    : changes.expires_at,
-                        };
-                        generation.current++;
-                        setShares((current) =>
-                            current.map((row) =>
-                                row.id === updated.id
-                                    ? {
-                                          ...row,
-                                          label: updated.label,
-                                          expires_at: updated.expires_at,
-                                      }
-                                    : row,
-                            ),
-                        );
-                        setEditing(null);
-                        onChange();
-                    }}
-                />
-            )}
-            {manualLink && (
-                <Modal
-                    title={
-                        manualLink.embed ? "Copy Embed Link" : "Copy Share Link"
-                    }
-                    onClose={() => setManualLink(null)}
-                >
-                    <p>Select and copy the link below.</p>
-                    <label htmlFor="existing-share-url">
-                        {manualLink.embed ? "Embed Link" : "Share Link"}
-                    </label>
-                    <input
-                        id="existing-share-url"
-                        readOnly
-                        value={manualLink.url}
-                        onFocus={(event) => event.target.select()}
+                    </Modal>
+                )}
+                {editing && (
+                    <EditShare
+                        key={timezone}
+                        share={editing}
+                        getFallbackFocus={getActiveFilter}
+                        onClose={() => setEditing(null)}
+                        onSaved={(changes) => {
+                            const updated = {
+                                ...editing,
+                                label: changes.label ?? editing.label,
+                                expires_at:
+                                    changes.expires_at === undefined
+                                        ? editing.expires_at
+                                        : changes.expires_at,
+                            };
+                            generation.current++;
+                            setShares((current) =>
+                                current.map((row) =>
+                                    row.id === updated.id
+                                        ? {
+                                              ...row,
+                                              label: updated.label,
+                                              expires_at: updated.expires_at,
+                                          }
+                                        : row,
+                                ),
+                            );
+                            setEditing(null);
+                            onChange();
+                        }}
                     />
-                    <div className="dialog-actions">
-                        <button
-                            className="primary-button"
-                            onClick={() => setManualLink(null)}
-                        >
-                            Done
-                        </button>
-                    </div>
-                </Modal>
-            )}
-        </div>
+                )}
+                {manualLink && (
+                    <Modal
+                        title={"Copy " + manualLink.name}
+                        onClose={() => setManualLink(null)}
+                    >
+                        <p>Select and copy the link below.</p>
+                        <label htmlFor="existing-share-url">
+                            {manualLink.name}
+                        </label>
+                        <input
+                            id="existing-share-url"
+                            readOnly
+                            value={manualLink.url}
+                            onFocus={(event) => event.target.select()}
+                        />
+                        <div className="dialog-actions">
+                            <button
+                                className="primary-button"
+                                onClick={() => setManualLink(null)}
+                            >
+                                Done
+                            </button>
+                        </div>
+                    </Modal>
+                )}
+            </TabsPanel>
+        </Tabs>
     );
 }
 
@@ -1026,7 +1090,11 @@ function EditShare({
     };
     return (
         <Modal
-            title="Edit share link"
+            title={
+                share.kind === "download"
+                    ? "Edit download link"
+                    : "Edit share link"
+            }
             getFallbackFocus={getFallbackFocus}
             onClose={() => {
                 if (!busy) onClose();
@@ -1079,18 +1147,22 @@ function EditShare({
                         )}
                     </>
                 )}
-                <PasswordInput
-                    label={
-                        share.password_required
-                            ? "New share password (optional)"
-                            : "Share password (optional)"
-                    }
-                    value={password}
-                    maxLength={255}
-                    disabled={busy || removePassword}
-                    autoComplete="new-password"
-                    onChange={(event) => setPassword(event.currentTarget.value)}
-                />
+                {share.kind !== "download" && (
+                    <PasswordInput
+                        label={
+                            share.password_required
+                                ? "New share password (optional)"
+                                : "Share password (optional)"
+                        }
+                        value={password}
+                        maxLength={255}
+                        disabled={busy || removePassword}
+                        autoComplete="new-password"
+                        onChange={(event) =>
+                            setPassword(event.currentTarget.value)
+                        }
+                    />
+                )}
                 {share.password_required && (
                     <label className="checkbox-label">
                         <input
