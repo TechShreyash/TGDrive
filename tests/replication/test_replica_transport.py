@@ -28,6 +28,7 @@ from telethon.errors import (
 )
 from telethon.sessions import SQLiteSession, StringSession
 
+from tgdrive.replication import replica_transport
 from tgdrive.replication.replica_transport import (
     BACKUP_NAME,
     MAX_CAPSULE_BYTES,
@@ -1127,7 +1128,7 @@ async def test_cancelled_publish_drains_file_worker_before_closing(
     expected = expected_capsule(path)
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     handles = []
-    original_open, original_digest = Path.open, hashlib.file_digest
+    original_open, original_digest = Path.open, replica_transport.file_sha256
 
     def opening(current, *args, **kwargs):
         source = original_open(current, *args, **kwargs)
@@ -1142,18 +1143,17 @@ async def test_cancelled_publish_drains_file_worker_before_closing(
                 finished.set()
         return source
 
-    def digest(source, *args, **kwargs):
-        if stage == "hash" and source in handles:
+    def digest(source):
+        if stage == "hash":
             entered.set()
             try:
                 assert release.wait(5)
-                return original_digest(source, *args, **kwargs)
             finally:
                 finished.set()
-        return original_digest(source, *args, **kwargs)
+        return original_digest(source)
 
     monkeypatch.setattr(Path, "open", opening)
-    monkeypatch.setattr(hashlib, "file_digest", digest)
+    monkeypatch.setattr(replica_transport, "file_sha256", digest)
     task = asyncio.create_task(
         transport.publish(
             BACKUP,

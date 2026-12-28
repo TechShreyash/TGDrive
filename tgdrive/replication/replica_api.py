@@ -19,6 +19,7 @@ from tgdrive.core.concurrency import owned_worker
 from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.recovery.recovery_file import MAX_STAGED_RECOVERY_BYTES
+from tgdrive.recovery.stopping import WorkStopped
 from tgdrive.replication.replica_activation import (
     is_legacy_inline_candidate,
     legacy_recovery_record_error,
@@ -70,6 +71,10 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
             return await operation
         except SettingsProblem:
             raise
+        except WorkStopped:
+            raise HTTPException(
+                503, "TGDrive is stopping. Try again after the restart."
+            ) from None
         except Exception as error:
             from tgdrive.replication.replica_transport import ReplicaTransportError
 

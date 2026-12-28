@@ -197,7 +197,8 @@ async def test_missing_normal_job_index_recaptures_without_losing_confirmed_stat
             return capture(**kwargs)
 
         monkeypatch.setattr(replica, "_capture", recapture)
-        await replica._sync(config, force_snapshot=True)
+        replica._requests += 1
+        await replica._sync(config)
         assert captured == [True]
         assert replica.journal.get("job") is None
         assert replica.status()["phase"] == "protected"
@@ -373,7 +374,7 @@ async def test_manifest_without_journal_flag_keeps_staged_index_across_disable(
             replica = ChannelReplica(
                 configured, runtime, transport_factory=remote.factory
             )
-            replica.start = lambda: None
+            monkeypatch.setattr(replica, "start", lambda: None)
         await replica.action("disable")
         assert replica.journal.get("candidate") is None
         assert replica.journal.get("recovery") is None

@@ -352,7 +352,7 @@ async def probe(args, directory):
             transport_factory=lambda *_: remote,
         )
         trace_publication(replica)
-        replica.start = lambda: None
+        replica.start = lambda *, after=0.0: None
         config = {"channel": BACKUP, "token": "234567:" + "b" * 30, "enabled": True}
         replica.journal.set("config", config)
         await replica._sync(config)

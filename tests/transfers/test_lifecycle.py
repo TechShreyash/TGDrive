@@ -240,6 +240,16 @@ def test_structural_stage_fields_cover_waiting_active_terminal_and_workspace() -
     assert waiting["is_byte_transfer"] is False
     assert waiting["is_terminal"] is False
 
+    no_memory = TransferRecord(
+        id="m1",
+        phase="waiting_for_memory",
+        status=TransferStatus.RUNNING,
+        context={"kind": "extract", "name": "a.zip"},
+    ).as_dict()
+    assert no_memory["stage_state"] == "waiting"
+    assert no_memory["wait_reason"] == "server_memory"
+    assert no_memory["is_waiting"] is True
+
     queued_source = TransferRecord(
         id="r1",
         phase="checking_source",

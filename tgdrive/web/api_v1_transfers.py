@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pymongo.errors import PyMongoError
 from starlette.requests import ClientDisconnect
 
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import ResizableSemaphore
 from tgdrive.core.errors import DriveError
 from tgdrive.core.security import SESSION_COOKIE
@@ -36,7 +37,6 @@ from tgdrive.transfers.uploads import (
     CHUNK_SIZE,
     ResumableUploads,
     UploadError,
-    chunk_receiver_limit,
 )
 from tgdrive.web.archive_api import ArchivePassword
 from tgdrive.web.context import WebContext
@@ -207,9 +207,7 @@ def build_transfers_router(
         runtime = context.runtime(request)
         limiter = getattr(runtime, "chunk_receivers", None)
         if limiter is None:
-            limiter = ResizableSemaphore(
-                chunk_receiver_limit(settings.max_concurrent_transfers)
-            )
+            limiter = ResizableSemaphore(sizing.chunk_slots(settings))
             if hasattr(runtime, "__dict__"):
                 runtime.chunk_receivers = limiter
         return limiter

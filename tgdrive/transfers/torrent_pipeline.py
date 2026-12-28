@@ -11,6 +11,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from tgdrive.core import helper_memory, sizing
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.telegram.client_pool import current_upload_limit
 from tgdrive.transfers.remote import RemoteCancelled, RemoteTooLarge
@@ -20,6 +21,7 @@ from tgdrive.transfers.staging import (
     reserve_staging,
 )
 from tgdrive.transfers.tasks import TransferRecord, TransferStatus
+from tgdrive.transfers.worker_process import job_memory
 
 if TYPE_CHECKING:
     from tgdrive.transfers.manager import TransferManager
@@ -241,7 +243,18 @@ async def run_torrent_pipeline(
                 context.pop("source_retry_at", None)
                 context.pop("source_stalled", None)
                 try:
-                    async with manager._torrent_slots, manager.background_slot():
+                    async with (
+                        manager._torrent_slots,
+                        job_memory(
+                            manager,
+                            record,
+                            helper_memory.torrents,
+                            sizing.current().bytes_for_a_torrent,
+                            # The owner's number of transfers wins.
+                            budgeted=manager.settings.max_concurrent_transfers is None,
+                        ),
+                        manager.background_slot(),
+                    ):
                         if record.cancel_event.is_set():
                             raise TransferCancelled("Transfer cancelled")
                         await manager.registry.update(

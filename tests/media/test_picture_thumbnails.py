@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 
 from tests.support.heic_samples import RGB, write_tiled_heic
+from tgdrive.core import sizing
+from tgdrive.core.helper_memory import helpers
 from tgdrive.media import thumbnail_worker
 from tgdrive.media.generated_thumbnails import NoArtwork, _log_failure, generate
 from tgdrive.media.thumbnail_worker import render
@@ -100,6 +102,24 @@ def test_large_tiled_heic_renders_within_the_worker_memory_limit(
     thumbnail = asyncio.run(generate(photo, photo.name))
     assert thumbnail is not None
     assert _near(_pixels(thumbnail, 480, 360), 480, 240, 180, RED)
+
+
+@pytest.mark.parametrize("mebibytes", [200, 260, 307, 330])
+def test_a_tiled_photo_is_never_a_single_tile_when_memory_is_short(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mebibytes: int
+) -> None:
+    """A saved crop of one corner would be worse than no preview."""
+    photo = tmp_path / "48mp.heic"
+    try:
+        write_tiled_heic(
+            photo, FFMPEG, [RED] * 192, columns=16, width=8064, height=6048, tile=512
+        )
+    except subprocess.CalledProcessError:
+        pytest.skip("native HEVC encoder unavailable")
+    monkeypatch.setenv(thumbnail_worker.MEMORY_VARIABLE, str(mebibytes * 1024**2))
+    result = _run_worker(photo, "pass")
+    if result.stdout:
+        assert _near(_pixels(result.stdout, 480, 360), 480, 240, 180, RED)
 
 
 @pytest.mark.parametrize("suffix", [".svg", ".png"])
@@ -259,3 +279,31 @@ def test_only_readable_audio_is_reported_as_having_no_artwork(tmp_path: Path) ->
     # Damaged audio stays an ordinary failure, so a later run tries it again.
     song.write_bytes(b"not audio")
     assert asyncio.run(generate(song, song.name, raise_no_artwork=True)) is None
+
+
+async def test_the_smallest_server_renders_photos_one_at_a_time(tmp_path, monkeypatch):
+    """A 512 MB container still previews a phone photo and skips an extreme one."""
+    small = sizing.Server(cores=1, memory_bytes=512 * 1024**2)
+    monkeypatch.setattr(sizing, "_sizes", sizing.choose(small))
+    usual, extreme = tmp_path / "photo.png", tmp_path / "scan.png"
+    _large_png(usual, 4032, 3024, (*BLUE, 255))
+    _large_png(extreme, 8064, 6048, (*BLUE, 255))
+    most = 0
+
+    async def watch():
+        nonlocal most
+        while True:
+            most = max(most, helpers.running)
+            await asyncio.sleep(0.005)
+
+    watcher = asyncio.create_task(watch())
+    photo, scan, background = await asyncio.gather(
+        generate(usual, usual.name),
+        generate(extreme, extreme.name),
+        generate(usual, usual.name, background=True),
+    )
+    watcher.cancel()
+    assert photo is not None and photo == background
+    assert scan is None
+    assert most == 1
+    assert helpers.running == helpers.reserved == 0

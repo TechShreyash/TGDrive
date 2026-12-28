@@ -1,4 +1,5 @@
 import { TabsPanel } from "@ui-sdk/react/tabs";
+import ServerSize from "./ServerSize";
 import {
     resourceBytes as formatBytes,
     type PerformanceSnapshot,
@@ -106,6 +107,7 @@ export default function AutomaticTuningTab({
                 </p>
                 {hasValues && (
                     <div className="tuning-groups">
+                        <ServerSize tuning={tuning} />
                         {groups.map((group) => (
                             <div key={group.title} className="tuning-group">
                                 <div className="tuning-group-header">

@@ -1,10 +1,13 @@
 """Checks of the container launcher that need a separate process."""
 
 import os
+import resource
 import subprocess
 import sys
 
 import pytest
+
+from tgdrive import server
 
 PROGRAM = """
 import os, subprocess, sys
@@ -41,3 +44,25 @@ def test_child_programs_cannot_read_the_server_environment():
     if lines[0] != "before True":
         pytest.skip("this system already hides process environments")
     assert lines[1:] == ["after ", "own status True", "child itself True"]
+
+
+@pytest.mark.parametrize(
+    ("limits", "expected"),
+    [
+        ((1024, 524288), (server.MAX_OPEN_FILES, 524288)),
+        ((1024, 4096), (4096, 4096)),
+        ((1024, resource.RLIM_INFINITY), (65536, resource.RLIM_INFINITY)),
+        ((1048576, 1048576), None),
+        ((resource.RLIM_INFINITY, resource.RLIM_INFINITY), None),
+    ],
+)
+def test_the_server_uses_its_full_allowance_of_open_files(
+    monkeypatch, limits, expected
+):
+    changes = []
+    monkeypatch.setattr(server.resource, "getrlimit", lambda _: limits)
+    monkeypatch.setattr(
+        server.resource, "setrlimit", lambda _, value: changes.append(value)
+    )
+    server.allow_many_open_files()
+    assert changes == ([expected] if expected else [])

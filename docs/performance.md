@@ -71,11 +71,11 @@ current values, a reason for each value and the latest measurements under
 
 | Value | Rule |
 | --- | --- |
-| Memory cache | Up to 25% of available memory, bounded by the saved ceiling; Auto ceiling 256 MiB |
+| Memory cache | Up to 25% of available memory, bounded by the saved ceiling; Auto ceiling [follows the server](#sizes-for-your-server). Zero while a helper program waits for memory |
 | Disk reserves (`min_free_bytes`, `cache_min_free_bytes`) | Saved protected-free-space value, or Auto: larger of 1 GiB and 5% of the limiting measured filesystem capacity |
-| Disk cache | Up to 50% of free media-cache disk after reserve, bounded by the saved ceiling; Auto ceiling 10 GiB |
-| Total staging budget, logical file ceiling | Free staging disk after reserve plus allocated staging, bounded by the saved ceiling; Auto ceiling 16 GiB. Admission still checks other reservations and actual free space |
-| Concurrency | Preserve configured startup ceilings. Shared background admission adapts to queued work, CPU, memory, storage and Telegram headroom. The preload-specific limit also stays within 4 jobs per CPU and 8 jobs total. |
+| Disk cache | Up to 50% of free media-cache disk after reserve, bounded by the saved ceiling; Auto ceiling a tenth of the disk, 10–100 GiB |
+| Total staging budget, logical file ceiling | Free staging disk after reserve plus allocated staging, bounded by the saved ceiling; Auto ceiling half of the disk and at least 16 GiB. Admission still checks other reservations and actual free space |
+| Concurrency | Preserve configured startup ceilings. Shared background admission adapts to queued work, CPU, memory, storage and Telegram headroom. The preload-specific limit also stays within 4 jobs per CPU. |
 
 Memory uses visible cgroup limits and usage, with separately scoped kernel/VM
 readings. The effective allocation ceiling is distinct from a finite container
@@ -103,8 +103,9 @@ staging updates preserve that cooldown/recovery state.
   and archive jobs share the budget. Archive and torrent workspaces count once,
   including their upload children. Retained staging can hold a reservation until
   its cleanup reclaims the space.
-- cgroup v2 `memory.current` includes the page cache, so heavy file I/O lowers
-  the measured available memory and shrinks the memory cache.
+- cgroup v2 `memory.current` includes the page cache. TGDrive counts half of the
+  file pages that the system can drop as available, so uploads do not shrink the
+  memory cache.
 - Owner ceilings are saved; live resource values are recomputed at restart
   within those ceilings from startup values and available measurements. Telegram
   cooldowns and account ceilings still apply.
@@ -114,11 +115,52 @@ staging updates preserve that cooldown/recovery state.
 </details>
 
 These ceilings cover retained media payload, not whole-process RAM or every disk
-write. Thumbnails, Posters, and Storyboards share a separate 512 MiB disk cache;
+write. Thumbnails, Posters, and Storyboards share a separate disk cache of 1% of the disk, 512 MiB to 8 GiB;
 recovery files are separate. VM/WSL filesystem readings do not prove physical backing-disk
 headroom. Configured backing probes add a separate measurement; failed required
 measurements refuse writes. Checks include captured outstanding staging claims
 where applicable but remain observations, not atomic filesystem quotas.
+
+## Sizes for your server
+
+TGDrive chooses its sizes from the CPU cores and memory that it may use. A container
+limit counts instead of the whole server, and part of a core counts too. With a limit,
+the plan stays below 90% of it (95% below 1 GB). Without one, it stays below 65% of the
+server's memory, because MongoDB and other programs need the rest.
+
+| Size | 1 core, 512 MB limit | 2 cores, 4 GB shared | 32 cores, 128 GB limit |
+| --- | --- | --- | --- |
+| Threads for database reads and other waiting | 16 | 32 | 96 |
+| Password checks at a time | 1 | 2 | 16 |
+| Threads for decryption and checksums | 1 | 2 | 32 |
+| Threads for each of media cache, staged reads and import writes | 4 | 4 | 32 |
+| MongoDB connections | 24 | 40 | 104 |
+| **Concurrent transfers**, when automatic | 2 | 2 | 32 |
+| Upload chunks that arrive at once | 2 | 4 | 64 |
+| Files checked at once | 1 | 2 | 16 |
+| Previews at a time, for viewers and again in the background | 1 | 1 | 16 |
+| Archive and PDF jobs | 1 | 2 | 16 |
+| Preload jobs | 1 | 2 | 16 |
+| Extra connections of URL imports | 4 | 16 | 128 |
+| Reads that may wait for Telegram | 256 | 256 | 4,096 |
+| Media memory cache | 8 MiB | 397 MiB | 21 GiB |
+| Stream memory | 16 MiB | 397 MiB | 21 GiB |
+| Memory for previews, archives and PDFs together | 136 MiB | 658 MiB | 28 GiB |
+| Memory for torrents together | 34 MiB | 164 MiB | 7 GiB |
+
+A saved setting always wins over an automatic size. Telegram's limits for each account
+do not depend on the server, so a larger server does not raise them.
+
+**When memory runs low,** TGDrive first empties its media cache. Then new previews,
+archives, PDF jobs and torrents wait. Transfers shows **Waiting for free server memory**.
+A program that is alone starts after 30 seconds anyway. On a small server it gets a
+smaller limit, so an extreme file fails with a reason. If memory still runs out, Linux
+stops the helper program before TGDrive.
+
+**What changes while TGDrive runs:** the media cache, stream memory, memory for helper
+programs and torrents, and automatic transfers follow a changed container limit within
+seconds. Threads, connections, preview slots and the small caches for images and ZIP
+contents follow it after a restart.
 
 ## Cache limits
 
@@ -131,12 +173,12 @@ and disk; see their current values on **Performance**.
 
 | Budget | Value |
 | --- | --- |
-| Retained RAM | Up to ¼ of available memory, within the owner ceiling (Auto: 256 MiB) |
-| Retained disk | Up to half of free disk after reserve, within the owner ceiling (Auto: 10 GiB) |
+| Retained RAM | Up to ¼ of available memory, within the owner ceiling (Auto: [follows the server](#sizes-for-your-server)) |
+| Retained disk | Up to half of free disk after reserve, within the owner ceiling (Auto: a tenth of the disk, 10–100 GiB) |
 | Cache free-disk reserve | Saved reserve or Auto: larger of 1 GiB and 5% of the filesystem |
 | Disk expiry | Saved inactivity period; default 24 hours since last reuse, minimum 1 minute |
 | RAM expiry | 10 idle minutes |
-| Transient streaming payload | Adaptive from a 32 MiB baseline or lower, within the saved ceiling (Auto: 256 MiB), with a 2 MiB floor |
+| Transient streaming payload | Adaptive from a sixteenth of the ceiling, at least 32 MiB where the ceiling allows it, within the saved ceiling (Auto: [follows the server](#sizes-for-your-server)), with a 2 MiB floor |
 
 Budgets cover the running installation and are separate from temporary upload
 storage. Units are binary (1 GiB = 1024 MiB). **Cache is temporary, not a backup.**
@@ -148,7 +190,7 @@ configured ceiling is not a measurement of free physical RAM. Neither this
 budget nor retained-cache bytes include all process, transport or container
 memory. Unused cache or stream capacity alone does not establish a throughput
 problem; interpret it alongside the workload and observed waits. Growth requires measured headroom and either a waiting foreground head or a
-cold download that can drain a larger window than its current scratch share. Growth is at most 32 MiB per five-second sizing sample, within the
+cold download that can drain a larger window than its current scratch share. Growth is at most one starting size per five-second sizing sample, within the
 saved ceiling and measured-headroom allowance. On Linux cgroup v2, stream sizing can
 credit half of the local inactive disk cache after subtracting mapped, dirty and
 writeback bytes and excluding shared memory. Host availability, ancestor limits
@@ -417,7 +459,7 @@ retries continue while the server runs. A server restart ends unfinished imports
 Neither mode can exceed the source, route or server capacity.
 
 Full-speed URL downloads use the live **Concurrent transfers** limit
-(`max_concurrent_transfers`, `1–8`, default **2**, seeded from
+(`max_concurrent_transfers`, automatic or `1–64`, seeded from
 `MAX_CONCURRENT_TRANSFERS`) in **Settings → Transfer limits**; it updates without
 restarting while `BackgroundAdmission` pressure scaling stays active.
 This limit covers source retrieval; Telegram upload has its own
@@ -444,9 +486,10 @@ The total operation timeout includes queuing and slow reception.
 
 Full-speed intake has no intentional bandwidth cap or per-chunk database
 transaction. Reads and receive buffers are up to **1 MiB**; waiting reads are up to
-**16 KiB**. Blocking writes and free-space checks run in four worker threads of their
+**16 KiB**. Blocking writes and free-space checks run in worker threads of their
 own, so a slow disk does not delay other work. Parallel range
-responses have a shared **16-response** bound in addition to the source-job bound.
+responses have a [shared bound](#sizes-for-your-server) in addition to the source-job
+bound.
 Live written-byte counters reduce unwritten reservations without scanning receipts
 for every chunk; storage is checked when claims grow and before disk writes.
 
