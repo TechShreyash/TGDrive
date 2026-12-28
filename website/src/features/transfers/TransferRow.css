@@ -497,6 +497,14 @@
         -webkit-box-orient: vertical;
         -webkit-line-clamp: 2;
     }
+    /* A name on one line cannot push the rows below when Retry appears. */
+    .transfer-page
+        .transfer-batch[data-expanded="false"]:not([data-status="finished"])
+        > .transfer-batch-summary
+        .transfer-batch-name {
+        display: block;
+        white-space: nowrap;
+    }
     .transfer-page .transfer-name-toggle {
         flex: none;
         width: 44px;
