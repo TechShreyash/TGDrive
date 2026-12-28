@@ -25,7 +25,10 @@ from tests.support.browser_fixtures import (
 from tests.support.browser_fixtures import browser as browser
 from tests.support.browser_fixtures import desktop as desktop
 from tests.support.browser_fixtures import server as server
-from tests.support.browser_helpers import assert_readable
+from tests.support.browser_helpers import (
+    assert_readable,
+    wait_for_opening_picture,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -38,21 +41,6 @@ PICTURE_IS_PLAYING = """(element => {
     return element.player.getState() === "playing" && time > 0.25 &&
         Math.abs(time - picture) < 0.5;
 })"""
-
-
-def wait_for_opening_picture(page: Any) -> None:
-    """Wait until the player has finished its own seek to a preview picture.
-
-    On a slow CPU that seek can end after the test starts playback or adds its
-    own seek, and then it moves the position or ends the test's wait.
-    """
-    page.wait_for_function(
-        """() => {
-            const element = document.querySelector("movi-player");
-            return element?.duration > 4 && element.paused && !element.seeking &&
-                element.player.getState() === "paused";
-        }"""
-    )
 
 
 @pytest.mark.parametrize("clipboard", ["allowed", "blocked"])

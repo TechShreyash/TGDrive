@@ -16,7 +16,7 @@ needs them.
 | Where time is spent | [Data path](#follow-the-data-path) · [Automatic tuning](#automatic-tuning) · [Performance stats](performance-tuning.md#read-the-performance-page) |
 | Cached access and sharing | [Cache limits](#cache-limits) · [Read-ahead](#automatic-read-ahead) · [Preloading](#prepare-a-file-before-sharing) · [Queues](#shared-download-load-and-queues) |
 | Transfer throughput | [URL imports](#url-import-intake) · [Device intake](#device-upload-receipts) · [Telegram uploads](#upload-pipeline-and-smaller-splits) · [Archives](#archive-work) |
-| Playback and browser behavior | [Video](#video-controls-and-startup) · [Playback buffer](#browser-playback-buffer) · [Background updates](#browser-progress-and-health-checks) |
+| Playback and browser behavior | [Video](#video-controls-and-startup) · [Playback buffer](#browser-playback-buffer) · [Background updates](#browser-progress-and-health-checks) · [Fonts](#fonts) |
 
 [Screenshots of Preloads and Performance](showcase.md#preload-and-monitor) show the
 interface; their values are examples, not throughput benchmarks.
@@ -635,6 +635,12 @@ bounded; they can also reject valid archives with expensive dictionaries. See
 [supported formats](guides/files.md#create-zips-and-extract-archives) and
 [exact resource limits](api.md#archive-jobs). No archive throughput target
 has been measured.
+
+## Fonts
+
+Names in basic Latin use one small font. Extended Latin, Greek and Cyrillic letters
+come from four parts of Inter (38 to 104 KB each); a browser downloads a part only when
+a name uses its letters. Other scripts use the device's own fonts.
 
 ## Video controls and startup
 
