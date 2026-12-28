@@ -284,8 +284,9 @@ form > select {
     transform: none;
 }
 .app-shell {
+    --sidebar-width: 232px;
     display: grid;
-    grid-template-columns: 232px minmax(0, 1fr);
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
     height: 100dvh;
     overflow: hidden;
 }
@@ -1016,9 +1017,10 @@ textarea,
 }
 
 .sidebar[data-drawer] {
+    --sidebar-width: min(320px, calc(100vw - 40px));
     position: fixed;
     inset: 0 auto 0 0;
-    width: min(320px, calc(100vw - 40px));
+    width: var(--sidebar-width);
     height: 100dvh;
     background: var(--canvas);
     z-index: 50;
@@ -1306,9 +1308,6 @@ textarea,
 }
 
 @media (max-width: 1050px) {
-    .app-shell {
-        grid-template-columns: 232px minmax(0, 1fr);
-    }
     .public-shell {
         grid-template-columns: 1fr;
     }

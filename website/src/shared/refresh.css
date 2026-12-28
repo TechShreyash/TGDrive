@@ -79,12 +79,17 @@
     gap: 10px;
     flex: 1 1 auto;
     min-height: 0;
-    margin-inline: -4px;
-    padding: 0 4px 4px;
-    overflow-y: auto;
+    /* Reach the edge of the sidebar, so a scrollbar appears beside the links. */
+    margin-inline: -4px -12px;
+    padding: 0 0 4px 4px;
+    overflow: hidden auto;
     overscroll-behavior-y: contain;
     scrollbar-width: thin;
     scroll-padding-block: 4px;
+}
+/* The links keep their width with and without a scrollbar. */
+.sidebar-scroll > * {
+    width: calc(var(--sidebar-width) - 24px);
 }
 .drive-nav {
     gap: 1px;
@@ -166,7 +171,7 @@
 
 @media (min-width: 1024px) and (pointer: fine) {
     .app-shell:not(.public-shell) {
-        grid-template-columns: 228px minmax(0, 1fr);
+        --sidebar-width: 228px;
     }
     .sidebar {
         padding-bottom: 10px;
@@ -188,19 +193,6 @@
     .drive-nav a {
         height: 40px;
     }
-    /* With Tools and settings open, every page link fits a 695px window. */
-    .drive-nav:has(.nav-tools-toggle[aria-expanded="true"]) {
-        a {
-            height: 36px;
-        }
-        .nav-group,
-        .nav-tool-links {
-            gap: 2px;
-        }
-        .nav-tools-toggle {
-            min-height: 40px;
-        }
-    }
     .nav-group + .nav-group {
         margin-top: 6px;
         padding-top: 5px;
@@ -218,6 +210,21 @@
     }
     .app-shell:not(.public-shell) .workspace:not(.file-workspace) {
         padding-block-end: 24px;
+    }
+}
+
+/* In a low window every page link fits when Tools and settings is open. The sizes
+   depend on the window only, so opening the group resizes nothing. */
+@media (min-width: 1024px) and (max-height: 800px) and (pointer: fine) {
+    .drive-nav a {
+        height: 36px;
+    }
+    .nav-group,
+    .nav-tool-links:not([hidden]) {
+        gap: 2px;
+    }
+    .drive-nav .nav-tools-toggle {
+        min-height: 40px;
     }
 }
 

@@ -281,7 +281,7 @@ def test_upload_count_keeps_files_reachable_in_a_very_short_viewport(server, des
     "width,height,theme",
     [(1536, 695, "dark"), (820, 1180, "light"), (390, 844, "light")],
 )
-def test_tools_and_settings_collapses_during_file_browsing(
+def test_only_a_press_opens_or_closes_tools_and_settings(
     server, browser, width, height, theme
 ):
     touch = width <= 390
@@ -330,14 +330,27 @@ def test_tools_and_settings_collapses_during_file_browsing(
         drawer()
         expect(toggle).to_have_attribute("aria-expanded", "false")
 
-        # Opened by hand on one page, it stays closed when that page is opened again.
+        # Links never open or close it, and it resizes nothing.
+        def sizes():
+            return navigation.locator("a, button").evaluate_all(
+                """nodes => nodes.filter(node => !node.closest('#drive-tool-links'))
+                    .map(node => {
+                        const box = node.getBoundingClientRect();
+                        return [node.textContent, box.x, box.width, box.height];
+                    })"""
+            )
+
+        before = sizes()
+        assert len(before) >= 7
         toggle.press("Enter")
         expect(toggle).to_have_attribute("aria-expanded", "true")
-        for label in ("Transfers", "My Files"):
+        assert sizes() == before
+        for label in ("Transfers", "Shared Links", "Transfers", "My Files"):
             navigation.get_by_role("link", name=label, exact=True).click()
             expect(page.get_by_role("heading", name=label, exact=True)).to_be_visible()
             drawer()
-            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(toggle).to_have_attribute("aria-expanded", "true")
+        assert sizes() == before
 
 
 @pytest.mark.parametrize("width,height", [(1280, 420), (1536, 695)])

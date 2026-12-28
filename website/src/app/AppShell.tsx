@@ -650,18 +650,9 @@ export default function AppShell({
     const activeTool = TOOLS_NAVIGATION.links.find(
         (tool) => tool.view === view,
     );
-    const [toolsOverride, setToolsOverride] = useState<{
-        view: View;
-        expanded: boolean;
-    }>();
-    // Opening or closing the group by hand counts until the page changes. Otherwise
-    // it would open by itself when somebody returns to that page later.
-    if (toolsOverride && toolsOverride.view !== view)
-        setToolsOverride(undefined);
-    const toolsExpanded =
-        toolsOverride?.view === view
-            ? toolsOverride.expanded
-            : Boolean(activeTool);
+    // Only a press opens or closes the group. Links never do, so nothing in the
+    // sidebar moves by itself. A page of the group that is opened first shows it.
+    const [toolsExpanded, setToolsExpanded] = useState(Boolean(activeTool));
 
     const sidebarScroll = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
@@ -791,11 +782,9 @@ export default function AppShell({
                                                     ) || undefined
                                                 }
                                                 onClick={() =>
-                                                    setToolsOverride({
-                                                        view,
-                                                        expanded:
-                                                            !toolsExpanded,
-                                                    })
+                                                    setToolsExpanded(
+                                                        !toolsExpanded,
+                                                    )
                                                 }
                                             >
                                                 <SlidersHorizontal

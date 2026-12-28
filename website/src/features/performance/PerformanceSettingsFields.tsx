@@ -153,8 +153,9 @@ const limitText: Record<ResourceLimitKey, { line: string; help: ReactNode }> = {
         help: (
             <p>
                 Copies of recently used media, so they open faster. Files stay
-                in Telegram. Automatic follows the size of the disk; TGDrive may
-                use less than the limit. Disabled keeps no copies on the disk.
+                in Telegram. Automatic is a tenth of the disk, from 10 to 100
+                GiB. TGDrive uses less when the disk gets full. Disabled keeps
+                no copies on the disk.
             </p>
         ),
     },
@@ -164,8 +165,10 @@ const limitText: Record<ResourceLimitKey, { line: string; help: ReactNode }> = {
             <p>
                 The fastest copies of recently used media, and data on its way
                 to the disk cache. This is a part of the server's memory, not a
-                limit for all of TGDrive. Automatic follows the server; TGDrive
-                may use less than the limit. Disabled keeps no copies in memory.
+                limit for all of TGDrive. Automatic is about a seventh of the
+                memory that TGDrive may use, and less on a small server. TGDrive
+                uses less when memory runs low. Disabled keeps no copies in
+                memory.
             </p>
         ),
     },
@@ -174,7 +177,8 @@ const limitText: Record<ResourceLimitKey, { line: string; help: ReactNode }> = {
         help: (
             <p>
                 Separate from the media memory cache, and not a limit for the
-                total process memory. TGDrive starts with a small part and uses
+                total process memory. Automatic is about as much as for the
+                media memory cache. TGDrive starts with a small part and uses
                 more only when streams have to wait and the server has memory to
                 spare. Unknown memory does not cause growth. After you lower the
                 limit, running streams finish with the memory that they have.
@@ -195,8 +199,9 @@ const limitText: Record<ResourceLimitKey, { line: string; help: ReactNode }> = {
         help: (
             <p>
                 Uploads, imports and archives share this space, and new work has
-                to fit in it. Work that has already started keeps its space when
-                you lower the limit.
+                to fit in it. Automatic is half of the disk, and at least 16
+                GiB, as long as that much is free. Work that has already started
+                keeps its space when you lower the limit.
             </p>
         ),
     },
@@ -226,7 +231,7 @@ function automaticLabel(
     if (typeof automatic !== "number") return "Automatic";
     if (unit === 1)
         return `Automatic: ${automatic} ${automatic === 1 ? unitLabel.replace(/s$/, "") : unitLabel}`;
-    return `Automatic: up to ${(automatic / unit).toLocaleString()} ${unitLabel}`;
+    return `Automatic: up to ${(automatic / unit).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${unitLabel}`;
 }
 
 export function ResourceLimitField({
