@@ -277,8 +277,7 @@ recovery or initialize a new drive. Successful initialization clears the
 earlier discovery error from current status and retains it in backup activity.
 An existing catalog remains available for metadata operations during a Telegram
 outage.
-To start over on purpose, use **Start new drive** (see
-[backup and recovery](backup-recovery.md#start-a-new-drive)).
+To start over on purpose, [start a new drive](backup-recovery.md#start-a-new-drive).
 
 Full archive recovery runs from the website. After authentication and archive
 validation, it pauses writers, reacquires exclusive MongoDB ownership and
@@ -289,7 +288,7 @@ revokes browser sessions; a service restart reloads saved credentials and state.
 
 Upload admission is first-in, first-out and selects least-active eligible clients,
 preferring ready Premium slots with bot fallback. Uploads default to **one slot
-per bot** (**1–4** allowed); Premium clients keep one each. Uploads/reads share
+per bot** (`TELEGRAM_UPLOADS_PER_BOT`); Premium clients keep one each. Uploads/reads share
 account media/request budgets, channel pacing and persisted FloodWait deadlines.
 Demand precedes queued preloads
 without preempting running work. Download requests rotate their queued blocks
@@ -366,9 +365,9 @@ authorizations are revoked.
 
 ## Demo access boundaries
 
-Demo mode keeps one shared drive with two session capabilities. Everyone who opens
-the website gets visitor access; an optional separate demo administrator password
-grants full access. Each kind of session is signed with its own credential-bound
+Demo mode keeps one shared drive with two session capabilities. A visitor signs in
+with the usual password, or needs none with `DEMO_OPEN`. An optional separate demo
+administrator password grants full access. Each kind of session is signed with its own credential-bound
 key, so clients cannot promote a visitor cookie and credential rotation revokes the
 corresponding access.
 
@@ -1126,12 +1125,14 @@ guarantee a complex PDF will fit every device's memory.
 ZIP previews list directory entries without extracting payloads. The worker reads
 up to **32 MiB** through aligned **1 MiB** blocks and keeps four blocks in memory.
 It enforces the [ZIP listing limits](formats.md#file-previews) while validating
-the central directory before allocating entries. There are two parser slots and
+the central directory before allocating entries. For each
+[preview slot](performance.md#sizes-for-your-server) there are two parsers and
 16 pending requests. The parser has a **45-second** timeout within a **55-second**
 route deadline. On systems that support resource limits, the subprocess has
 **384 MiB** of address space and **10 seconds** of CPU time.
 
-The server caches up to **16 listings** and **64 MiB** for five minutes.
+The server caches listings for five minutes. They use 2 to 512 MiB of memory,
+depending on the size of the server.
 Concurrent requests for the same ZIP share one parse. Each request rechecks
 access and source identity, including cache hits and conditional responses.
 
@@ -1211,7 +1212,8 @@ picture and `too_short` for videos under 15 seconds. **Missing or failed only**
 skips those files, and also skips videos over 64 MiB that lack only a Storyboard
 once that limit has been reported. **Everything (force)** checks them again.
 
-**Automatic renderer:** one slot per process, **two-second** admission wait,
+**Automatic renderer:** [one slot for every two CPU cores](performance.md#sizes-for-your-server)
+(1–16) for viewers and as many for background work, **two-second** admission wait,
 **3-minute** operation timeout. Video metadata probing allows **1.5 seconds**.
 The first frame attempt seeks randomly between 40% and 60% of duration, or ten
 seconds in if duration is unknown; it and the first-frame fallback each allow

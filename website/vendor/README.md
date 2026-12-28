@@ -21,7 +21,7 @@ archive integrity, individual file hashes and the patch recipe identity.
 1. Review the pinned upstream URLs/integrities in `scripts/vendor_viewers.py` and
    the recipes in `website/scripts/patch-movi-player.js`, its hardening/decoding
    support files, and `patch-pdf-worker.js`.
-2. From the repository root, use supported Node.js 24.22:
+2. From the repository root, use the Node.js version in `.nvmrc`:
 
    ```bash
    python scripts/vendor_viewers.py --node node

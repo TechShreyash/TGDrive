@@ -1,6 +1,6 @@
 # See TGDrive in action
 
-[Docs home](README.md) · [User guide](README.md#use-tgdrive) · [Live demo and password](faq.md#can-i-try-tgdrive-before-installing-it)
+[Docs home](README.md) · [User guide](README.md#use-tgdrive) · [Live demo](faq.md#can-i-try-tgdrive-before-installing-it)
 
 ## v2.3 screenshots
 
@@ -13,7 +13,6 @@ See the controls in the current guides.
 - [Share link dialog](guides/share.md#share-and-revoke)
 
 ## Earlier tour and gallery
-
 
 The tour and gallery below were captured on **28 October 2026**. The public-demo
 screens use sample files. Monitoring, configuration and recovery screens use a
@@ -183,7 +182,7 @@ metrics, not deployment performance.
 ## Configure your drive
 
 Choose playback preloading, file split size, bot imports and timezone in
-**Configuration**. Resource budgets are automatic and appear under
+**Settings**. Resource budgets are automatic and appear under
 **Performance → Tuning → Automatic tuning**. [Settings and defaults](configuration.md)
 
 <details>
@@ -196,7 +195,7 @@ Choose playback preloading, file split size, bot imports and timezone in
 ![Thumbnail rebuild confirmation in the local demo](assets/thumbnail-rebuild.jpg)
 
 These settings captures show obsolete manual budgets; use the current
-Configuration guide and Performance tuning cards. The rebuild was not started.
+[settings guide](configuration.md) and Performance tuning cards. The rebuild was not started.
 [Rebuild instructions and bandwidth limits](thumbnails.md#rebuild-existing-thumbnails)
 
 </details>

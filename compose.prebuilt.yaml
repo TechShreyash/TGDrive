@@ -36,7 +36,7 @@ services:
             - tgdrive-data:/app/data
             - tgdrive-cache:/app/cache
         # A stop saves transfers and gives up the database lease. If Docker kills the
-        # app first, the next start waits about a minute for the old lease to end.
+        # app first, the next start waits about 20 seconds for the old lease to end.
         stop_grace_period: 90s
         security_opt:
             - no-new-privileges:true

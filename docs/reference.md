@@ -9,6 +9,23 @@ use the [user guide](README.md#use-tgdrive); for settings you can change on scre
 
 <a id="http-api"></a>
 <a id="resumable-browser-receipts"></a>
+<a id="conventions-and-authentication"></a>
+<a id="session-configuration-health-and-assets"></a>
+<a id="independent-channel-backup-and-recovery"></a>
+<a id="owner-connection-management"></a>
+<a id="listing-and-metadata"></a>
+<a id="atomic-folder-preparation"></a>
+<a id="move-and-bulk-actions"></a>
+<a id="performance-cache-inventory-and-preparation"></a>
+<a id="archive-jobs"></a>
+<a id="previews-and-media"></a>
+<a id="jobs"></a>
+<a id="transfer-history"></a>
+<a id="starred-items"></a>
+<a id="shares-downloads-and-ranges"></a>
+<a id="url-imports-and-transfer-routes"></a>
+<a id="torrent-imports"></a>
+<a id="errors-and-retry-discipline"></a>
 
 Moved API topics: [HTTP API](api.md) ·
 [Resumable browser receipts](api.md#resumable-browser-receipts).
@@ -79,7 +96,7 @@ override permits localhost HTTP. [Docker environment details](https://docs.docke
 
 | Deployment flag | Default | Behavior |
 | --- | --- | --- |
-| `DEMO_MODE` | false | Give everyone who opens the website restricted visitor access; protect Demo Files and lock management writes/backup downloads. A separately configured demo administrator can bypass those restrictions. Requires container recreation/redeploy. See [public demo mode](configuration.md#public-demo-mode). |
+| `DEMO_MODE` | false | Give visitors restricted access; protect Demo Files and lock management writes/backup downloads. A separately configured demo administrator can bypass those restrictions. Requires container recreation/redeploy. See [public demo mode](configuration.md#public-demo-mode). |
 | `DEMO_OPEN` | false | Only with `DEMO_MODE=true`: visitors need no password. By default they see the login screen and need `ADMIN_PASSWORD`. Has no effect on a private drive. |
 
 > [!IMPORTANT]
@@ -174,11 +191,11 @@ effect. Use `MAX_CONCURRENT_TRANSFERS` instead of the first one.
 saved with the drive is not used, because it may come from another server.
 `PATCH /api/v1/settings/performance` rejects those managed names with `422`.
 It also accepts the five nullable owner byte ceilings below, saved in MongoDB.
-`null` selects Auto. Values must be strict integers up to `2^53 - 1`; cache
+`null` selects **Automatic**. Values must be strict integers up to `2^53 - 1`; cache
 ceilings and reserve allow zero, staging must be positive, and stream working
 memory must be at least 2 MiB.
 
-| JSON key | Auto | Scope |
+| JSON key | Automatic value | Scope |
 | --- | --- | --- |
 | `cache_memory_limit_bytes` | [Follows the server](performance.md#sizes-for-your-server) | Retained media payload in RAM; zero disables this retention tier |
 | `cache_disk_limit_bytes` | A tenth of the disk, 10–100 GiB | Retained media payload on disk; zero disables this retention tier |
@@ -213,7 +230,7 @@ Other owner choices are saved in MongoDB:
 | Variable | Default | Meaning and bounds |
 | --- | --- | --- |
 | `AUTO_PRELOAD` | true | Enable extra bounded warming after delivered original audio/video playback bytes. Explicit downloads and unclassified range clients stay within requested ranges. Disabling it leaves adaptive response read-ahead and manual **Preload file** available. |
-| `MAX_CONCURRENT_TRANSFERS` (`max_concurrent_transfers`) | Automatic: one for each CPU core, 2–32 | Integer `1–64`; empty or `null` is automatic. A saved 2 from v2.3 or older also becomes automatic, because those versions saved their default ([how to set 2 again](release.md#upgrading-from-v23)). Live **Concurrent transfers** limit in **Settings → Transfer limits**; updates URL full-speed, torrent and upload limits without restarting, and lets twice as many upload chunks arrive at once if the server has the memory, while `BackgroundAdmission` pressure scaling stays active. |
+| `MAX_CONCURRENT_TRANSFERS` (`max_concurrent_transfers`) | Automatic: one for each CPU core, 2–32 | Integer `1–64`; empty or `null` is automatic. A saved 2 from an earlier 2.3 build also becomes automatic, because those builds saved their default ([how to set 2 again](release.md#upgrading-from-v23)). Live **Concurrent transfers** limit in **Settings → Transfer limits**; updates URL full-speed, torrent and upload limits without restarting, and lets twice as many upload chunks arrive at once if the server has the memory, while `BackgroundAdmission` pressure scaling stays active. |
 | `UPLOAD_SPLIT_MIB` | 2000 | TGDrive's default and maximum document size for every account, including Premium. Explicit 1–2000 values choose a smaller part size; 0 also uses 2000 MiB. Persisted plans keep their original boundaries. |
 | `TIMEZONE` | Asia/Kolkata | Installation-wide display timezone for owner and public dates/share expiry. Use a valid IANA name; the default is Asia/Kolkata (UTC+05:30). |
 
@@ -316,7 +333,7 @@ For lost drive data, follow [backup recovery](backup-recovery.md).
 | Variable | Default | Validation and behavior |
 | --- | --- | --- |
 | `MONGODB_URI` | Required | Secret URI beginning mongodb:// or mongodb+srv://. Missing/invalid configuration or failed database access rejects startup; no local database fallback. |
-| `MONGODB_URI_FILE` | Unset | Path to a text file with the MongoDB address, for Docker secrets. Read only when `MONGODB_URI` is empty. Startup waits up to 30 seconds for a missing, empty or unreadable file, then stops. The address is never logged or saved in backups. |
+| `MONGODB_URI_FILE` | Unset | Path to a text file with the MongoDB address, for Docker secrets. Read only when `MONGODB_URI` is empty, which the supplied Compose files do not allow without [an extra file](configuration.md#keep-the-mongodb-address-in-a-file). Startup waits up to 30 seconds for a missing, empty or unreadable file, then stops. The address is never logged or saved in backups. |
 | `ENCRYPTION_KEY` | Required, secret | 64 hex characters. Protects new encrypted Telegram documents (AES-256-CTR); current backup-file keys derive from it. Never stored in MongoDB, backups or logs. The drive remembers a fingerprint; startup stops if the key differs. [Coverage and exceptions](#stored-file-encryption). |
 | `MONGODB_DATABASE` | tgdrive | 1–63 ASCII letters/digits, underscores or hyphens; dedicated to one drive. |
 | `MONGODB_BACKUP_SECONDS` | 1 day (`86400`) | Integer, at least 60: a backup is made after this many seconds even when nothing changed. Changes are backed up earlier: about 10 minutes after they stop, at most about once an hour, and less often on a drive whose backups take long. **Back Up Now** requests an immediate point or retries pending publication; only an unfinished recovery blocks it. Check the confirmed-backup date and errors. While independent channel protection works, its backups replace the separate ones. |
@@ -430,10 +447,11 @@ Public-looking addresses that only a cloud platform answers are rejected too.
 
 | Variable/control | Shipped behavior |
 | --- | --- |
+| `TGDRIVE_IMAGE` | Compose interpolation only: the image that `compose.yaml` pulls. Defaults to `ghcr.io/techshreyash/tgdrive:latest`, the latest release. `compose.source.yaml` builds `tgdrive:local` instead. [Ready-made image for v2.3 testing](setup.md#use-a-ready-made-image). |
 | `BIND_ADDRESS` | Compose interpolation only; defaults to 127.0.0.1 for the host binding. It is not a Settings field. |
 | `PORT` | Local Compose's host port defaults to 8000; the supplied container command always listens on internal port 8000. |
 | `FORWARDED_ALLOW_IPS` | Optional explicit Uvicorn proxy trust override. The container launcher defaults to loopback plus the private IPs resolved from `TGDRIVE_PROXY_HOSTS`; the hosted Compose file sets that hostname to `coolify-proxy`. Unset or `auto` enables discovery. |
-| `TGDRIVE_PROXY_HOSTS` | Deployment-owned, comma-separated internal proxy hostnames. Only their resolved private IPs are trusted. TGDrive looks them up again every minute, and at once when the proxy appears under a new address. A DNS failure keeps the last known address and logs a warning; it never enables wildcard trust. |
+| `TGDRIVE_PROXY_HOSTS` | Deployment-owned, comma-separated internal proxy hostnames. Only their resolved private IPs are trusted. TGDrive looks them up again every minute, and at once when the proxy appears under a new address. A DNS failure keeps the last known address and logs a warning; it never enables wildcard trust. `@gateway` stands for the container's own network gateway, where a proxy on the same server comes from; the server Compose file sets it. |
 | `TGDRIVE_TRUST_CLOUDFLARE` | On by default. When the connection comes from one of Cloudflare's published addresses, `CF-Connecting-IP` names the visitor, so visitors do not share one login limit. The header is ignored from anyone else. Set `false` to turn this off. |
 | `TGDRIVE_AUTO_SECRETS` | Standard Compose sets true in the container environment. Generates a missing `SESSION_SECRET` once for a new drive in persistent DATA_DIR. It never generates `ENCRYPTION_KEY`; existing drives must reuse their original secrets. |
 | `DATA_BACKING_CAPACITY_DIR` | Optional absolute path to an existing empty directory on the verified backing filesystem for `DATA_DIR`; deployment-only, not restored from backups. |
@@ -451,7 +469,7 @@ configured probes are unavailable; TGDrive does not silently fall back to guest
 capacity. Without a probe, backing capacity remains unknown.
 
 Effective total and free bytes use the smaller reported capacity of the
-destination and its configured backing filesystem. Auto reserve sizing uses
+destination and its configured backing filesystem. Automatic reserve sizing uses
 that effective total, not a larger guest-only total. Each writer also applies its reserve and captured
 outstanding staging claims as appropriate. Data/cache paths select their matching
 probe; equal roots need consistent probe configuration. Reporting exposes no

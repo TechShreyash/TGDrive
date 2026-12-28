@@ -26,6 +26,16 @@ New pictures needed for v2.3, none taken yet:
 - The messages for a video that can't play smoothly and for audio that can't be played.
 - A finished extraction with skipped items, and a failed one with its saved files.
 - The audio viewer with artwork, and a Markdown file with a table and a task list.
+- **Shared Links** with its **Share Links** and **Download Links** tabs, and the **Copy
+  Download Link** dialog with the time left on an active link, for the
+  [sharing guide](../guides/share.md).
+- **Settings → Cache** and **Settings → Transfer limits** with **Automatic** sizes,
+  **Performance → Overview** with a finished **Speed check**, and **Performance → Tuning**.
+- **Logs** with an open **Details** row.
+- **Backups** with a confirmed backup, **Storage recovery** with **Backup found**, and
+  **Connections** with the Main Bot and Storage Bots.
+- My Files in **List** and on a phone, and **Recent**.
+- An open demo with **Owner sign-in** in the sidebar.
 
 <a id="readme-banner"></a>
 
@@ -69,7 +79,6 @@ The two bot screenshots show a synthetic bot and made-up user IDs. They were
 captured with the change that added them, not at `f095631`.
 
 Recheck the screenshots against the release candidate.
-
 
 ## What is included
 

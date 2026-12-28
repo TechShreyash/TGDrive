@@ -3,9 +3,9 @@
 [Docs home](README.md) · [Setup](setup.md) · [Configuration reference](reference.md)
 
 Choose how much retained cache and temporary staging TGDrive may use before
-large uploads or playback on a shared host. Leave **Auto** selected for bounded
+large uploads or playback on a shared host. Leave **Automatic** selected for bounded
 defaults, or save lower ceilings to leave more room for other applications.
-**Configuration** also holds playback preloading, split size and timezone.
+**Settings** also holds playback preloading, split size, bot imports and timezone.
 [Look up exact settings and defaults](reference.md#configuration).
 
 | I want to… | Where |
@@ -34,10 +34,11 @@ If another session changes settings first, reload before saving.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Preload during playback | On | Prepare upcoming original audio/video bytes. Off still allows requested-range read-ahead and manual **Preload file**. |
-| Retained media RAM ceiling | Auto: [follows the server](performance.md#sizes-for-your-server) | Lower it to leave more RAM for other work; zero disables this payload-retention tier. |
-| Media disk-cache ceiling | Auto: a tenth of the disk, 10–100 GiB | Limit retained media bytes on disk; zero disables this payload-retention tier. |
+| Media memory cache | Automatic: [follows the server](performance.md#sizes-for-your-server) | Lower it to leave more RAM for other work; zero disables this payload-retention tier. |
+| Media disk cache | Automatic: a tenth of the disk, 10–100 GiB | Limit retained media bytes on disk; zero disables this payload-retention tier. |
 | Disk cache retention | 24 hours | Expire disposable disk chunks after inactivity; reading a chunk refreshes its expiry. Minimum: 1 minute. |
 | Stream working memory | Automatic: [follows the server](performance.md#sizes-for-your-server) | Temporary shared read buffers, separate from retained RAM cache. Custom ceilings start at 2 MiB; there is no Disabled mode. |
+| Keep disk space free, under **Advanced storage protection** | Automatic: the larger of 1 GiB and 5% of the disk | [Free space](reference.md#file-capacity-staging-and-work-limits) that TGDrive leaves on the disks of the cache and of unfinished uploads. |
 
 Choose **Save changes** after editing cache settings. TGDrive adapts within that
 ceiling rather than reserving the full amount in advance. Clearing or expiring
@@ -49,24 +50,24 @@ foreground reads wait and measured headroom permits. Their ceiling does not
 reserve RAM or cap total process memory.
 See [preloading](guides/transfers.md#preload-a-file-for-smoother-playback-and-downloads).
 
-**Regenerate thumbnails, posters, and storyboards** creates missing preview images,
+**Regenerate Thumbnails, Posters, and Storyboards** creates missing preview images,
 or replaces all of them, in the background after confirmation. See [rebuild progress and limits](thumbnails.md#rebuild-existing-thumbnails).
+
+<a name="upload-size-and-available-disk-space"></a>
+<a name="upload-splitting"></a>
+<a name="url-downloads"></a>
 
 ## Transfer limits
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Concurrent transfers | Automatic: one for each CPU core, 2–32 | Live limit (custom `1–64`, seeded from `MAX_CONCURRENT_TRANSFERS`) for simultaneous URL full-speed downloads, torrent imports and uploads; twice as many upload chunks can arrive at once, if the server has the memory. Applies immediately without restarting while pressure scaling stays active. |
+| Temporary upload storage | Automatic: half of the disk, at least 16 GiB | Space for unfinished uploads, imports and archive work. It also limits the largest file. A custom value must be positive. |
 | File split size | 2000 MiB | TGDrive's maximum document size for every account. Choose 1–2000 (0 also uses 2000). Uploads with a saved plan keep their document sizes. |
-
-| Resource control | Auto | When to change it |
-| --- | --- | --- |
-| Temporary staging ceiling | Half of the disk, at least 16 GiB | Bound unfinished upload/import work; an explicit value must be positive. |
-| Protected free space | [Automatic reserve](reference.md#performance-and-cache-settings) | Set the [free-space reserve](reference.md#file-capacity-staging-and-work-limits) for the upload filesystem. |
 
 If a transfer is already waiting, [check current upload space and reservations](performance-tuning.md#diagnose-an-upload-space-wait) before changing a ceiling.
 
-Save before starting more work. A lower staging ceiling preserves unchanged
+Save before starting more work. A lower **Temporary upload storage** limit preserves unchanged
 or shrinking claims for already admitted work. New or growing claims must fit
 the new ceiling, other reservations and actual free space. Encrypted bot imports
 reserve their declared size when their turn starts and share this budget with
@@ -122,7 +123,7 @@ Earlier managed resource variables seed startup; saved owner ceilings bound
 the live governor budgets. Save applies reductions immediately; growth can wait
 for the normal five-second governor pass. Configured concurrency ceilings remain,
 apart from the preload CPU cap. Pacing and queue size keep their startup values.
-Disk retention and the stream-memory ceiling are saved on the Cache page. See
+Disk retention and the stream-memory ceiling are saved in **Settings → Cache**. See
 [which settings are managed](reference.md#performance-and-cache-settings).
 
 </details>
@@ -150,12 +151,37 @@ Saved dashboard preferences still take precedence over startup defaults.
 | Variable | Use |
 | --- | --- |
 | `MONGODB_URI` | The private MongoDB address. |
-| `MONGODB_URI_FILE` | Path to a file that holds the address, such as a Docker secret. Used only when `MONGODB_URI` is empty. Startup waits up to 30 seconds for the file. |
+| `MONGODB_URI_FILE` | Path to a file that holds the address, such as a Docker secret. Used only when `MONGODB_URI` is empty. Startup waits up to 30 seconds for the file. [Use it with Docker Compose](#keep-the-mongodb-address-in-a-file). |
 
 MongoDB is required for every deployment. Invalid configuration or failed
 database access stops startup; no local database is substituted. A pristine
 database is initialized automatically.
 See [startup and recovery boundaries](architecture.md#lifecycle).
+
+### Keep the MongoDB address in a file
+
+`compose.yaml` stops when `MONGODB_URI` is empty. To use a file instead:
+
+1. Leave the example `MONGODB_URI` line in `.env`. The extra file below replaces it.
+2. Save the address in `mongodb_uri.txt` next to `compose.yaml`. The container runs as
+   user 10001 and must be able to read this file. Never commit it.
+3. Create `compose.secret.yaml`:
+
+   ~~~yaml
+   services:
+       app:
+           environment:
+               MONGODB_URI: ""
+               MONGODB_URI_FILE: /run/secrets/mongodb_uri
+           secrets:
+               - mongodb_uri
+
+   secrets:
+       mongodb_uri:
+           file: ./mongodb_uri.txt
+   ~~~
+
+4. Add `-f compose.secret.yaml` at the end of the files in every Compose command.
 
 ## Telegram bot access
 
@@ -253,11 +279,11 @@ is kept only in the visitor's browser, never in the database. One network addres
 can start 60 visits in five minutes. Only the website's own page starts a visit:
 API calls, files, share links, embeds and health checks do not.
 
-Visitors can inspect Configuration and Management status but cannot change
+Visitors can look at **Settings**, **Connections** and **Backups** but cannot change
 settings/accounts, start Premium login, refresh connections, manage backups or
 download backup files. These restrictions apply to direct API requests too;
-credentials remain private. If configuration fails to load, **Try Again** appears
-before controls; file features remain accessible.
+credentials remain private. If the settings fail to load, **Try Again** appears
+instead of them; file features remain accessible.
 
 Normal file features and background work continue with their usual limits.
 Anyone who opens the website can use them, so set

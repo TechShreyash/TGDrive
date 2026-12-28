@@ -2,8 +2,9 @@
 
 [Docs home](README.md) · [Architecture](architecture.md) · [Release verification](release.md)
 
-Development needs Docker with Compose 2.24+ plus the
-[supported runtimes](#version-baseline-and-dependency-policy). Linux and macOS work
+Development needs Docker with Compose 2.24+, [uv](https://docs.astral.sh/uv/getting-started/installation/),
+which also installs Python, and Node from the
+[supported versions](#version-baseline-and-dependency-policy). Linux and macOS work
 natively; on Windows, use WSL Ubuntu with the checkout in the Linux filesystem.
 Develop on `dev`; normal installations use stable `main` or a published tag
 through [Setup](setup.md). How to propose changes: [CONTRIBUTING.md](../CONTRIBUTING.md).
@@ -43,7 +44,8 @@ metadata and engine responses.
 
 ## Run while editing
 
-With private configuration and an existing drive:
+With your private `.env` and a test drive. For a new drive, put `TGDRIVE_AUTO_SECRETS=true`
+in front of the command, or set `SESSION_SECRET`:
 
 ```bash
 COOKIE_SECURE=false uv run --frozen python -m uvicorn tgdrive.web.app:create_app --factory \
@@ -524,7 +526,7 @@ applies the formatter.
 | `tests/` | Python tests grouped into domain packages, plus `browser/` |
 | `tests/support/` | Shared app fixtures, synthetic server and generated samples |
 | `tests/fixtures/` | Committed media fixtures shared by tests |
-| `scripts/` | Release packaging, viewer vendoring and brand asset tooling |
+| `scripts/` | Check runner, test database, container and release checks, viewer vendoring and brand assets |
 | `scripts/benchmark/` | [Benchmark suite](benchmarks/README.md) for a private test instance |
 | `docs/` | Public guides and their showcase assets |
 | `website/public/` | Browser assets, fonts, player and third-party notices |

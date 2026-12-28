@@ -12,6 +12,7 @@ published release, follow the [v2.2.0 user guide](https://github.com/TechShreyas
 - [Upload files or folders](guides/upload.md) · [Recover an interrupted upload](guides/upload.md#recover-an-interrupted-upload) · [Upload a large file](guides/upload.md#upload-a-large-file)
 
 <a name="upload-through-your-telegram-bot"></a>
+<a name="optional-telegram-bot-interface"></a>
 <a name="pooled-bot-imports-and-temporary-copies"></a>
 <a name="import-from-a-url"></a>
 <a name="import-a-torrent-or-magnet-link"></a>

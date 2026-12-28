@@ -100,7 +100,7 @@ downloads the stored Telegram document again. It never decodes the original file
 ## Rebuild existing thumbnails
 
 1. Open **Settings → Cache → Thumbnails, posters, and storyboards**.
-2. Choose **Regenerate thumbnails, posters, and storyboards**.
+2. Choose **Regenerate Thumbnails, Posters, and Storyboards**.
 3. Pick a mode:
    - **Missing or failed only** *(default)*: generates only missing or
      previously failed **Thumbnails**, **Posters**, and **Storyboards**. Reuses
@@ -111,7 +111,7 @@ downloads the stored Telegram document again. It never decodes the original file
      **Posters**, and **Storyboards**. On bots, replaced Telegram documents
      cannot be deleted, so forced regeneration updates which document the
      catalog points to.
-4. Review the bandwidth/runtime warning, then choose **Start regeneration**.
+4. Review the bandwidth/runtime warning, then choose **Start Regeneration**.
 5. Track checked files, separate counts for **Thumbnails**, **Posters**, and
    **Storyboards**, skipped/failed counts, elapsed time, ETA, and source bytes
    read. You can close the browser and return later.

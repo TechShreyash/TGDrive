@@ -18,7 +18,7 @@ illustrative and do not certify the validation still listed below.
 | Video Continue with cross-device owner positions, local anonymous positions, track/subtitle menus, chapters and seek previews | [Player](guides/files.md#open-preview-and-download) |
 | Photos, PDFs and text | [Previews](guides/files.md#open-preview-and-download) · [PDF reader](guides/files.md#read-a-pdf) |
 | Scoped read-only share links and embeddable file/folder viewers | [Sharing](guides/share.md#share-and-revoke) · [Embeds](guides/share.md#embed-a-file-or-folder-in-a-website) |
-| Preloads, monitoring and multiple Telegram accounts | [Performance](performance.md) · [Configuration](configuration.md) |
+| Preloads, monitoring, a speed check, owner Logs and multiple Telegram accounts | [Performance](performance.md) · [Speed check](performance-tuning.md#run-a-speed-check) · [Logs](guides/transfers.md#read-logs) · [Configuration](configuration.md) |
 | MongoDB persistence, encrypted backups derived from `ENCRYPTION_KEY`, database restore and optional independent-channel recovery | [Backup & recovery](backup-recovery.md) |
 | Encrypted new uploads with legacy plaintext reads | [Encryption coverage](reference.md#stored-file-encryption) |
 | Indexed folder cursor pages and server-side sort/type filters | [Browse](guides/files.md#browse-and-organize) · [API](api.md#listing-and-metadata) |

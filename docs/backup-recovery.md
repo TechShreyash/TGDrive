@@ -5,6 +5,9 @@
 Use this guide to protect the drive or choose what to restore. For a published
 v2.2.0 installation, use its [tagged backup and recovery guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md).
 
+<a name="choose-a-recovery-route"></a>
+<a name="choose-the-right-mongodb-recovery-route"></a>
+
 ## What you need after a loss
 
 Start with the resources that are still accessible. A TGDrive recovery file
@@ -23,6 +26,9 @@ that still holds the file parts.
 [Create and confirm a backup](#how-backups-work) ·
 [Save recovery material](#save-off-host-recovery-material) ·
 [Upgrade or recover a v2.2 drive](#upgrade-or-restore-an-older-drive)
+
+<a name="save-your-recovery-file-and-key"></a>
+<a name="keep-the-mongodb-recovery-kit-outside-the-server"></a>
 
 ## Save off-host recovery material
 
@@ -47,6 +53,10 @@ unfinished upload staging, and browser sessions. Keep persistent volumes for
 local configuration and recovery state. Use the
 [interrupted-work guidance](operations.md#after-a-shutdown-crash-or-network-loss)
 for unfinished transfers.
+
+<a name="automatic-database-backups"></a>
+<a name="make-and-check-a-mongodb-backup"></a>
+<a name="what-the-recovery-file-contains"></a>
 
 ## How backups work
 
@@ -187,12 +197,16 @@ resource requirements.
 
 </details>
 
+<a name="restore-a-lost-database-from-telegram"></a>
+
 ## Restore after losing MongoDB
 
 1. Stop the old instance and prepare a separate empty dedicated MongoDB database.
    Point `MONGODB_URI` and, if set, `MONGODB_DATABASE` at it. Keep the original
    `ENCRYPTION_KEY`, working channel configuration, and an explicit
-   `ADMIN_PASSWORD` or `ADMIN_PASSWORD_HASH`.
+   `ADMIN_PASSWORD` or `ADMIN_PASSWORD_HASH`. If MongoDB ran
+   [on the lost server](setup.md#mongodb-on-the-same-server), use the same Compose files
+   on the new server. Its database starts empty.
 2. Start TGDrive and sign in. In **Storage recovery**, choose the backup source.
 
    | Source or status | Action |
@@ -206,7 +220,8 @@ resource requirements.
    surviving channel**. Enter the channel ID to confirm and choose **Verify
    and prepare database restore**. Wait for **Recovered drive verified** and
    choose **Activate recovered drive** after typing the channel ID again.
-4. Restart TGDrive when prompted. [Verify the recovered drive](#verify-the-recovered-drive).
+4. Restart TGDrive when prompted: `docker compose restart app`, or **Restart** in Coolify.
+   [Verify the recovered drive](#verify-the-recovered-drive).
 
 A file whose messages are gone from Telegram stays in the drive, with its name
 and folder, but it cannot be opened. TGDrive shows how many there are and their
@@ -307,6 +322,9 @@ the record to force startup or assume that it can replace the missing archive.
    **Backups** and [confirm a fresh restore point](#how-backups-work) before
    retiring old resources.
 
+<a name="set-up-an-independent-backup-channel"></a>
+<a name="enable-and-confirm-the-first-copy"></a>
+
 ## Add a backup channel
 
 A second private channel protects files included in its last confirmed restore
@@ -333,6 +351,8 @@ A channel that already holds an older backup of this same drive can be set up
 again. The files in it are used again instead of being copied a second time.
 [Pacing and verification](architecture.md#independent-backup-pacing-and-verification).
 
+<a name="recover-a-lost-main-channel-from-a-surviving-channel"></a>
+
 ### Main channel lost
 
 1. On **Storage recovery**, or in **Backups → Restore backup** if the catalog
@@ -349,10 +369,14 @@ again. The files in it are used again instead of being copied a second time.
 The backup channel's files stay in place and keep their backup role.
 [Verify the recovered drive](#verify-the-recovered-drive).
 
+<a name="rebuild-a-lost-backup-from-the-surviving-main-channel"></a>
+
 ### Backup channel lost
 
 Create a new private backup channel and bot, then **Backup settings → Replace
 backup channel**. Wait for **Backup confirmed**. Nothing is erased in Telegram.
+
+<a name="interruptions-and-reports"></a>
 
 ## Interruptions
 
@@ -411,6 +435,8 @@ For an intentional fresh start, use this order:
 A new drive cannot use the backup channel of an old one, because the old backup
 there would be replaced. Use a new private backup channel.
 Starting an empty drive does not import or erase the old files.
+
+<a name="older-backups"></a>
 
 ## Upgrade or restore an older drive
 

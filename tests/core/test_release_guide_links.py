@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from functools import cache
@@ -10,7 +11,38 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
+from tgdrive.speedcheck.report import DOCS, RULES
+
 _ROOT = Path(__file__).resolve().parents[2]
+
+
+def _tracked_files() -> frozenset[Path] | None:
+    """Files that a release contains, or None in an extracted source archive."""
+    if not (_ROOT / ".git").exists():
+        return None
+    listed = subprocess.run(
+        ["git", "ls-files", "-z"],  # noqa: S607 - Git of the developer or CI.
+        cwd=_ROOT,
+        check=True,
+        capture_output=True,
+    )
+    return frozenset(
+        _ROOT / name for name in listed.stdout.decode().split("\0") if name
+    )
+
+
+_TRACKED = _tracked_files()
+# Folders are not listed by Git, so a link to one needs its files.
+_TRACKED_FOLDERS = frozenset(
+    folder for path in _TRACKED or () for folder in path.parents
+)
+
+
+def _is_shipped(path: Path) -> bool:
+    return _TRACKED is None or path in _TRACKED or path in _TRACKED_FOLDERS
+
+
+# Local review notes are not tracked, so the check leaves them out.
 _GUIDES = sorted(
     path
     for path in (
@@ -18,7 +50,8 @@ _GUIDES = sorted(
         *(_ROOT / "docs").rglob("*.md"),
         _ROOT / "website/vendor/README.md",
     )
-    if not any(part.startswith(".") for part in path.relative_to(_ROOT).parts)
+    if _is_shipped(path)
+    and not any(part.startswith(".") for part in path.relative_to(_ROOT).parts)
 )
 # The app, issue templates, and published guides link to these destinations.
 _RETAINED_LINKS = (
@@ -39,6 +72,22 @@ _RETAINED_LINKS = (
     "docs/usage.md#preload-a-file-for-smoother-playback-and-downloads",
     "docs/usage.md#read-transfer-logs",
     "docs/usage.md#create-and-extract-zip-archives",
+    # Recovery and settings guides of 2.2, which people open when a drive is lost.
+    "docs/backup-recovery.md#save-your-recovery-file-and-key",
+    "docs/backup-recovery.md#choose-a-recovery-route",
+    "docs/backup-recovery.md#restore-a-lost-database-from-telegram",
+    "docs/backup-recovery.md#recover-a-lost-main-channel-from-a-surviving-channel",
+    "docs/backup-recovery.md#set-up-an-independent-backup-channel",
+    "docs/configuration.md#upload-splitting",
+    "docs/operations.md#emergency-database-restore",
+    "docs/performance.md#read-the-performance-page",
+    "docs/reference.md#listing-and-metadata",
+    "docs/release.md#upgrading-from-v23",
+)
+# Addresses of this repository's files on GitHub, in the app and in the guides.
+_PUBLISHED = re.compile(
+    r"https://github\.com/TechShreyash/TGDrive/blob/(?:main|dev)/"
+    r"([A-Za-z0-9_./#%-]*[A-Za-z0-9_/#-])"
 )
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _LINK = re.compile(r"\]\(\s*<?([^\s)>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
@@ -122,6 +171,7 @@ def _broken_links(guide: Path, links: Iterable[str]) -> list[str]:
         if (
             not target.is_relative_to(_ROOT)
             or not target.exists()
+            or not _is_shipped(target)
             or (
                 url.fragment
                 and target.suffix == ".md"
@@ -143,3 +193,44 @@ def test_shipped_guide_links_resolve(guide: Path) -> None:
 @pytest.mark.parametrize("link", _RETAINED_LINKS)
 def test_retained_guide_links_resolve(link: str) -> None:
     assert not _broken_links(_ROOT / "README.md", (link,)), link
+
+
+def _published_links() -> set[str]:
+    sources = [
+        *_GUIDES,
+        *(_ROOT / ".github").rglob("*.yml"),
+        *(_ROOT / "tgdrive").rglob("*.py"),
+        *(_ROOT / "website/src").rglob("*.ts*"),
+    ]
+    links = {
+        link
+        for source in sources
+        for link in _PUBLISHED.findall(source.read_text(encoding="utf-8"))
+    }
+    # The speed check puts its addresses together from two parts.
+    base = "".join(_PUBLISHED.findall(DOCS))
+    return links | {base + rule.link for rule in RULES.values()}
+
+
+def test_links_to_published_guides_resolve() -> None:
+    links = _published_links()
+    assert "docs/performance-tuning.md#slow-disk" in links
+    assert "docs/backup-recovery.md" in links
+    assert _broken_links(_ROOT / "README.md", sorted(links)) == []
+
+
+def test_check_finds_missing_files_images_anchors_and_untracked_notes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    readme = _ROOT / "README.md"
+    links = (
+        "docs/missing.md",
+        "docs/assets/missing.jpg",
+        "docs/setup.md#missing-anchor",
+        "docs/setup.md",
+        "docs/assets/",
+    )
+    assert _broken_links(readme, links) == list(links[:3])
+    monkeypatch.setitem(globals(), "_TRACKED", frozenset({readme}))
+    monkeypatch.setitem(globals(), "_TRACKED_FOLDERS", frozenset({_ROOT}))
+    assert _broken_links(readme, ("README.md", "docs/setup.md")) == ["docs/setup.md"]

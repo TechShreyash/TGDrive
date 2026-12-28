@@ -17,15 +17,28 @@ artifacts, follow [Check docs and media](#check-docs-and-media) or
 
 ## Check docs and media
 
-1. From the repository root, run the shipped-guide link and agent-guard checks.
+1. From the repository root, run the checks for guide links, settings, routes and agent guides.
 
    ~~~bash
    uv run --frozen python -m pytest -q \
-     tests/core/test_release_guide_links.py tests/core/test_agent_setup_guards.py
+     tests/core/test_release_guide_links.py tests/core/test_reference_docs.py \
+     tests/core/test_agent_setup_guards.py
    ~~~
 
-   The checks should pass for relative links, image references, and retained
-   anchors. Run them again from a clean source extraction when verifying a release.
+   They fail for a broken relative link, image or retained anchor, for a link from the app
+   to a missing guide, and for a setting or API route that the reference does not name.
+   In a checkout they read only files that Git tracks. Local review notes are left out, and
+   a guide cannot link to a file that you forgot to add.
+
+   Before a release, run them again from a clean extraction of your commit:
+
+   ~~~bash
+   clean=$(mktemp -d)
+   git archive HEAD | tar -x -C "$clean"
+   (cd "$clean" && uv run --frozen python -m pytest -q \
+     tests/core/test_release_guide_links.py tests/core/test_reference_docs.py)
+   ~~~
+
 2. Follow each changed command or example against the revision it describes.
    Confirm the result the guide says to expect. Use a disposable deployment for
    examples that write data.

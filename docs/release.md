@@ -284,22 +284,24 @@ bot, private channel and drive, and record the results with the release:
 
 ## Upgrade notes
 
-### Upgrading from v2.3
+<a name="upgrading-from-v23"></a>
 
-TGDrive now chooses its sizes from the CPU cores and memory of your server. You do not
+### Upgrading from an earlier 2.3 build
+
+This is for drives that already ran a 2.3 test build from `dev`. TGDrive now chooses its sizes from the CPU cores and memory of your server. You do not
 need to change anything.
 
-- **Concurrent transfers:** v2.3 saved its default of 2 with every settings change, so a
+- **Concurrent transfers:** earlier builds saved their default of 2 with every settings change, so a
   saved 2 becomes **Automatic**: one for each CPU core, 2–32. Any other number stays. To
   use 2 again, open **Settings → Transfer limits**, change **Concurrent transfers** from
   **Automatic** to **Custom limit**, enter 2 and save.
 - **Container memory:** the Compose files no longer limit TGDrive to 2 GB. It leaves about
   a third of the server's memory to other programs. A `TGDRIVE_MEMORY_LIMIT` in your
   `.env` still applies.
-- **Going back to v2.3** needs no step for these settings, also with a new backup. v2.3
-  runs at most 8 transfers and uses 2 when the setting is on Automatic. This version uses
-  your own number again after you return, unless you saved other performance settings in
-  v2.3.
+- **Going back to an earlier build** needs no step for these settings, also with a new
+  backup. It runs at most 8 transfers and uses 2 when the setting is on Automatic. This
+  version uses your own number again after you return, unless you saved other performance
+  settings in the earlier build.
 
 ### Upgrading to v2.3
 
@@ -313,17 +315,17 @@ and **Download Links** in separate tabs. New Download Links still expire after
 
 TGDrive v2.3 stores **Thumbnails**, **Posters**, and **Storyboards** as
 encrypted Telegram documents (copied to the **Channel Replica** when enabled)
-and serves them from a shared **512 MiB disk LRU cache** with zero live
-rendering on tile requests.
+and serves them from one shared disk cache of 1% of the disk (512 MiB to 8 GiB),
+with no live rendering in lists and grids.
 
 - **No automatic backfill on upgrade:** to avoid surprise bandwidth spikes,
   existing v2.2 files keep showing their current disk cache, format icon, or
   timestamp until you choose to regenerate them.
 - **Manual regeneration:** when ready, open **Settings → Cache → Thumbnails,
-  posters, and storyboards**, choose **Regenerate thumbnails, posters, and
-  storyboards**, pick **Missing or failed only** *(default)* to fill gaps or
+  posters, and storyboards**, choose **Regenerate Thumbnails, Posters, and
+  Storyboards**, pick **Missing or failed only** *(default)* to fill gaps or
   **Everything (force)** to replace all assets, and click **Start
-  regeneration**. You can **Pause**, **Resume**, or **Cancel rebuild** at any
+  Regeneration**. You can **Pause**, **Resume**, or **Cancel Rebuild** at any
   time.
 - **Replaced documents stay:** bots cannot delete replaced Telegram documents, so
   forced regeneration only updates which document the catalog points to.

@@ -42,8 +42,8 @@ Queue times are estimates.
 
 For an uptime monitor, watch `/health/ready`. It fails when MongoDB or Telegram is
 unavailable or the drive needs recovery. It does not test a full file or public
-domain. Docker watches `/healthz` instead, which only says that the server can show
-its pages, so an outage does not take the whole site offline.
+domain. Docker watches `/health/live` instead, which only says that the server
+answers, so an outage does not take the whole site offline.
 
 Accepted server jobs continue with the browser closed while TGDrive, MongoDB and
 Telegram stay available. A server can keep them running while your laptop is off.
@@ -229,6 +229,9 @@ the original deployment key.
 
 For hosting, use [Coolify](setup.md#coolify) or [server Compose](setup.md#docker-compose-on-a-server). Retain surviving persistent volumes. If Atlas paused the cluster, [resume it](https://www.mongodb.com/docs/atlas/pause-terminate-cluster/) first.
 
+<a name="emergency-database-restore"></a>
+<a name="encrypted-telegram-backups"></a>
+
 ## Backups and database restore
 
 Recovery files, backup channels and database restore are covered in
@@ -304,7 +307,8 @@ The independent backup bot has separate credentials and permissions; check its [
 ## HTTPS and private configuration
 
 For public access, use an HTTPS reverse proxy, `COOKIE_SECURE=true` and a private
-app port. Trust only your actual proxy's addresses. Preserve authorization/cache
+app port. Trust only your actual proxy's addresses
+([how to set this up](setup.md#https-in-front-of-tgdrive)). Preserve authorization/cache
 headers; do not let a proxy/CDN cache private responses or share URLs.
 Keep `ALLOW_PRIVATE_REMOTE_URLS=false` unless internal-network imports are intentional.
 
@@ -392,8 +396,16 @@ Login password resets do not change `ENCRYPTION_KEY` or affect backups.
 ## Upgrade and rollback
 
 1. Finish active work. Keep a confirmed backup and the matching key off-host.
-   Record the running source revision or image digest, the Compose project
-   name, and your private deployment settings.
+   Record what runs now, the Compose project name, and your private deployment settings:
+
+   ~~~bash
+   # A build from source:
+   git rev-parse HEAD
+   # A ready-made image:
+   docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' \
+     "$(docker compose ps -q app)"
+   ~~~
+
 2. Choose the target revision. For a v2.3 development build, follow
    [Build from the repository](setup.md#build-from-the-repository-dev-or-local-edits).
    For an already published image version, pin that version or digest with
@@ -408,15 +420,25 @@ Login password resets do not change `ENCRYPTION_KEY` or affect backups.
 **Before a rollback, wait until Transfers shows no unfinished upload.** This version
 continues uploads after a restart. An older one marks them as failed and
 deletes the received bytes, so you would have to upload those files again.
-v2.3 runs at most 8 **Concurrent transfers**
-([what changes](release.md#upgrading-from-v23)). For an earlier 2.3 build, also
+Earlier 2.3 builds run at most 8 **Concurrent transfers**
+([what changes](release.md#upgrading-from-v23)). For one of them, also
 [revoke the renamed Download Links](backup-recovery.md#go-back-to-an-earlier-23-version)
 that it can't back up.
 
 For a rollback within a compatible database format, stop the current app and
 redeploy the recorded image digest or source revision using its own Compose
 files. Check that you can sign in, open the expected files, and download a
-representative original.
+representative original. For a build from source, get the recorded revision like this,
+then repeat your build command:
+
+~~~bash
+git fetch --depth 1 origin <recorded-revision>
+git checkout <recorded-revision>
+~~~
+
+`git switch dev` brings you back to the development version. For a
+[ready-made image](setup.md#use-a-ready-made-image), put the recorded revision in place of
+`dev` in `TGDRIVE_IMAGE` and repeat `up -d`.
 
 To return to v2.2 after the schema upgrade, stop v2.3 and restore the pre-upgrade
 archive with its original recovery key in a separate empty database using
@@ -471,11 +493,13 @@ database, [open it with its original key](backup-recovery.md#upgrade-or-restore-
 | Every page is slow | Measure the [distance to MongoDB](performance-tuning.md#database-distance). |
 | MongoDB cannot connect | URI/password, Atlas Network Access, cluster availability and permissions |
 | Startup exits; website unavailable | Correct MongoDB configuration, authentication, network access and replica-set transaction support. A pristine database initializes automatically; existing or incomplete state requires recovery. See [setup](setup.md). |
-| Another installation owns the database | Stop the old app and let its lease expire. After a forced stop this takes about a minute. On Coolify, check that it [does not start two containers at once](setup.md#coolify-with-the-docker-image-type). |
+| Another installation owns the database | Stop the old app and let its lease expire. After a forced stop this takes about 20 seconds with the same data volume, and up to a minute without it. On Coolify, check that it [does not start two containers at once](setup.md#coolify-with-the-docker-image-type). |
 | Catalog missing | Verify database name and use [recovery](backup-recovery.md); preserve the database, volumes, secrets and unfinished bytes. Do not clear a volume to bypass recovery. |
 | Old transfer stuck after a fresh install | It is saved in this browser only. Cancel marks it cancelled when the server no longer knows it. |
 | A saved account shows an error | It could not connect. Fix the token, session or channel permissions, then use **Connections → Refresh**. |
 | Backup fails or the recovery file cannot open | [Confirm pin and backup status](backup-recovery.md#how-backups-work). [Choose the version and key for the archive](backup-recovery.md#upgrade-or-restore-an-older-drive). |
+| The image cannot be pulled, or the build is `Killed` | [Use a ready-made image](setup.md#use-a-ready-made-image). |
+| Sign-in fails with **Cross-origin requests are not allowed** | Your proxy must send `Host` and `X-Forwarded-Proto`. If it runs in a container or on another server, [trust its address](setup.md#https-in-front-of-tgdrive). |
 | Upload waits for server space | [Read the staging budget, reservations, and available space](performance-tuning.md#diagnose-an-upload-space-wait). |
 | `ACTIVATION_RESOURCE_LIMIT` | Preserve the rejected pending record, database, volumes and keys. Follow the separate-deployment procedure only with an intact compatible archive; [prerequisites and limits](backup-recovery.md#restore-after-losing-mongodb). |
 | Upload cannot resume | Reselect the original in the existing transfer. Start a new upload for files shown as **Failed**. |
@@ -486,6 +510,9 @@ database, [open it with its original key](backup-recovery.md#upgrade-or-restore-
 | Copied private URL fails | Use Copy download link or an explicit share; owner URLs require its cookie. |
 | Revoked share still plays | Already received/buffered bytes cannot be recalled. |
 | URL import interrupted | In Transfers, retry an eligible failed job. After a server restart ends a job, submit a new URL import. |
+
+<a name="disposable-media-cache-and-preloads"></a>
+<a name="tune-a-busy-installation"></a>
 
 ## Media cache and slow installations
 

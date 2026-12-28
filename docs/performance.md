@@ -42,6 +42,9 @@ Upgrade the resource limiting the affected stage. Device intake still depends
 on your uplink; shared downloads use server upload bandwidth and each viewer's
 connection. [Choosing server capacity](performance-tuning.md#what-a-server-upgrade-changes).
 
+<a name="investigate-a-slowdown"></a>
+<a name="read-the-performance-page"></a>
+
 ## Find out what is slow
 
 `GET /api/v1/performance?include=timings` shows where time went in the last five
@@ -77,10 +80,10 @@ current values, a reason for each value and the latest measurements under
 
 | Value | Rule |
 | --- | --- |
-| Memory cache | Up to 25% of available memory, bounded by the saved ceiling; Auto ceiling [follows the server](#sizes-for-your-server). Zero while a helper program waits for memory |
-| Disk reserves (`min_free_bytes`, `cache_min_free_bytes`) | Saved protected-free-space value, or Auto: larger of 1 GiB and 5% of the limiting measured filesystem capacity |
-| Disk cache | Up to 50% of free media-cache disk after reserve, bounded by the saved ceiling; Auto ceiling a tenth of the disk, 10–100 GiB |
-| Total staging budget, logical file ceiling | Free staging disk after reserve plus allocated staging, bounded by the saved ceiling; Auto ceiling half of the disk and at least 16 GiB. Admission still checks other reservations and actual free space |
+| Memory cache | Up to 25% of available memory, bounded by the saved ceiling; automatic ceiling [follows the server](#sizes-for-your-server). Zero while a helper program waits for memory |
+| Disk reserves (`min_free_bytes`, `cache_min_free_bytes`) | Saved protected-free-space value, or automatic: larger of 1 GiB and 5% of the limiting measured filesystem capacity |
+| Disk cache | Up to 50% of free media-cache disk after reserve, bounded by the saved ceiling; automatic ceiling a tenth of the disk, 10–100 GiB |
+| Total staging budget, logical file ceiling | Free staging disk after reserve plus allocated staging, bounded by the saved ceiling; automatic ceiling half of the disk and at least 16 GiB. Admission still checks other reservations and actual free space |
 | Concurrency | Preserve configured startup ceilings. Shared background admission adapts to queued work, CPU, memory, storage and Telegram headroom. The preload-specific limit also stays within 4 jobs per CPU. |
 
 Memory uses visible cgroup limits and usage, with separately scoped kernel/VM
@@ -137,7 +140,7 @@ server's memory, because MongoDB and other programs need the rest.
 | Size | 1 core, 512 MB limit | 2 cores, 4 GB shared | 32 cores, 128 GB limit |
 | --- | --- | --- | --- |
 | Threads for database reads and other waiting | 16 | 32 | 96 |
-| Password checks at a time | 1 | 2 | 16 |
+| Threads for password checks. Sign-ins still take turns | 1 | 2 | 16 |
 | Threads for decryption and checksums | 1 | 2 | 32 |
 | Threads for each of media cache, staged reads and import writes | 4 | 4 | 32 |
 | MongoDB connections | 24 | 40 | 104 |
@@ -179,12 +182,12 @@ and disk; see their current values on **Performance**.
 
 | Budget | Value |
 | --- | --- |
-| Retained RAM | Up to ¼ of available memory, within the owner ceiling (Auto: [follows the server](#sizes-for-your-server)) |
-| Retained disk | Up to half of free disk after reserve, within the owner ceiling (Auto: a tenth of the disk, 10–100 GiB) |
-| Cache free-disk reserve | Saved reserve or Auto: larger of 1 GiB and 5% of the filesystem |
+| Retained RAM | Up to ¼ of available memory, within the owner ceiling (automatic: [follows the server](#sizes-for-your-server)) |
+| Retained disk | Up to half of free disk after reserve, within the owner ceiling (automatic: a tenth of the disk, 10–100 GiB) |
+| Cache free-disk reserve | Saved reserve or automatic: larger of 1 GiB and 5% of the filesystem |
 | Disk expiry | Saved inactivity period; default 24 hours since last reuse, minimum 1 minute |
 | RAM expiry | 10 idle minutes |
-| Transient streaming payload | Adaptive from a sixteenth of the ceiling, at least 32 MiB where the ceiling allows it, within the saved ceiling (Auto: [follows the server](#sizes-for-your-server)), with a 2 MiB floor |
+| Transient streaming payload | Adaptive from a sixteenth of the ceiling, at least 32 MiB where the ceiling allows it, within the saved ceiling (automatic: [follows the server](#sizes-for-your-server)), with a 2 MiB floor |
 
 Budgets cover the running installation and are separate from temporary upload
 storage. Units are binary (1 GiB = 1024 MiB). **Cache is temporary, not a backup.**
@@ -294,7 +297,7 @@ or the bitrate of each variable-rate scene.
 | Ahead byte bounds | Block-rounded 1–128 MiB, at most ¼ of effective preparation capacity; skip if 1 MiB cannot fit |
 | Start cooldown | 30 seconds per file; renewal follows delivered progress |
 | Renewal | Renew after delivery reaches halfway through the warmed region |
-| Concurrent preparations | 2 by default, shared by manual/automatic jobs, with bounded block concurrency |
+| Concurrent preparations | [One for each CPU core, 1–16](#sizes-for-your-server), shared by manual/automatic jobs, with bounded block concurrency |
 
 Metadata/HEAD never qualify. Repeated requests, seeks or different viewer
 identities do not promote automatic work into a whole-file preload.
@@ -634,7 +637,7 @@ offsets continue to require synchronized bytes and a MongoDB receipt commit.
 | Concurrent account media/metadata RPCs | 8 |
 | Account part/metadata pacing | 48 requests/s |
 | Combined upload/download operations per account | 3 |
-| Waiting origin operations, installation-wide | 256 |
+| Waiting origin operations, installation-wide | [256–4,096](#sizes-for-your-server) |
 | Preferred document split (owner setting) | 2000 MiB; choose 1–2000, 0 also means 2000 |
 
 These count origin operations/RPCs, not viewers or whole files. More queue space
@@ -902,8 +905,8 @@ a timer to present frames until normal callbacks recover. This uses the same
 decoded frames and playback clock.
 
 The file grid can request up to six visible thumbnails at once. The server loads
-up to four at a time from Telegram; images already on its disk or in RAM do not
-wait for one of those places.
+two for each CPU core at a time from Telegram, at least 4 and at most 32; images
+already on its disk or in RAM do not wait for one of those places.
 An authorized thumbnail or poster with a matching weak or strong ETag returns
 304, so reopening a folder can reuse the browser's copy.
 

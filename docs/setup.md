@@ -11,7 +11,8 @@ new private channel.
 
 - **Install on your computer.** Start at [Before you start](#before-you-start) and follow steps 1–5.
 - **Install on a server.** Follow the prerequisites and steps 1–3, then deploy with
-  [Coolify](#coolify) or [Docker Compose](#docker-compose-on-a-server).
+  [Coolify](#coolify) or [Docker Compose](#docker-compose-on-a-server). Both cover small
+  servers with 512 MB or 1 GB of memory.
 - **Use v2.2.0.** Follow the [published setup guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md).
 - **Already have a drive?** Start with [upgrade and rollback](operations.md#upgrade-and-rollback).
 
@@ -40,6 +41,8 @@ new private channel.
   - [Coolify with a manually built image](#coolify-with-a-manually-built-image)
   - [Coolify with the Docker Image type](#coolify-with-the-docker-image-type)
   - [Docker Compose on a server](#docker-compose-on-a-server)
+    - [Use a ready-made image](#use-a-ready-made-image)
+    - [HTTPS in front of TGDrive](#https-in-front-of-tgdrive)
   - [Other hosting](#other-hosting)
 - [Features and settings after setup](#features-and-settings-after-setup)
 - [Optional independent channel protection](#optional-independent-channel-protection)
@@ -124,7 +127,7 @@ the old database.
 
 2. Leave the `MONGODB_URI` line as it is. The extra file replaces it.
 3. Add `-f compose.mongodb.yaml` at the end of the files in **every** Compose command in
-   this guide. For example, on a server with a ready-made image:
+   this guide. For example, on a server with a [ready-made image](#use-a-ready-made-image):
 
    ~~~bash
    docker compose -f compose.yaml -f compose.server.yaml -f compose.mongodb.yaml up -d
@@ -377,9 +380,16 @@ You're ready to [use TGDrive](README.md#use-tgdrive). For larger transfers, revi
 
 Review the [upgrade and rollback steps](operations.md#upgrade-and-rollback).
 Keep your database, Telegram channel, keys, project name and volumes.
-For a local development build, update the checkout and
-[repeat the build command](#4-start-locally). For a hosted image build, redeploy
-the image after verifying its version. Versions 2.0–2.2 also need the
+
+1. In the folder with `compose.yaml`, run `git pull`. If you use the source ZIP,
+   extract the new one to a new folder and copy your `.env` into it. Docker finds your
+   volumes by the project name `tgdrive`, not by the folder.
+2. Repeat the command that started TGDrive, with the same `-f` files:
+   the [build command](#4-start-locally) for a build, or `up -d` for a
+   [ready-made image](#use-a-ready-made-image). In Coolify, choose **Redeploy**.
+
+Old builds stay on the disk. To free the space, run `docker image prune` and
+`docker builder prune`. Neither touches your volumes. Versions 2.0–2.2 also need the
 [backup-key upgrade](operations.md#upgrade-from-22-or-earlier).
 
 ## If setup stops
@@ -393,11 +403,14 @@ docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml l
 | Problem | First check |
 | --- | --- |
 | Docker command fails | Start Docker; check Linux user permissions |
+| The image cannot be pulled (`denied` or `not found`) | [Build from source](#4-start-locally), or set `TGDRIVE_IMAGE` to a [ready-made image](#use-a-ready-made-image) |
+| The build stops with `Killed` or exit code 137 | The server has too little memory to build. Use a [ready-made image](#use-a-ready-made-image) |
 | Database connection fails | URI password, Atlas IP allowlist, cluster availability |
 | `mongodb` never becomes healthy | Read `logs mongodb`. Changed passwords or a processor without AVX are the usual causes |
 | Bot cannot use the channel | Token, channel ID, private broadcast channel, auto-delete off, bot permissions |
 | Existing drive is missing | Database name; **do not initialize a replacement** |
 | Port already in use | Set a free `PORT` in `.env`, recreate and open that localhost port |
+| Sign-in over HTTPS fails with **Cross-origin requests are not allowed** | Your proxy must send `Host` and `X-Forwarded-Proto`. If it runs in a container or on another server, [trust its address](#https-in-front-of-tgdrive) |
 | Login disappears on reload | Local HTTP needs `COOKIE_SECURE=false`; hosted access needs HTTPS |
 | Edited setting has no effect | Recreate; saved dashboard preferences override matching startup defaults |
 
@@ -413,15 +426,14 @@ The encryption key cannot be changed when moving to another server.
 ## Additional bots and Premium accounts
 
 After setup, add bots through **Connections → Add Storage Bot**.
-First add each bot as a channel administrator with **Post Messages** and
-**Delete Messages** and **Edit Messages** in the same channel, including pin
-permission for any account that publishes backups.
+First add each bot as an administrator of the same channel with **Post Messages**,
+**Delete Messages** and **Edit Messages**. TGDrive needs the last one to pin backups.
 Paste the BotFather token and choose **Verify and Save**. TGDrive uses the
 bot’s Telegram name and username and enables the connection when it is saved.
 You can add accounts at any time. Finish pending transfers before removing or
 replacing one.
 
-Premium is optional. Use **Connections → Connect Premium account** to sign in,
+Premium is optional. Use **Connections → Connect Premium Account** to sign in,
 or its advanced controls to import an authorized session. All accounts use the
 same **2000 MiB** document cap and [automatic splitting](guides/upload.md#upload-a-large-file).
 Premium clients are preferred when available; extra accounts do not guarantee
@@ -438,9 +450,9 @@ preparation above. For deployment choices, see [Self-hosting](hosting.md).
    on **dev** for v2.3 testing. Under **General → Build pipeline**, choose **Docker Compose**,
    **Base Directory** `/` and **Docker Compose Location** `/compose.yaml`.
 2. Enter the [required variables](#3-configure-your-drive) in **Environment Variables**.
-   Choose **Literal** for values containing `$`. Set `TGDRIVE_IMAGE` to a
-   v2.3 test image you published or can pull. See
-   [build a deployment image](#coolify-with-a-manually-built-image).
+   Choose **Literal** for values containing `$`. Set `TGDRIVE_IMAGE` to the
+   [ready-made v2.3 image](#use-a-ready-made-image) or to one that
+   [you built](#coolify-with-a-manually-built-image).
 3. Under **Domains**, add an HTTPS domain for **app**, including its internal
    port, such as `https://drive.example.com:8000`. Point DNS at the server.
 4. Choose **Deploy**, confirm the container is healthy, then complete
@@ -457,7 +469,8 @@ its health check at once and shows a **TGDrive is starting** page. It waits up t
 still running after that, the new one exits and its restart policy tries again.
 Expect a short break rather than a zero-downtime update.
 A normal stop takes less than 30 seconds. A container that is killed earlier keeps
-its ownership for up to a minute, and the next one has to wait for that.
+its ownership for about 20 seconds more, and the next one has to wait for that. With a new
+data volume it is up to a minute.
 [Coolify Compose guide](https://coolify.io/docs/applications/builds/docker-compose).
 
 ### Coolify with a manually built image
@@ -511,24 +524,89 @@ Finish active transfers before you add the volumes, because they start empty.
 
 ### Docker Compose on a server
 
-Prepare `.env` as above. For a v2.3 source build, use the server overlay:
+Get the [Compose files](#get-the-source) on the server and prepare `.env` as above. Then
+choose by the size of your server:
 
-~~~bash
-docker compose -f compose.yaml -f compose.server.yaml -f compose.source.yaml up -d --build
+| Server | MongoDB | TGDrive |
+| --- | --- | --- |
+| 512 MB, 1 CPU | [Atlas](#mongodb-atlas) | [Ready-made image](#use-a-ready-made-image) |
+| 1 GB, 1 CPU | [Atlas](#mongodb-atlas). The [same server](#mongodb-on-the-same-server) works too, but it is tight | [Ready-made image](#use-a-ready-made-image) |
+| 4 GB, 2 CPU | [Same server](#mongodb-on-the-same-server) | Build from source, or a ready-made image |
+
+You do not need to tune TGDrive for any of them.
+[What each size can do](hosting.md#choose-a-server-size).
+
+1. On a server with 1 GB or less, add 1 GB of swap space first:
+
+   ~~~bash
+   sudo fallocate -l 1G /swapfile
+   sudo chmod 600 /swapfile
+   sudo mkswap /swapfile
+   sudo swapon /swapfile
+   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+   ~~~
+
+2. Start TGDrive. For a build from source:
+
+   ~~~bash
+   docker compose -f compose.yaml -f compose.server.yaml -f compose.source.yaml up -d --build
+   ~~~
+
+   For a [ready-made image](#use-a-ready-made-image), leave out
+   `-f compose.source.yaml` and `--build`. For
+   [MongoDB on the same server](#mongodb-on-the-same-server), add
+   `-f compose.mongodb.yaml` after the other files. Keep the same files in every later
+   Compose command.
+3. Put [HTTPS in front of TGDrive](#https-in-front-of-tgdrive).
+4. At the public domain, complete [first login and backup](#5-open-your-drive).
+   Container health alone does not verify DNS, TLS or file access.
+
+#### Use a ready-made image
+
+Building needs much more memory and disk space than running TGDrive. On a server with less
+than 2 GB of memory the build can stop. For v2.3 testing, a finished image for x86-64 and
+ARM64 is available. Add it to `.env`:
+
+~~~dotenv
+TGDRIVE_IMAGE=ghcr.io/techshreyash/tgdrive-deployment:dev
 ~~~
 
-When deploying a prebuilt v2.3 image, set `TGDRIVE_IMAGE` and use only
-`compose.yaml` and `compose.server.yaml`. Add `compose.mongodb.yaml` for
-[MongoDB on the same server](#mongodb-on-the-same-server). Keep the same file arguments
-for subsequent Compose commands.
+Then start it without `compose.source.yaml`:
 
-1. Forward HTTPS to host `127.0.0.1:8000`, preserving Host and forwarding the
-   scheme/client headers. A containerized proxy needs a shared private network
-   with `app:8000`, or its documented host-access route.
-2. Set `FORWARDED_ALLOW_IPS` to the proxy source addresses the app actually sees;
-   do not use `*`. Follow [proxy setup](operations.md#https-and-private-configuration).
-3. At the public domain, complete [first login and backup](#5-open-your-drive).
-   Container health alone does not verify DNS, TLS or file access.
+~~~bash
+docker compose -f compose.yaml -f compose.server.yaml up -d
+~~~
+
+Each `up -d` pulls the newest image under this tag. The image is built by hand, so it can
+be older than `dev`. Without `TGDRIVE_IMAGE`, `compose.yaml` asks for the latest
+release, which is not v2.3 yet.
+
+#### HTTPS in front of TGDrive
+
+TGDrive listens only on `127.0.0.1:8000` of the server. A reverse proxy on the same server
+gives it a public HTTPS address. It must keep the `Host` header and send the visitor's
+address and protocol.
+
+1. Point the DNS name of your drive at the server and open ports 80 and 443.
+2. If you have no proxy yet, install [Caddy](https://caddyserver.com/docs/install). It gets
+   the certificate by itself. Put this in `/etc/caddy/Caddyfile` with your own name, then
+   run `sudo systemctl reload caddy`:
+
+   ~~~text
+   drive.example.com {
+       reverse_proxy 127.0.0.1:8000
+   }
+   ~~~
+
+   With nginx, send `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`, and set
+   `client_max_body_size 0` and `proxy_request_buffering off`. Its default limit of 1 MB
+   refuses upload chunks.
+
+TGDrive trusts a proxy on the server itself without further settings. If you set
+`FORWARDED_ALLOW_IPS` in `.env`, your value replaces that; remove the line to go back.
+
+A proxy in a container needs a shared private network with `app:8000`. Put the address of
+that container in `FORWARDED_ALLOW_IPS`. [More about public access](operations.md#https-and-private-configuration).
 
 This setup keeps secure cookies on, publishes loopback only and restarts unless
 stopped. Preserve project name/volumes and use the same `-f` arguments for
