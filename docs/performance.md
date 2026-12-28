@@ -19,7 +19,8 @@ needs them.
 | Playback and browser behavior | [Video](#video-controls-and-startup) · [Playback buffer](#browser-playback-buffer) · [Background updates](#browser-progress-and-health-checks) · [Fonts](#fonts) |
 
 [Screenshots of Preloads and Performance](showcase.md#preload-and-monitor) show the
-interface; their values are examples, not throughput benchmarks.
+interface; their values are examples, not throughput benchmarks. Measured results are
+in [benchmarks](benchmarks/README.md).
 
 ## Follow the data path
 
@@ -57,6 +58,11 @@ minutes. Every duration is in milliseconds, with a count, an average and a maxim
 | `routes` | Requests per route: time to the first byte, server errors and database work | Look at the database numbers of the slow route first |
 
 Route names never contain file names, IDs or share tokens.
+
+These readings describe normal use. To measure each part on its own, run a
+[speed check](performance-tuning.md#run-a-speed-check). It answers which part of your
+server is the slowest. The [benchmark suite](benchmarks/README.md) compares versions
+and servers under load.
 
 ## Automatic tuning
 

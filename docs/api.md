@@ -333,6 +333,18 @@ All routes are **Owner**. Field meanings and limits are in
 | `POST /api/v1/preloads/clear` | `{"file_id"}` evicts one file; `{}` clears all cached bytes | Originals stay in Telegram |
 | `POST /api/v1/preloads/{job_id}/cancel` | Cancel a preload | Keeps work other readers still need |
 
+The [speed check](performance-tuning.md#run-a-speed-check) has its own routes. Visitors
+of a public demo get `403` on all of them.
+
+| Method and route | Purpose | Notes and errors |
+| --- | --- | --- |
+| `GET /api/v1/speedcheck` | `phase` (`idle`, `running`, `finished`, `failed`, `cancelled`), the current `step`, `steps_done`, `steps`, `detail` and the last `report` | The report is kept until the next check or restart |
+| `POST /api/v1/speedcheck` | Start a check. Optional: `{"telegram": true, "small": false, "browser": {"answer_ms", "download_mbps", "upload_mbps"}}` | `202`; `409` with `SPEED_CHECK_RUNNING` or `SPEED_CHECK_PAUSED` (a restore, recovery or restart) |
+| `POST /api/v1/speedcheck/cancel` | Stop the check and remove its test files | Answers when they are removed |
+| `GET /api/v1/speedcheck/report` | The last report as a file; `format=markdown` or `format=json` | `404` before the first result |
+| `GET`, `POST /api/v1/speedcheck/browser` | Test bytes for the connection between browser and server: `size` up to 16 MiB down, a body up to 4 MiB up | Nothing is stored |
+| `GET`, `POST /api/v1/speedcheck/local` | Used by `python -m tgdrive.speedcheck` on the server | Only from the same machine and not through a proxy, with a short-lived token from a private file in `DATA_DIR`; otherwise `403` |
+
 Live samples include Unix-second timestamps. Compare `server.sampled_at`,
 `resource_summary.sampled_at`, `drive_sampled_at`,
 `management_stats.staging_sampled_at`, and `management_stats.disk_sampled_at`
@@ -539,7 +551,8 @@ is also the answer to an unknown or old `since` value, for example after a resta
 A job has `id`, `kind` (`upload`, `remote`, `delete`, `archive`, `extract`, …),
 `status` (`queued`, `running`, `cancelling`, `completed`, `error`, `cancelled`),
 `phase`, `current`/`total`, timestamps, nullable `speed_bytes_per_second` and
-`eta_seconds`, `queue` and `telegram_parts`. Job snapshots also emit explicit
+`eta_seconds`, `queue` and `telegram_parts`. A running `delete` job of a large folder
+counts items in `current`/`total` and adds `percentage`. Job snapshots also emit explicit
 structural stage fields so clients do not need to match display prose:
 
 - `stage_kind`: `upload`, `workspace`, `url_import`, `bot_intake`, or `delete`

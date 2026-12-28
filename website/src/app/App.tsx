@@ -1202,6 +1202,7 @@ export default function App() {
                         <Suspense fallback={<PageLoading />}>
                             <PerformancePanel
                                 maxFileSizeBytes={config.max_file_size}
+                                demoMode={demoReadOnly}
                             />
                         </Suspense>
                     ) : ["connections", "storage", "settings"].includes(

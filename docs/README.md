@@ -30,7 +30,7 @@ Set up your drive, bring in your files, and keep it running.
 - [Back up or recover your drive](backup-recovery.md)
 - [Upgrade or roll back](operations.md#upgrade-and-rollback)
 - [Monitor, restart, or move TGDrive](operations.md) · [Troubleshoot a problem](operations.md#troubleshooting)
-- [Change settings](configuration.md) · [Investigate slow transfers](performance-tuning.md) · [Manage thumbnails](thumbnails.md)
+- [Change settings](configuration.md) · [Find out why TGDrive is slow](performance-tuning.md#run-a-speed-check) · [Manage thumbnails](thumbnails.md)
 
 <a name="contribute"></a>
 
@@ -42,7 +42,7 @@ Set up your drive, bring in your files, and keep it running.
 <details>
 <summary>Project and release guides</summary>
 
-- [Architecture](architecture.md) · [Performance internals](performance.md) · [Roadmap](roadmap.md)
+- [Architecture](architecture.md) · [Performance internals](performance.md) · [Benchmarks](benchmarks/README.md) · [Roadmap](roadmap.md)
 - [Check a release](release.md) · [Capture screenshots and video](assets/README.md)
 
 </details>

@@ -19,8 +19,10 @@ const LIVE_POLL_MS = 5000;
 
 export default function PerformancePanel({
     maxFileSizeBytes,
+    demoMode = false,
 }: {
     maxFileSizeBytes?: number;
+    demoMode?: boolean;
 } = {}) {
     const [reading, setReading] = useState<{
         snapshot: PerformanceSnapshot;
@@ -208,6 +210,7 @@ export default function PerformancePanel({
             />
             <PerformanceOverviewTab
                 active={view === "server"}
+                demoMode={demoMode}
                 snapshot={snapshot}
                 current={current}
                 snapshotCurrent={snapshotCurrent}

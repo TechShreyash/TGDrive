@@ -183,6 +183,10 @@ def test_demo_passwords_switch_permissions_and_preserve_readable_samples(
         page.get_by_label("Temporary upload storage mode", exact=True)
     ).to_be_disabled()
 
+    navigate(page, "Performance")
+    expect(page.get_by_role("tab", name="Overview")).to_be_visible()
+    expect(page.get_by_role("heading", name="Speed check")).to_have_count(0)
+
     navigate(page, "My Files")
     demo_row = page.locator(".file-row").filter(
         has=page.get_by_role("button", name="Demo Files", exact=True)

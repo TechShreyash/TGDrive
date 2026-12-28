@@ -2155,3 +2155,90 @@ def test_preloads_cache_settings_link_opens_cache_section(server, desktop):
         page.get_by_role("heading", name="Cache and preloading", exact=True)
     ).to_be_visible()
     assert "section=cache" in page.url
+
+
+@pytest.mark.parametrize(("width", "theme"), [(1536, "light"), (390, "dark")])
+def test_speed_check_starts_shows_progress_and_names_the_slowest_part(
+    server, desktop, width, theme
+):
+    _, page = desktop
+    page.set_viewport_size({"width": width, "height": 844})
+    login(page, server.url)
+    set_appearance(page, theme)
+    stage = {
+        "label": "Writing to the temporary disk",
+        "target": "80 MiB/s or more",
+        "detail": "Uploads wait on this disk until Telegram has them.",
+        "link": "https://example.invalid/docs",
+    }
+    report = {
+        "summary": "The slowest part is “Writing to the temporary disk”.",
+        "finished_at": "2026-12-28 10:00 UTC",
+        "seconds": 60,
+        "notes": [],
+        "stages": [
+            {
+                **stage,
+                "id": "disk_write",
+                "result": "12 MiB/s",
+                "verdict": "problem",
+                "advice": "Put CACHE_DIR on a faster disk.",
+            },
+            {
+                **stage,
+                "id": "memory",
+                "label": "Free memory for TGDrive",
+                "result": "900 MiB",
+                "verdict": "good",
+                "advice": "",
+            },
+        ],
+    }
+    state = {
+        "phase": "idle",
+        "step": "",
+        "detail": "",
+        "steps_done": 0,
+        "steps": 0,
+        "report": None,
+    }
+    started = []
+
+    def check(route):
+        if route.request.method == "POST":
+            started.append(route.request.post_data_json)
+            state.update(phase="running", step="Writing to the disk", steps=9)
+        route.fulfill(json=state)
+
+    # The bytes between browser and server use the real routes.
+    page.route("**/api/v1/speedcheck", check)
+    page.goto(server.url + "/?view=performance")
+    section = page.get_by_role("region", name="Speed check", exact=True)
+    telegram = section.get_by_role("checkbox", name="Include Telegram")
+    expect(telegram).to_be_checked()
+    telegram.uncheck()
+    section.get_by_role("button", name="Start check", exact=True).click()
+    expect(section.get_by_role("status")).to_contain_text("Writing to the disk")
+    expect(section.get_by_role("button", name="Stop check", exact=True)).to_be_visible()
+    [body] = started
+    assert body["telegram"] is False
+    assert all(body["browser"][part] > 0 for part in body["browser"])
+    assert set(body["browser"]) == {"answer_ms", "download_mbps", "upload_mbps"}
+
+    state.update(phase="finished", report=report)
+    parts = section.get_by_role("list", name="Speed check results").get_by_role(
+        "listitem"
+    )
+    expect(parts).to_have_count(2)
+    expect(section).to_contain_text(report["summary"])
+    expect(parts.first).to_contain_text("Problem")
+    expect(
+        parts.first.get_by_role("link", name="How to improve: " + stage["label"])
+    ).to_be_visible()
+    expect(section.get_by_role("link", name="Save as Markdown")).to_be_visible()
+    expect(
+        section.get_by_role("button", name="Check again", exact=True)
+    ).to_be_enabled()
+    section.scroll_into_view_if_needed()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=ARTIFACTS / f"speed-check-{width}-{theme}.png")
