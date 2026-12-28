@@ -37,7 +37,15 @@ def qpdf_executable():
 
 
 async def rewrite_pdf(
-    source, output, operation, password, new_password, *, limit, cancelled
+    source,
+    output,
+    operation,
+    password,
+    new_password,
+    *,
+    limit,
+    cancelled,
+    memory_limit=None,
 ):
     executable = qpdf_executable()
 
@@ -49,6 +57,7 @@ async def rewrite_pdf(
                 "prlimit",
                 f"--fsize={limit}",
                 f"--as={512 * MIB}",
+                *((f"--data={memory_limit}",) if memory_limit else ()),
                 "--cpu=60",
                 "--core=0",
                 "--",

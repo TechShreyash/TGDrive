@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pymongo.errors import PyMongoError
 
-from tgdrive.core import encryption
+from tgdrive.core import encryption, sizing
 from tgdrive.core.concurrency import (
     ResizableSemaphore,
     drain_task,
@@ -200,7 +200,7 @@ class Runtime:
         )
         self.remote = RemoteClient(
             bandwidth=self.bandwidth,
-            download_concurrency=settings.max_concurrent_transfers,
+            download_concurrency=sizing.transfer_slots(settings),
             max_bytes=settings.upload_limit,
             min_free_bytes=settings.min_free_bytes,
             storage_settings=settings,
@@ -251,6 +251,7 @@ class Runtime:
         if self.ready:
             return
         starting_task = asyncio.current_task()
+        logger.info(sizing.describe())
         self._prepare_runtime_directories()
         self.temporary_data = temporary_storage(self.settings.resolved_data_dir)
         if self.temporary_data:

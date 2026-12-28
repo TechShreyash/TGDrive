@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError as SettingsValidationError
 
 from tgdrive import __version__
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.config import Settings, get_settings, setting_problems
 from tgdrive.core.errors import (
@@ -804,8 +805,8 @@ def create_app(
     app.add_middleware(
         UploadGuardMiddleware,
         sessions=sessions,
-        upload_limit=settings.upload_limit,
-        max_concurrent=lambda: settings.max_concurrent_transfers,
+        upload_limit=lambda: settings.upload_limit,
+        max_concurrent=lambda: sizing.transfer_slots(settings),
         bandwidth=getattr(app_runtime, "bandwidth", None),
     )
     from tgdrive.web.file_bandwidth import FileBandwidthMiddleware

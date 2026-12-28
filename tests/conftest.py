@@ -13,7 +13,13 @@ from typing import Any
 import pytest
 from coverage import Coverage
 
-from tgdrive.core import encryption
+from tgdrive.core import encryption, helper_memory, sizing
+
+# Every test runs on the same imaginary server: 2 cores and 4 GB, shared with
+# MongoDB. Thread pools take their size at import, so choose it before that.
+REFERENCE_SERVER = sizing.Server(cores=2, memory_bytes=4 * 1024**3, memory_shared=True)
+detect_server = sizing.detect
+sizing.detect = lambda: REFERENCE_SERVER
 
 pytest.register_assert_rewrite("tests.support.browser_fixtures")
 
@@ -32,6 +38,15 @@ _LAUNCHER = Path(__file__).parent / "support" / "native_worker_coverage.py"
 def encryption_key(monkeypatch):
     """Give every test the key that Runtime sets at startup, and restore it."""
     monkeypatch.setattr(encryption, "_key", bytes.fromhex("e" * 64))
+
+
+@pytest.fixture(autouse=True)
+def reference_server(monkeypatch):
+    """Forget sizes from the last test and ignore this computer's free memory."""
+    monkeypatch.setattr(sizing, "_server", REFERENCE_SERVER)
+    monkeypatch.setattr(sizing, "_sizes", sizing.choose(REFERENCE_SERVER))
+    for memory in (helper_memory.helpers, helper_memory.torrents):
+        monkeypatch.setattr(memory, "free_memory", lambda: None)
 
 
 @pytest.fixture(autouse=True)

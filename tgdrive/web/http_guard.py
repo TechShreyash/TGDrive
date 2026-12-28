@@ -214,13 +214,13 @@ class UploadGuardMiddleware:
         app: ASGIApp,
         *,
         sessions: SessionManager,
-        upload_limit: int,
+        upload_limit: Callable[[], int],
         max_concurrent: Callable[[], int],
         bandwidth=None,
     ) -> None:
         self.app = app
         self.sessions = sessions
-        self.body_limit = upload_limit + 2 * 1024**2
+        self.upload_limit = upload_limit
         self.max_concurrent = max_concurrent
         self.slots = ResizableSemaphore(max_concurrent())
         self.bandwidth = bandwidth
@@ -254,6 +254,8 @@ class UploadGuardMiddleware:
             await self._reject(scope, receive, send, "Not authenticated", 401)
             return
 
+        # Both limits follow the settings, which can change while the server runs.
+        body_limit = self.upload_limit() + 2 * 1024**2
         lengths = [value for key, value in headers if key.lower() == b"content-length"]
         if lengths:
             try:
@@ -263,7 +265,7 @@ class UploadGuardMiddleware:
             except ValueError:
                 await self._reject(scope, receive, send, "Invalid Content-Length", 400)
                 return
-            if parsed[0] > self.body_limit:
+            if parsed[0] > body_limit:
                 await self._reject(
                     scope, receive, send, "Upload body is too large", 413
                 )
@@ -279,7 +281,7 @@ class UploadGuardMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 body_bytes += len(message.get("body", b""))
-                if body_bytes > self.body_limit:
+                if body_bytes > body_limit:
                     too_large = True
                     # Starlette's multipart parser closes all files already
                     # opened when this exact exception type is raised.
@@ -299,7 +301,6 @@ class UploadGuardMiddleware:
                 response_started = True
             await send(message)
 
-        # Follow the setting: it can change while the server runs.
         self.slots.set_limit(self.max_concurrent())
         async with self.slots:
             try:

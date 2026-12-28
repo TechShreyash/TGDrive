@@ -75,6 +75,8 @@ VIDEO_IMAGES_HEADER = struct.Struct("!8sII")
 STORYBOARD_MAGIC = b"TGDRVSTB"
 STORYBOARD_HEADER = struct.Struct("!8sII")
 ADDRESS_SPACE_BYTES = 768 * 1024**2
+# A small server gives a renderer less memory than the limit above.
+MEMORY_VARIABLE = "TGDRIVE_RENDERER_MEMORY"
 LOCAL_SECONDS = 60
 STALL_SECONDS = 30
 # shortcut: fixed hang guard per remote attempt, replace if real renders need longer.
@@ -272,6 +274,19 @@ def has_no_artwork(source: Path | str, suffix: str, *, remote=False) -> bool:
     return result.returncode == 0 and b"audio" in kinds and b"video" not in kinds
 
 
+def _memory_is_limited() -> bool:
+    """True when a small server gave this renderer less memory than it may need."""
+    try:
+        import resource
+    except ImportError:
+        return False
+    return resource.getrlimit(resource.RLIMIT_DATA)[0] != resource.RLIM_INFINITY
+
+
+class UnknownTiles(Exception):
+    """Memory ran out before the photo's tiles were known."""
+
+
 def tile_grid(path: Path, suffix: str) -> dict | None:
     """Describe a photo stored as separate tiles, as phone cameras do, or None."""
     command = [
@@ -298,6 +313,8 @@ def tile_grid(path: Path, suffix: str) -> dict | None:
             timeout=10,
             check=False,
         )
+        if result.returncode and _memory_is_limited():
+            raise UnknownTiles
         group = next(
             group
             for group in json.loads(result.stdout)["stream_groups"]
@@ -483,7 +500,14 @@ def render(
     cover_input = image_data
     joined_size = None
     transform = ""
-    if suffix in IMAGE_FORMATS and not remote_url and (grid := tile_grid(path, suffix)):
+    grid = None
+    if suffix in IMAGE_FORMATS and not remote_url:
+        try:
+            grid = tile_grid(path, suffix)
+        except UnknownTiles:
+            failures.append("ffprobe Cannot allocate memory")
+            return b""
+    if grid:
         joined = join_tiles(path, suffix, grid)
         if joined is None:
             # The first tile alone would be a misleading crop of the photo.
@@ -788,6 +812,8 @@ def main():
         resource.setrlimit(
             resource.RLIMIT_AS, (ADDRESS_SPACE_BYTES, ADDRESS_SPACE_BYTES)
         )
+        if memory := os.environ.get(MEMORY_VARIABLE):
+            resource.setrlimit(resource.RLIMIT_DATA, (int(memory), int(memory)))
         cpu_limit = 60 if storyboard else 30
         resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))

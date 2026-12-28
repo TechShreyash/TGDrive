@@ -307,8 +307,8 @@ All routes are **Owner**. Field meanings and limits are in
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
 | `GET /api/v1/settings/performance` | Owner preferences, revision, defaults, `auto_resource_limits` and `auto_free_space_reserve`; excludes managed live resource values | Live managed values are under `/api/v1/performance` → `tuning` |
-| `PATCH /api/v1/settings/performance` | `timezone`, `auto_preload`, `max_concurrent_transfers` (`1–8`, default `2`), `upload_split_mib`, `cache_ttl_seconds` and nullable `cache_disk_limit_bytes`, `cache_memory_limit_bytes`, `staging_limit_bytes`, `stream_memory_limit_bytes`, `protected_free_bytes`, `upload_limit_bytes_per_second`, `download_limit_bytes_per_second` ([bounds](reference.md#performance-and-cache-settings)) | Optional revision in `If-Match`; stale edits return `409`. Managed keys (including `max_file_size`, `staging_budget_bytes`, `min_free_bytes`) and unknown fields return `422` |
-| `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning`, `diagnosis` and [`timings`](performance.md#find-out-what-is-slow) | Optional `include` returns only the named sections (`bandwidth`, `cache`, `database`, `diagnosis`, `drive`, `management_stats`, `server`, `telegram`, `timings`, `traffic`, `tuning`; comma-separated, `422` for others). `cache_usage` is `cache` without its list of files. Optional `history_since` (Unix seconds) returns only newer live samples. `database` is up to a minute old. Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route |
+| `PATCH /api/v1/settings/performance` | `timezone`, `auto_preload`, `max_concurrent_transfers` (`1–64`, or `null` for automatic), `upload_split_mib`, `cache_ttl_seconds` and nullable `cache_disk_limit_bytes`, `cache_memory_limit_bytes`, `staging_limit_bytes`, `stream_memory_limit_bytes`, `protected_free_bytes`, `upload_limit_bytes_per_second`, `download_limit_bytes_per_second` ([bounds](reference.md#performance-and-cache-settings)) | Optional revision in `If-Match`; stale edits return `409`. Managed keys (including `max_file_size`, `staging_budget_bytes`, `min_free_bytes`) and unknown fields return `422` |
+| `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning`, `diagnosis` and [`timings`](performance.md#find-out-what-is-slow) | Optional `include` returns only the named sections (`bandwidth`, `cache`, `database`, `diagnosis`, `drive`, `management_stats`, `server`, `telegram`, `timings`, `traffic`, `tuning`; comma-separated, `422` for others). `cache_usage` is `cache` without its list of files. Optional `history_since` (Unix seconds) returns only newer live samples. `database` is up to a minute old. Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route. `tuning` also holds the measured `server`, the chosen `sizes`, memory for `helpers` and `torrents`, and `limited_by`: what holds work back now (`cpu`, `memory`, `helpers`, `stream_memory`, `telegram`, `transfers`, `speed_limit`) |
 | `GET /api/v1/performance/history` | `start`, `end` (Unix seconds, within 31 days): up to 360 bins plus lifetime `totals` | `422` bad range; `503` storage unavailable. Don't add the totals together |
 | `GET /api/v1/preloads` | Cached files, coverage as `[start, end)` intervals and jobs | |
 | `POST /api/v1/preloads` | `{"path"}`: preload a file | Rejected if it can't fit RAM or disk cache |
@@ -360,9 +360,9 @@ smaller of the upload limit and the original size plus 4 MiB.
 | Paths | At most 64 components and 4,096 characters. [Name conversion](formats.md#archive-extraction) |
 | Early check | A ZIP of 8 MiB or more is refused from its directory alone, before the archive is downloaded from Telegram. This covers names, limits, unsupported compression and a missing password |
 | Metadata | 4 MiB manifest/job-plan bound; ZIP central directory at most 8 MiB, checked before allocating entry objects |
-| Concurrency | Two archive or PDF jobs at once, or one when **Concurrent transfers** is 1; separate from upload limits |
+| Concurrency | One archive or PDF job for each CPU core, at most 16 and at most **Concurrent transfers**; separate from upload limits. A job waits while the server has too little free memory |
 | Failed files | Other extracted files continue. The job then reports how many were saved; **Retry** uploads the rest. Five failures in a row stop the job |
-| Worker | Separate process; 512 MiB virtual address-space and 600-second CPU-time limits where supported. Expensive valid archives may be rejected; originals remain downloadable |
+| Worker | Separate process; 512 MiB virtual address-space (less memory on a small server) and 600-second CPU-time limits where supported. Expensive valid archives may be rejected; originals remain downloadable |
 
 While TGDrive keeps running, failed jobs keep their staged bytes for **Retry**.
 Cancel to release the space. After a restart, ZIP creation, extraction, and PDF
@@ -527,7 +527,7 @@ structural stage fields so clients do not need to match display prose:
 - `stage_kind`: `upload`, `workspace`, `url_import`, `bot_intake`, or `delete`
 - `stage_state`: `queued`, `waiting`, `active`, `finalizing`, `cleanup_pending`, `completed`, `failed`, `interrupted`, or `cancelled`
 - `stage_phase`: the normalized machine phase identifier matching `phase`
-- `wait_reason`: nullable reason when waiting (`telegram_reconnect`, `staging_space`, `source_queue`, `retry_backoff`, `file_selection`, `backup_check`, `active_uploads`, `password_required`, `intake_review`, or `intake_cleanup`)
+- `wait_reason`: nullable reason when waiting (`telegram_reconnect`, `staging_space`, `server_memory`, `source_queue`, `retry_backoff`, `file_selection`, `backup_check`, `active_uploads`, `password_required`, `intake_review`, or `intake_cleanup`)
 - `workspace_kind`: nullable workspace type (`archive`, `extract`, `pdf_password`, or `torrent`)
 - `is_waiting`, `is_byte_transfer`, `is_terminal`, `is_retryable`: booleans derived from lifecycle state
 
@@ -720,7 +720,7 @@ cancel and retry. Job snapshots omit the source link.
 | Policy | Value |
 | --- | --- |
 | Engine | `aria2c` on `PATH`; included in Docker |
-| Concurrency | Live **Concurrent transfers** setting (`max_concurrent_transfers`, `1–8`, default `2`, seeded from `MAX_CONCURRENT_TRANSFERS`) |
+| Concurrency | Live **Concurrent transfers** setting (`max_concurrent_transfers`, automatic or `1–64`, seeded from `MAX_CONCURRENT_TRANSFERS`). When automatic, a server with less than 2 GB runs one torrent at a time |
 | Sources | [Torrent and magnet compatibility](formats.md#torrents-and-magnet-links) |
 | Metadata | `.torrent` up to 256 MiB input; decoded complexity and parser-worker limits also apply. Magnet lookup times out after 5 minutes and is tried twice. Known DHT peers are kept for later torrents |
 | File choice | With `select_files: true`, the job waits in `torrent_select` with `torrent_choice`; send indexes to `/torrent-files`. Padding (`attr` containing `p`) and 0-byte files are omitted; piece-count validation still checks the full declared torrent length, true 1-based `select-file` indexes are preserved, empty subfolders for omitted entries are not created, and torrents with zero non-empty, non-pad files fail clearly |

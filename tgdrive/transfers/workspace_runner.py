@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import owned_worker
 from tgdrive.transfers.manager import TransferCancelled, TransferError
 from tgdrive.transfers.staging import check_staging
@@ -166,16 +167,7 @@ class WorkspaceChildRunner:
             if isinstance(capacity, int) and not isinstance(capacity, bool)
             else 1
         )
-        max_transfers = getattr(
-            self._manager.settings, "max_concurrent_transfers", None
-        )
-        if (
-            isinstance(max_transfers, int)
-            and not isinstance(max_transfers, bool)
-            and max_transfers > 0
-        ):
-            target = min(target, max_transfers)
-        return target
+        return min(target, sizing.transfer_slots(self._manager.settings))
 
     def _check_headroom(self) -> None:
         staging_size = self._parent.context.get("staging_size", 0)

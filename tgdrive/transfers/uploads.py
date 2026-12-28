@@ -29,6 +29,7 @@ from weakref import WeakValueDictionary
 
 from pymongo.errors import PyMongoError
 
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import ResizableSemaphore, journalled, owned_worker
 from tgdrive.core.errors import (
     DriveError,
@@ -68,9 +69,6 @@ _SMALL_UPLOAD_BYTES = 4 * CHUNK_SIZE
 _STOP_SECONDS = 10.0
 # An upload that restarts interrupt again and again replaces all earlier tries.
 _MAX_REPLACED = 20
-# Checking a large file reads all of it. This limit is separate from the one for
-# receiving bytes, so a check never holds up another upload's chunks.
-_VERIFY_LIMIT = 2
 _DATABASE_ERRORS = (DriveError, PyMongoError, DatabaseUnavailable)
 _FOLDER_ERRORS = (
     NotFoundError,
@@ -99,11 +97,6 @@ class _Progress:
     synced: int = 0
     saved: int = -1  # Never.
     saved_at: float = 0.0
-
-
-def chunk_receiver_limit(max_concurrent_transfers: int) -> int:
-    """How many chunks may arrive at once; each one holds CHUNK_SIZE in memory."""
-    return min(8, 2 * max_concurrent_transfers)
 
 
 class UploadError(ValueError):
@@ -154,8 +147,10 @@ class ResumableUploads:
             self._remember_request(item)
         # Held contexts and waiting tasks own locks; idle entries retain no lock.
         self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
-        self.slots = ResizableSemaphore(settings.max_concurrent_transfers)
-        self._verifying = ResizableSemaphore(_VERIFY_LIMIT)
+        self.slots = ResizableSemaphore(sizing.transfer_slots(settings))
+        # Checking a large file reads all of it. This limit is separate from the one
+        # for receiving bytes, so a check never holds up another upload's chunks.
+        self._verifying = ResizableSemaphore(sizing.current().checksums)
         self._reconcile_lock = asyncio.Lock()
         self._pending: dict[str, dict[str, Any]] = {}
         self._reconcile_finished()

@@ -38,7 +38,7 @@ from telethon.errors import (
 )
 from telethon.sessions import StringSession
 
-from tgdrive.core import encryption
+from tgdrive.core import encryption, sizing
 from tgdrive.core.concurrency import await_owned, journalled
 from tgdrive.core.config import Settings
 from tgdrive.media.block_cache import BlockCache, client_block_cache
@@ -112,8 +112,10 @@ _MISSING_FILE_ERRORS = (
     FilePartsInvalidError,
 )
 
-# Staged reads must not queue behind database calls in Python's small default pool.
-_staged_reads = ThreadPoolExecutor(4, thread_name_prefix="tgdrive-upload-read")
+# Staged reads must not queue behind database calls in Python's default pool.
+_staged_reads = ThreadPoolExecutor(
+    sizing.current().disk_threads, thread_name_prefix="tgdrive-upload-read"
+)
 
 
 async def _worker[**P, T](

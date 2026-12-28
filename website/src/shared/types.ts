@@ -91,6 +91,7 @@ export type StageState =
 export type WaitReason =
     | "telegram_reconnect"
     | "staging_space"
+    | "server_memory"
     | "source_queue"
     | "retry_backoff"
     | "file_selection"

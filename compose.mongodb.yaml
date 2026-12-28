@@ -17,7 +17,7 @@ services:
         image: mongo:8.0
         restart: ${TGDRIVE_RESTART_POLICY:-unless-stopped}
         stop_grace_period: 60s
-        mem_limit: 1g
+        mem_limit: ${MONGODB_MEMORY_LIMIT:-0}
         # MongoDB keeps one file open per collection, index and connection.
         ulimits:
             nofile: 64000
@@ -54,7 +54,17 @@ services:
                     drive.createUser({ user: "tgdrive", pwd: process.env.TGDRIVE_DB_PASSWORD, roles: ["readWrite"] });
                 JS
                 (until mongosh --quiet --host localhost /tmp/setup.js >/dev/null 2>&1; do sleep 3; done; touch /tmp/tgdrive-ready) &
-                exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/keyfile --bind_ip_all --wiredTigerCacheSizeGB 0.25
+                # The database cache in MiB: a sixteenth of the server's memory or a
+                # quarter of a container limit, and at least 256.
+                read -r _ total _ < /proc/meminfo
+                limit=$$(cat /sys/fs/cgroup/memory.max 2>/dev/null)
+                cache=$$((total / 16384))
+                if [[ $$limit =~ ^[0-9]+$$ ]] && ((limit / 4194304 < cache)); then
+                    cache=$$((limit / 4194304))
+                fi
+                ((cache < 256)) && cache=256
+                cache=$$((cache / 1024)).$$(printf %03d $$((cache % 1024 * 1000 / 1024)))
+                exec docker-entrypoint.sh mongod --replSet rs0 --keyFile /tmp/keyfile --bind_ip_all --wiredTigerCacheSizeGB $$cache
         healthcheck:
             test: [CMD, bash, -c, "test -f /tmp/tgdrive-ready && echo > /dev/tcp/127.0.0.1/27017"]
             interval: 10s

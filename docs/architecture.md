@@ -57,14 +57,23 @@ Selected thumbnail and preload catalog rechecks share a process-local pacer to
 reduce competition with browsing. This is not a global database-operation cap
 or a reservation of capacity for owner requests.
 
-Blocking work runs in separate groups of threads: 32 for database reads,
-disk and other short work, 4 for job and settings writes, and 2 for password
-hashing. Only one catalog write runs at a time, so waiting writes stay in
-their own group and do not hold up reads. MongoDB allows 40 connections to match.
-Decryption and checksums of 512 KiB or more get one thread per CPU, at most 8, so
-they use more than one CPU core. With one CPU they stay on the event loop, because
-a thread would only add work. Threads and connections start only when they are
+`core/sizing.py` is the one place that decides sizes. It measures CPU cores, memory and
+the task limit, including container limits, and every pool, cache and queue asks it.
+[The sizes](performance.md#sizes-for-your-server).
+
+Blocking work runs in three separate groups of threads: one for database reads,
+disk and other short work, 4 threads for job and settings writes, and one group for
+password hashing. Only one catalog write runs at a time, so waiting writes stay in
+their own group and do not hold up reads. MongoDB allows a connection for each thread
+that uses it. Decryption and checksums of 512 KiB or more get one thread per CPU, at
+most 32, so they use more than one CPU core. With one CPU they stay on the event loop,
+because a thread would only add work. Threads and connections start only when they are
 needed.
+
+`core/helper_memory.py` hands out memory to FFmpeg, archive, PDF and torrent programs.
+A program starts when its share fits the budget and the server has that much free
+memory. `core/heap.py` limits the memory arenas of the C library and returns freed
+memory to the server.
 
 Run **one installation and one FastAPI worker per drive**. Background work runs
 inside that process without Redis or a separate task broker. Accepted server
@@ -654,7 +663,7 @@ Pressure shrinks new admission immediately without cancelling running work.
 Telegram uploads, URL and torrent downloads, preloads and
 bot pipelines share this admission. Receiving chunks and completing a receipt do not
 use it, so they never wait behind an upload to Telegram. Checksums have their own
-limit of two at a time. Per-operation limits and staging
+limit of one for each CPU core, up to 16. Per-operation limits and staging
 reservations still apply. Waiting bot jobs reserve staging only at admission.
 
 With multiple healthy storage accounts, an encrypted import of **20 MiB** or more
@@ -725,11 +734,11 @@ server work. Typed timeout/network interruptions have a finite automatic retry
 budget; waiting releases the download slot while preserving staging, selection
 and request identity during the server run. See [torrent limits](api.md#torrent-imports).
 
-The live **Concurrent transfers** setting (`max_concurrent_transfers`, `1–8`,
-default `2`, seeded from `MAX_CONCURRENT_TRANSFERS`) updates URL full-speed,
+The live **Concurrent transfers** setting (`max_concurrent_transfers`, automatic or
+`1–64`, seeded from `MAX_CONCURRENT_TRANSFERS`) updates URL full-speed,
 torrent and upload limits in place through `ResizableSemaphore`
 without restarting, while `BackgroundAdmission` pressure scaling stays active.
-Twice as many chunks can arrive at once, up to eight.
+Twice as many chunks can arrive at once, if the server has the memory.
 
 On startup, unfinished URL and torrent imports and their unfinished torrent
 children become Failed. The journal preserves completed rows. Startup removes
@@ -783,8 +792,8 @@ uploads. One failed file does not stop the others. Five failures in a row stop n
 files, and a retry uploads files that failed before last. Torrent imports use the
 same runner.
 
-Archive and PDF jobs have their own limit of two at a time, or one when
-**Concurrent transfers** is 1. They never use upload slots.
+Archive and PDF jobs have their own limit of one for each CPU core, up to 16, and never
+more than **Concurrent transfers**. They never use upload slots.
 
 The existing libarchive dependency handles extraction inside a separate process
 with memory/CPU limits and a minimal environment. The worker streams archive
@@ -1036,7 +1045,7 @@ User-facing behavior is in [Thumbnails and video posters](thumbnails.md).
 
 Thumbnail JPEGs have a maximum **480-pixel edge and 64 KiB size**. Thumbnails,
 Posters, and Storyboards share the `CACHE_DIR/previews` cache. It holds at most
-**512 MiB**, evicts the least recently used images and avoids writes below
+1% of the disk (**512 MiB to 8 GiB**), evicts the least recently used images and avoids writes below
 **64 MiB free disk**. The folder is listed once after startup and again only when
 the running total reaches the limit; each eviction frees about 5%. It is excluded
 from metadata backups, because the images are stored in Telegram. Cached images are
@@ -1112,7 +1121,8 @@ The renderer uses **one decoding/filter thread and 64 MiB per allocation**
 picture with transparency) and
 cannot write files. Where supported, it has a **768 MiB virtual address-space
 limit and 30-second CPU-time limit**. FFmpeg's threads share one memory allocator
-area, so a picture needs the same address space on every server. Linux OOM-victim preference is best effort;
+area, so a picture needs the same address space on every server. A server with little memory
+gives the renderer a smaller data limit, and extreme pictures keep their icon. Linux OOM-victim preference is best effort;
 it does not guarantee that the app survives host-wide memory pressure. Failed
 rendering retains the cover/icon fallback.
 Forced demuxers and file/pipe-only local inputs block playlist/network loads.

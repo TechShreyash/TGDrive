@@ -307,7 +307,7 @@ def staged_catalog(snapshot, channel):
 
 def _normalized_credentials(settings, catalog, credentials):
     from tgdrive.replication.replica_settings import (
-        POLICIES,
+        portable_policy,
         validate_recovery_settings,
     )
 
@@ -335,7 +335,7 @@ def _normalized_credentials(settings, catalog, credentials):
         "bot_tokens": list(checked.bot_tokens),
         "managed_document": copy.deepcopy(credentials["managed_document"]),
         "preferences": {
-            name: POLICIES[name].model_validate(policy).model_dump()
+            name: portable_policy(name, policy)
             for name, policy in credentials["preferences"].items()
         },
     }
@@ -884,7 +884,11 @@ def _restored_settings(settings, value, rows):
     }
     for filename, policy in credentials["preferences"].items():
         identity = filename.removesuffix(".json")
-        result[identity] = {"_id": identity, "document": policy}
+        # Keep the other fields of the row, such as the real number of transfers.
+        result[identity] = result.get(identity, {}) | {
+            "_id": identity,
+            "document": policy,
+        }
     document = dict(result.get("bootstrap", {}).get("document", {}))
     document.update(
         {
