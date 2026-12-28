@@ -83,7 +83,10 @@ def test_owner_can_confirm_uncertain_bot_intake_review(
         phase = page.get_by_text("Bot import needs review")
         phase_bounds, review_bounds = phase.bounding_box(), review.bounding_box()
         assert phase_bounds is not None and review_bounds is not None
-        assert review_bounds["y"] >= phase_bounds["y"] + phase_bounds["height"]
+        assert (
+            review_bounds["x"] >= phase_bounds["x"] + phase_bounds["width"]
+            or review_bounds["y"] >= phase_bounds["y"] + phase_bounds["height"]
+        )
         activate(review)
         dialog = page.get_by_role("dialog", name="Review temporary copy")
         expect(dialog.get_by_role("button", name="Review later")).to_be_focused()

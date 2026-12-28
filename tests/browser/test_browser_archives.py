@@ -534,7 +534,8 @@ def test_ended_extraction_shows_its_counts_and_opens_its_output_folder(
     expect(row.locator(".transfer-location")).to_have_text(
         "My Files / Unpacked project"
     )
-    expect(row.locator(".transfer-bytes")).to_contain_text("8 KB")
+    if status != "error":  # A failed row has its reason there instead.
+        expect(row.locator(".transfer-bytes")).to_contain_text("8 KB")
     row.get_by_role(
         "button", name="Show " + ZIP_NAME + " in folder", exact=True
     ).click()

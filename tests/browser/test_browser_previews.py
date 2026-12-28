@@ -297,7 +297,7 @@ MARKDOWN_SAMPLE = """# Formats
 
 | Format | Video codec | Audio codec | Where it was checked by hand |
 |:--|:-:|--:|---|
-| MKV | HEVC | E-AC-3 | A phone, a laptop and a television with a long name |
+| MKV | HEVC | E-AC-3 | hevc_main10_1920x1080_eac3_sample.mkv on a phone |
 | MP4 | ~~MPEG-4~~ H.264 | `AAC` | [Everywhere](https://example.test) |
 
 - [x] Tables
