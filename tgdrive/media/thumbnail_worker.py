@@ -80,6 +80,7 @@ STORYBOARD_MAGIC = b"TGDRVSTB"
 STORYBOARD_HEADER = struct.Struct("!8sII")
 ADDRESS_SPACE_BYTES = 768 * 1024**2
 # A small server gives a renderer less memory than the limit above.
+THREAD_STACK_BYTES = 1024 * 1024
 MEMORY_VARIABLE = "TGDRIVE_RENDERER_MEMORY"
 LOCAL_SECONDS = 60
 STALL_SECONDS = 30
@@ -808,6 +809,9 @@ def main():
         )
         if memory := os.environ.get(MEMORY_VARIABLE):
             resource.setrlimit(resource.RLIMIT_DATA, (int(memory), int(memory)))
+            # Every FFmpeg thread reserves this much, usually 8 MiB, of that limit.
+            _, most = resource.getrlimit(resource.RLIMIT_STACK)
+            resource.setrlimit(resource.RLIMIT_STACK, (THREAD_STACK_BYTES, most))
         cpu_limit = 60 if storyboard else 30
         resource.setrlimit(resource.RLIMIT_CPU, (cpu_limit, cpu_limit))
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
