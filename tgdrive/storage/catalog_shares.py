@@ -53,6 +53,8 @@ SHARE_OPEN_SAVE_SECONDS = 10
 MAX_UNSAVED_OPENS = 1000
 # With more links than this, each listing looks up only its own items.
 MAX_REMEMBERED_LINKS = 10_000
+# Older versions know a Download Link only by this label.
+DOWNLOAD_LINK_LABEL = "Download link"
 DOWNLOAD_LINK_IS_OPEN = (
     "Download Links cannot have a password. Create a Share Link instead."
 )
@@ -64,8 +66,8 @@ def share_kind(row: dict[str, Any], node: dict[str, Any]) -> ShareKind:
     A record without a kind is told apart by its label, item and password, like
     every link saved before v2.3. The kind is recorded only where those would
     give the wrong answer, when a link is created and whenever it is edited.
-    Earlier 2.3 builds refuse to back up a link that has one, so ordinary Share
-    Links stay free of it and survive going back to such a build.
+    Earlier 2.3 builds refuse to back up a drive with a link that has one, so new
+    links stay free of it and going back to such a build keeps working.
     """
     if row.get("password_hash"):
         # Download Links never ask for a password. An older version that opened
@@ -73,8 +75,8 @@ def share_kind(row: dict[str, Any], node: dict[str, Any]) -> ShareKind:
         return "share"
     if "kind" in row:
         return _share_kind(row["kind"])
-    older_download_link = row.get("label") == "Download link" and node["kind"] == "file"
-    return "download" if older_download_link else "share"
+    labelled = row.get("label") == DOWNLOAD_LINK_LABEL and node["kind"] == "file"
+    return "download" if labelled else "share"
 
 
 class DownloadLinkState(TypedDict):
@@ -199,6 +201,8 @@ class CatalogShareDomain:
         created = _store_mod._utc_now()
         if expiry is not None and expiry <= created:
             raise ValidationError("Share expiry must be in the future")
+        if kind == "download" and not label:
+            label = DOWNLOAD_LINK_LABEL
 
         def change() -> tuple[str, dict[str, Any]]:
             node, _, chain = self._graph.resolve(path)
@@ -246,12 +250,16 @@ class CatalogShareDomain:
     def _listed(
         self, row: dict[str, Any], chain: list[dict[str, Any]], token_factory
     ) -> dict[str, Any]:
+        details = self._share_details(row, chain, token_factory)
+        label = row.get("label", "")
+        if details["kind"] == "download" and label == DOWNLOAD_LINK_LABEL:
+            label = ""  # It says no more than the kind.
         return {
             "id": row["id"],
-            "label": row.get("label", ""),
+            "label": label,
             "node_id": row["node_id"],
             "path": chain_path(chain),
-            **self._share_details(row, chain, token_factory),
+            **details,
             "created_at": row["created_at"],
             "expires_at": row["expires_at"],
         }
@@ -334,7 +342,8 @@ class CatalogShareDomain:
     def download_link(self, path: str, *, token_factory) -> DownloadLinkState:
         """What to tell the owner before copying a file's Download Link."""
         with self._session.transaction():
-            node, _, chain = self._graph.resolve(path)
+            # A complete file record is remembered, so asking again reads only links.
+            node, _, chain = self._graph.resolve(path, full=True)
             if node["kind"] != "file":
                 raise NotFileError("Not a file")
             ensure_visible(chain)

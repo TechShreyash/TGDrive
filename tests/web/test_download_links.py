@@ -145,8 +145,12 @@ def test_a_kind_is_recorded_only_where_an_older_version_would_get_it_wrong(drive
     assert edit(protected, password=None) == "share"
     assert recorded({"_id": create(label="Download link")})["kind"] == "share"
 
+    # A new Download Link carries the label that older versions look for.
     made = download_link(client, path)["id"]
-    assert recorded({"_id": made})["kind"] == "download"
+    assert "kind" not in recorded({"_id": made})
+    assert recorded({"_id": made})["label"] == "Download link"
+    assert links(client)[made]["label"] == ""
+    assert edit(made, label="For Pat") == "download"
     older = create(label="Pat")
     store.db.shares.update_one({"_id": older}, {"$set": {"label": "Download link"}})
     assert edit(older, expires_at=None) is None

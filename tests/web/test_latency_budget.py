@@ -200,8 +200,8 @@ def test_links_stay_within_their_database_budget(drive: Drive) -> None:
 
     for action in (search, link, count):
         action()  # Fill the caches.
-    # The link, one request for each level of folders, and the matches.
-    drive.assert_within(4, search)
+    # The link, each level of folders, how common the word is, and the matches.
+    drive.assert_within(5, search)
     drive.assert_within(1, link)
     drive.assert_within(1, count)
 
