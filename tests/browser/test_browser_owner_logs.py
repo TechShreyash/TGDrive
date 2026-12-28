@@ -20,7 +20,8 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize(
-    ("width", "theme"), [(1536, "dark"), (390, "light"), (320, "light")]
+    ("width", "theme"),
+    [(1536, "dark"), (1536, "light"), (390, "light"), (390, "dark"), (320, "light")],
 )
 def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
     mobile = width < 721
