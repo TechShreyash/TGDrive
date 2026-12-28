@@ -22,6 +22,7 @@ from tgdrive.core.config import Settings
 from tgdrive.settings.managed_settings import (
     ManagedClient,
     ManagedDocument,
+    ManagedMainBot,
     SettingsProblem,
     read_document,
     save_document,
@@ -40,6 +41,7 @@ from tgdrive.web.app import create_app
 
 TOKEN = "123456:" + "x" * 30
 SECOND_TOKEN = "654321:" + "y" * 30
+RENEWED_TOKEN = "123456:" + "n" * 30
 
 
 @pytest.fixture
@@ -452,6 +454,35 @@ def test_main_token_seeds_only_before_connections_are_managed(
     assert applied.bot_tokens_csv.get_secret_value() == expected_token
     assert applied.main_bot_token_value == TOKEN
     assert applied.managed_revision == (0 if saved_main_state is None else 1)
+
+
+def test_a_saved_main_bot_token_wins_over_the_environment(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    data = tmp_path / "private"
+    backend = register_test_backend(monkeypatch, data)
+    saved = document()
+    # Records from earlier versions have no Main Bot and must keep their exact form.
+    earlier = json.loads(saved.private_bytes())
+    assert "main_bot" not in earlier
+    saved.main_bot = ManagedMainBot(credential=SecretStr(RENEWED_TOKEN))
+    save_document(data, saved, 0)
+    # An earlier version refuses unknown fields inside the document it reads.
+    row = backend.db.settings.find_one({"_id": "telegram"})
+    assert row["document"] == earlier
+    assert row["main_bot"]["credential"] == RENEWED_TOKEN
+    for name, value in {
+        "MONGODB_URI": "mongodb://synthetic.invalid",
+        "DATA_DIR": str(data),
+        "MAIN_BOT_TOKEN": TOKEN,
+        "STORAGE_CHANNEL": "-1001234567890",
+        "ADMIN_PASSWORD": "correct horse battery staple",
+        "SESSION_SECRET": "s" * 48,
+        "ENCRYPTION_KEY": "e" * 64,
+    }.items():
+        monkeypatch.setenv(name, value)
+    applied = Settings(_env_file=None)
+    assert applied.main_bot_token_value == RENEWED_TOKEN
+    assert applied.bot_tokens == (SECOND_TOKEN,)
 
 
 @pytest.mark.parametrize("damage", ["document", "unavailable"])
@@ -1630,3 +1661,243 @@ async def test_adding_a_bot_is_allowed_while_transfers_run(managed):
         )
     assert captured.value.code == "SETTINGS_BUSY"
     assert settings.bot_tokens == (TOKEN, SECOND_TOKEN)
+
+
+def change_main_bot(token, revision=0, **values):
+    return SettingsChange.model_validate(
+        {"expected_revision": revision, "main_bot": {"credential": token}} | values
+    )
+
+
+def main_bot_runtime(runtime, settings, *, imports=0, backup_token=None):
+    """Record live changes to the Main Bot without starting Telegram."""
+    applied = []
+
+    async def apply():
+        applied.append(settings.main_bot_token_value)
+
+    runtime.main_bot = SimpleNamespace(
+        apply=apply,
+        retire=AsyncMock(),
+        pending_imports=imports,
+        check=AsyncMock(),
+        status=lambda: {
+            "state": "connected",
+            "error": None,
+            "display_name": None,
+            "username": None,
+        },
+    )
+    runtime.bot_mode = SimpleNamespace(active_imports=imports)
+    runtime.replica = SimpleNamespace(backup_bot_token=lambda: backup_token)
+    return applied
+
+
+def saved_tokens(settings):
+    saved = read_document(settings.resolved_data_dir)
+    assert saved is not None and saved.main_bot is not None
+    return (
+        saved.main_bot.credential.get_secret_value(),
+        [row.credential.get_secret_value() for row in saved.clients],
+    )
+
+
+async def test_saving_a_main_bot_applies_it_and_never_returns_the_token(managed):
+    manager, runtime, settings, _ = managed
+    applied = main_bot_runtime(runtime, settings)
+    runtime.pool = SimpleNamespace(
+        reconfigure=AsyncMock(side_effect=lambda *_args, on_publish: on_publish())
+    )
+    before = (await manager.snapshot())["main_bot"]
+    assert before["saved"] is False and before["storage_client_id"] is None
+    result = await manager.save(change_main_bot(SECOND_TOKEN))
+    assert applied == [SECOND_TOKEN]
+    assert saved_tokens(settings) == (SECOND_TOKEN, [TOKEN])
+    assert settings.bot_tokens == (TOKEN,)
+    assert result["revision"] == result["applied_revision"] == 1
+    assert result["main_bot"]["saved"] is True
+    assert SECOND_TOKEN not in json.dumps(result)
+    with pytest.raises(SettingsProblem) as conflict:
+        await manager.save(change_main_bot(TOKEN))
+    assert conflict.value.code == "SETTINGS_CONFLICT"
+    # Later connection changes keep the saved token.
+    await manager.save(SettingsChange(expected_revision=1, api_id=4321))
+    assert saved_tokens(settings)[0] == SECOND_TOKEN
+
+
+@pytest.mark.parametrize("edited", ["main", "storage"])
+async def test_one_edit_updates_a_bot_serving_both_roles(managed, edited):
+    manager, runtime, settings, _ = managed
+    settings.main_bot_token = SecretStr(TOKEN)  # From MAIN_BOT_TOKEN.
+    applied = main_bot_runtime(runtime, settings, imports=1)
+    row = (await manager.snapshot())["clients"][0]
+    assert (await manager.snapshot())["main_bot"]["storage_client_id"] == row["id"]
+    if edited == "main":
+        change = change_main_bot(RENEWED_TOKEN)
+    else:
+        change = SettingsChange.model_validate(
+            {
+                "expected_revision": 0,
+                "clients": [
+                    {
+                        "id": row["id"],
+                        "label": row["label"],
+                        "kind": "bot",
+                        "credential": RENEWED_TOKEN,
+                    }
+                ],
+            }
+        )
+    await manager.save(change)  # Pending imports continue with the same bot.
+    assert saved_tokens(settings) == (RENEWED_TOKEN, [RENEWED_TOKEN])
+    assert settings.bot_tokens == (RENEWED_TOKEN,)
+    assert applied == [RENEWED_TOKEN]
+
+
+async def test_a_disabled_storage_bot_row_accepts_its_new_token(managed):
+    manager, runtime, settings, _ = managed
+    main_bot_runtime(runtime, settings)
+    row = (await manager.snapshot())["clients"][0]
+    await manager.save(
+        SettingsChange.model_validate(
+            {
+                "expected_revision": 0,
+                "clients": [
+                    {"id": row["id"], "label": "One", "kind": "bot", "enabled": False},
+                    {"label": "Two", "kind": "bot", "credential": SECOND_TOKEN},
+                ],
+            }
+        )
+    )
+    settings.main_bot_token = SecretStr(TOKEN)
+    await runtime.transfers.registry.create("uploading")  # Unrelated drive work.
+    await manager.save(change_main_bot(RENEWED_TOKEN, revision=1))
+    assert saved_tokens(settings) == (RENEWED_TOKEN, [RENEWED_TOKEN, SECOND_TOKEN])
+
+
+async def test_editing_an_unrelated_storage_bot_leaves_the_main_bot_alone(managed):
+    manager, runtime, settings, _ = managed
+    settings.main_bot_token = SecretStr(RENEWED_TOKEN)  # Rotated in the environment.
+    main_bot_runtime(runtime, settings)
+    row = (await manager.snapshot())["clients"][0]
+    await manager.save(
+        SettingsChange.model_validate(
+            {
+                "expected_revision": 0,
+                "clients": [
+                    {"id": row["id"], "label": "Renamed", "kind": "bot"},
+                    {"label": "Two", "kind": "bot", "credential": SECOND_TOKEN},
+                ],
+            }
+        )
+    )
+    saved = read_document(settings.resolved_data_dir)
+    assert saved is not None and saved.main_bot is None
+    assert settings.main_bot_token_value == RENEWED_TOKEN
+
+
+async def test_switching_bots_asks_before_cancelling_its_pending_imports(managed):
+    manager, runtime, settings, _ = managed
+    settings.main_bot_token = SecretStr(TOKEN)
+    main_bot_runtime(runtime, settings)
+    await runtime.transfers.registry.create("uploading")  # Unrelated drive work.
+    await manager.save(change_main_bot(SECOND_TOKEN))
+    main_bot_runtime(runtime, settings, imports=2)
+    third = "777777:" + "t" * 30
+    with pytest.raises(SettingsProblem, match="cancel 2 pending") as asked:
+        await manager.save(change_main_bot(third, revision=1))
+    assert (asked.value.code, asked.value.status) == ("MAIN_BOT_IMPORTS_PENDING", 409)
+    assert saved_tokens(settings)[0] == SECOND_TOKEN
+    runtime.main_bot.retire.assert_not_awaited()
+    agreed = {"credential": third, "cancel_imports": 2}
+    await manager.save(change_main_bot(third, revision=1, main_bot=agreed))
+    runtime.main_bot.retire.assert_awaited_once()
+    assert saved_tokens(settings)[0] == third
+
+
+async def test_turning_the_main_bot_off_and_on_survives_a_restart(managed):
+    manager, runtime, settings, _ = managed
+    settings.main_bot_token = SecretStr(TOKEN)  # From MAIN_BOT_TOKEN.
+    main_bot_runtime(runtime, settings)
+    off = SettingsChange.model_validate(
+        {"expected_revision": 0, "main_bot": {"enabled": False}}
+    )
+    manager.verifier = AsyncMock(side_effect=AssertionError)  # Needs no Telegram.
+    await manager.save(off)
+    runtime.main_bot.retire.assert_awaited_once()
+    assert saved_tokens(settings)[0] == TOKEN
+    assert settings.managed_main_bot_enabled is False
+    saved = read_document(settings.resolved_data_dir)
+    assert saved is not None and saved.main_bot is not None
+    assert saved.main_bot.enabled is False
+
+    # A new token does not turn it on; that needs the owner's switch.
+    manager.verifier = AsyncMock(return_value="storage-bot-123456")
+    await manager.save(change_main_bot(SECOND_TOKEN, revision=1))
+    assert settings.managed_main_bot_enabled is False
+    on = SettingsChange.model_validate(
+        {"expected_revision": 2, "main_bot": {"enabled": True}}
+    )
+    await manager.save(on)
+    assert manager.verifier.await_count == 2  # Permissions are checked both times.
+    assert settings.managed_main_bot_enabled is True
+    assert saved_tokens(settings)[0] == SECOND_TOKEN
+    runtime.main_bot.retire.assert_awaited_once()
+
+
+async def test_turning_on_needs_a_token(managed):
+    manager, _, _, _ = managed
+    with pytest.raises(SettingsProblem, match="Add a token"):
+        await manager.save(
+            SettingsChange.model_validate(
+                {"expected_revision": 0, "main_bot": {"enabled": True}}
+            )
+        )
+
+
+async def test_a_main_bot_needs_permissions_and_a_role_of_its_own(managed):
+    manager, runtime, settings, _ = managed
+    main_bot_runtime(runtime, settings, backup_token="777777:" + "b" * 30)
+    with pytest.raises(SettingsProblem, match="Channel Backup bot") as refused:
+        await manager.save(change_main_bot("777777:" + "t" * 30))
+    assert refused.value.code == "REPLICA_SAME_BOT"
+    with pytest.raises(SettingsProblem, match="complete bot token") as invalid:
+        await manager.save(change_main_bot("not-a-token"))
+    assert invalid.value.status == 422
+
+    async def no_rights(*_args, **_options):
+        raise SettingsProblem("internal wording", code="CHANNEL_RIGHTS")
+
+    manager.verifier = no_rights
+    with pytest.raises(SettingsProblem, match="Post Messages and Delete Messages"):
+        await manager.save(change_main_bot(SECOND_TOKEN))
+    assert read_document(settings.resolved_data_dir) is None
+    assert settings.main_bot_token_value is None
+
+
+async def test_refresh_checks_the_main_bot_once(managed):
+    manager, runtime, settings, _ = managed
+    settings.main_bot_token = SecretStr(TOKEN)
+    main_bot_runtime(runtime, settings)
+    release = asyncio.Event()
+    runtime.main_bot.check = AsyncMock(side_effect=release.wait)
+    assert (await manager.refresh_connections())["main_bot"]["checking"] is True
+    await manager.refresh_connections()
+    release.set()
+    await asyncio.gather(*manager._check_tasks)
+    runtime.main_bot.check.assert_awaited_once()
+    assert (await manager.snapshot())["main_bot"]["checking"] is False
+
+
+async def test_a_bot_outside_the_channel_is_told_to_join_it(monkeypatch):
+    native = NativeProbe()
+    native.get_input_entity = AsyncMock(side_effect=ValueError("no such entity"))
+    monkeypatch.setattr(
+        management_module, "TelegramClient", lambda *_args, **_options: native
+    )
+    row = ManagedClient(
+        id="main-bot", label="Main Bot", kind="bot", credential=SecretStr(TOKEN)
+    )
+    with pytest.raises(SettingsProblem) as refused:
+        await verify_connection(12345, "a" * 32, row, -1001234567890)
+    assert refused.value.code == "CHANNEL_RIGHTS"

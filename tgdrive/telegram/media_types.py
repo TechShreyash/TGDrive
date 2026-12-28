@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 from telethon import types
 
 if TYPE_CHECKING:
-    from tgdrive.core.config import Settings
     from tgdrive.telegram.clients import Client
 
 _DOWNLOAD_BLOCK = 1024**2
@@ -46,7 +45,9 @@ class ProgressCallback(Protocol):
 
 
 class BotModeProtocol(Protocol):
-    settings: Settings
+    def allows(self, user_id: int | None, /) -> bool: ...
+
+    async def _button(self, client: Client, event: Any, /) -> None: ...
 
     async def _unauthorized(
         self, client: Client, message: TelegramMessage, /

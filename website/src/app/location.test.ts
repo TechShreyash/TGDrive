@@ -77,6 +77,18 @@ describe("Location URL and history.state synchronization", () => {
             ),
         ).toMatchObject({ view: "settings", settingsSection: "regional" });
 
+        for (const section of ["bot-imports", "transfers"])
+            expect(
+                readLocation(
+                    createMemoryLocationHost(
+                        `https://drive.test/?view=settings&section=${section}#bot-mode`,
+                    ),
+                ),
+            ).toMatchObject({
+                view: "settings",
+                settingsSection: "bot-imports",
+            });
+
         expect(
             readLocation(
                 createMemoryLocationHost(

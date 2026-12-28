@@ -1115,6 +1115,7 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
         isByteTransfer: job.is_byte_transfer,
         isTerminal: job.is_terminal,
         isRetryable: job.is_retryable,
+        retryHelp: job.retry_help,
         botIntakeCleanupPending: job.bot_intake_cleanup_pending,
         botIntakeReviewRequired: job.bot_intake_review_required,
         interruptedUploadRecovery: job.interrupted_upload_recovery,

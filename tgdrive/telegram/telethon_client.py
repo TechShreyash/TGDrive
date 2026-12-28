@@ -13,7 +13,7 @@ import struct
 import time
 from collections import deque
 from collections.abc import Awaitable
-from contextlib import suppress
+from contextlib import closing, suppress
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
@@ -81,6 +81,14 @@ class SessionFile(SQLiteSession):
                 if mode == "wal":
                     cursor.execute("PRAGMA synchronous=NORMAL")
         return cursor
+
+    def forget_updates(self) -> None:
+        """Make the next sign-in ask Telegram only for new messages.
+
+        Call this from a worker thread, before the client connects.
+        """
+        with closing(sqlite3.connect(self.filename, timeout=10)) as database, database:
+            database.execute("DELETE FROM update_state")
 
 
 class _MediaState(MTProtoState):
