@@ -1,19 +1,16 @@
-# TGDrive v2 release verification
+# Release TGDrive
 
-[Docs home](README.md) · [Setup](setup.md) · [Development](development.md)
+[Docs home](README.md) · [Development](development.md) · [Upgrade notes](#upgrade-notes)
 
-For maintainers publishing **2.0.0** and later releases. For installation, use
-[Setup](setup.md) for the prebuilt image and GitHub's tagged source.
+For maintainers: how a version goes from `dev` to users, and what a person has to check by hand.
+Users find [what changes in v2.3](#upgrading-to-v23) at the end.
 
-Run the [development checks](development.md#validation-commands) before release.
-Agents need owner approval for each specific push, including the release tag.
-See the [owner approval rules](../AGENTS.md#owner-approval-rules).
+**On this page**
 
-**Contents**
-
-- [Choose the deployment](#choose-the-deployment)
-- [Version every published update](#version-every-published-update)
-- [Prepare the source release](#prepare-the-source-release)
+- [Rules that never bend](#rules-that-never-bend)
+- [Choose the version](#choose-the-version)
+- [Release steps](#release-steps)
+- [Switch the guides on release day](#switch-the-guides-on-release-day)
 - [Verify a downloaded source archive](#verify-a-downloaded-source-archive)
 - [Fresh-install smoke checks](#fresh-install-smoke-checks)
 - [Owner-run device checklist](#owner-run-device-checklist)
@@ -22,124 +19,100 @@ See the [owner approval rules](../AGENTS.md#owner-approval-rules).
 - [Owner-run transfers and staging checklist](#owner-run-transfers-and-staging-checklist)
 - [Owner-run bot import checklist](#owner-run-bot-import-checklist)
 - [Upgrade notes](#upgrade-notes)
+  - [Upgrading from an earlier 2.3 build](#upgrading-from-an-earlier-23-build)
+  - [Upgrading to v2.3](#upgrading-to-v23)
 
-## Choose the deployment
+## Rules that never bend
 
-| Deployment | Runtime | Guide |
-| --- | --- | --- |
-| On-demand laptop | `compose.yaml` with automatically loaded `compose.override.yaml` | [Windows/macOS/Linux Docker](setup.md#4-start-locally) |
-| Coolify server | `compose.yaml` selected explicitly | [Coolify](setup.md#coolify) |
-| Server with an HTTPS proxy you manage | `compose.yaml` plus `compose.server.yaml` | [Server Compose](setup.md#docker-compose-on-a-server) |
+- **The owner approves each public step:** every push to `main`, every tag, and the publication of
+  the GitHub release. Name the exact branch or tag and wait for the answer. Verified commits on `dev`
+  need no approval. [Owner approval rules](../AGENTS.md#owner-approval-rules)
+- **A published tag never moves.** Fix a bad release with a new version.
+- **Tag only the merged commit on `main`,** never one on `dev`.
+- **Every update on `main` gets a version,** an annotated tag and a GitHub release.
+- **An update must not lose user data** and must not need a manual step that the notes don't name.
+- **Report only what you really checked,** on that commit. A passing test suite says nothing about
+  real Telegram, Safari, phones, DNS or Coolify.
 
-Fresh installs need a MongoDB replica set and dedicated private Telegram channel.
-Restarts/reinstalls reuse the database, identity, secrets and persistent storage;
-local journals do not replace MongoDB. See [Setup](setup.md) and [Operations](operations.md).
+<a name="version-every-published-update"></a>
 
-## Version every published update
+## Choose the version
 
-Every update published to `main` gets a new semantic version, immutable annotated
-tag and matching GitHub release, starting with **2.0.0 / `v2.0.0`**. Development
-commits can accumulate on `dev` for one release. Promote stable updates to `main`
-after review and [required CI checks](development.md#when-github-checks-run).
-Use a published tag to reproduce a release; `dev` may be unstable.
-
-Find the preceding application release with
-`git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*'`; viewer-package
-tags do not define TGDrive's version or comparison range.
-
-| Change | Next version after `2.0.0` |
+| Change | After `2.0.0` comes |
 | --- | --- |
-| Fixes, documentation or maintenance | `2.0.1` |
-| Features, including breaking changes with documented upgrade steps | `2.1.0` |
-| A new major version, only when the owner decides | `3.0.0` |
+| Fixes, documentation, maintenance | `2.0.1` |
+| New features, also a breaking change with upgrade steps | `2.1.0` |
+| Only when the owner decides | `3.0.0` |
 
-`pyproject.toml` is the version authority. Keep `tgdrive/__init__.py`, the
-frontend `package.json` and both root version entries in `package-lock.json`,
-the TGDrive project entry in `uv.lock`, and the Docker image version label in
-sync. CI checks the same metadata. Run the version check to inspect it:
+The last version is `git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*'`. Tags that start
+with `viewer-` belong to the [patched video and PDF packages](../website/vendor/README.md).
+
+`pyproject.toml` holds the version. Change the copies with it: `tgdrive/__init__.py`,
+`website/package.json`, both root entries in `website/package-lock.json`, the `tgdrive` entry in
+`uv.lock`, and the version label in `Dockerfile`. This finds a forgotten one:
 
 ```bash
 python3 scripts/check_release_version.py
 ```
 
-Name the target version in the release PR, describe the changes and compatibility
-requirements, and link the actual validation results. After merging and checking
-the final `main` commit, create an **annotated** `vX.Y.Z` tag on that commit.
-Never tag an unmerged `dev` revision as the final release. A published tag is
-immutable: fix a release with a new version instead of moving its tag.
-User-facing GitHub documentation links point to `main`; release download links
-pin the corresponding tag. Reserve `dev` links for contributor instructions.
+<a name="prepare-the-source-release"></a>
 
-Pushing the tag starts release CI. **Publish image** accepts successful
-same-repository tag-push CI, including the full Chromium profile, when the
-annotated application tag identifies the tested SHA in main history and
-matches the application version.
+## Release steps
 
-The publisher builds on native AMD64 and ARM64 runners, runs the
-[candidate smoke check](development.md#source-releases) on both images by
-digest and publishes `ghcr.io/techshreyash/tgdrive:X.Y.Z`. It advances
-eligible `:latest` and minor-version tags after both checks pass. The first
-release needs the `tgdrive` registry package set to **Public**. Confirm an
-anonymous manifest read and both architectures before announcing installation.
-Re-running a completed publish reuses the exact image and rechecks both
-architectures by digest before advancing aliases.
+1. **Viewer packages first.** If `website/package.json` needs a new `viewer-…` release, publish that one
+   before. Otherwise `npm ci` fails for everybody.
+2. **Registry.** Before the first release, set the package `ghcr.io/techshreyash/tgdrive` to
+   **Public**. Without it, `docker compose up -d` fails for everybody who does not build the image.
+3. **Version and guides.** Set the version, compare the guides with the real settings and defaults, and
+   [switch the guides](#switch-the-guides-on-release-day).
+4. **Open the pull request from `dev` to `main`.** Name the version, the changes, what users must do, and
+   the checks that ran.
+5. **Run all automatic checks on that commit:** **Actions → CI → Run workflow**, suite **`all`**.
+6. **Do the checks by hand:** [fresh install](#fresh-install-smoke-checks) and the lists below it. Write
+   the commit, the environment and the results into the pull request.
+7. **Merge, then tag.** After the approval for the merge, and with your version in place of `2.3.0`:
 
-Normal dev pushes run CI. Use **Build deployment image** on dev when a test
-checkpoint is needed. It updates `tgdrive-deployment:dev` and supports optional
-Coolify redeploy. [Testing deployments](setup.md#coolify-with-a-manually-built-image).
+   ~~~bash
+   git switch main
+   git pull --ff-only origin main
+   python3 scripts/check_release_version.py --tag v2.3.0
+   git tag -a v2.3.0 -m "Release TGDrive 2.3.0"
+   ~~~
 
-The GitHub release must link its PR, exact commit and (after the first release)
-comparison with the previous tag, and explain upgrade requirements and known
-limits. GitHub provides ZIP and tar.gz downloads for the tag.
+8. **Push the tag,** after the approval for this tag. CI then builds and tests GitHub's source archive and
+   runs the full Chromium tests. If they pass, **Publish image** builds AMD64 and ARM64, starts both once,
+   publishes `ghcr.io/techshreyash/tgdrive:X.Y.Z`, and then moves `:latest` and the minor tag. You can
+   run it again: it reuses the same image.
+9. **Look at the image without signing in:** both architectures must be there.
+10. **Publish the GitHub release,** after the approval. Link the pull request, the commit and the
+    comparison with the last tag, and name what users must do and the known limits. Start from
+    [What's new](whats-new.md), without its note and its list of sections. Make its links absolute:
+    relative ones do not work there. TGDrive has no `CHANGELOG.md`.
 
-## Prepare the source release
+Links in the app and in the guides point to `main`; downloads name the tag. To test `dev` on a server, use
+[Build deployment image](setup.md#coolify-with-a-manually-built-image).
 
-Start from a clean, reviewed revision without discarding local work. Tag the
-final merged `main` commit after checks.
+## Switch the guides on release day
 
-Patched viewer packages (Movi, PDF.js) and the Movi source archive live on
-separate `viewer-<package>-<version>` pre-releases. `npm ci` downloads the
-pinned packages and verifies their integrity. The
-[viewer packages guide](../website/vendor/README.md) documents source access,
-patch provenance and licenses. Publish a viewer release before an application
-release that requires it.
+Until v2.3 is published, a few lines name the branch `dev` or say that v2.3 is not
+published. Change them in the pull request to `main`:
 
-- [ ] Synchronize the release version using the policy above. Review the user
-  guides against the implemented settings and defaults.
-- [ ] In **Actions → CI → Run workflow**, select the release branch and suite
-  **`all`**. Review quality/security, Python, frontend, full Chromium, container
-  and GitHub source archive results for the exact candidate commit.
-- [ ] Perform the [fresh-install smoke checks](#fresh-install-smoke-checks)
-  from a clean clone of the candidate commit or its GitHub source archive.
-  Record the commit, commands, environment and results in the release PR.
-- [ ] Create the annotated tag on the final merged `main` commit. Substitute
-  the chosen version in this example.
-
-~~~bash
-git switch main
-git pull --ff-only origin main
-python3 scripts/check_release_version.py --tag v2.3.0
-git tag -a v2.3.0 -m "Release TGDrive 2.3.0"
-~~~
-
-- [ ] With approval for the specific tag push, push the tag to `origin`.
-  Tag-push CI downloads GitHub's archive for that commit, extracts it into a
-  clean directory, checks the tag against the version metadata, installs locked
-  dependencies, builds the frontend and the Compose image, and runs the tests.
-  Tag-push CI also runs the full Chromium profile. The CI run must pass before
-  image publication.
-- [ ] After verifying the tagged image, publish the GitHub release for that
-  tag. Describe changes, upgrade requirements and known limitations. Coolify
-  users building from source select the same tag.
+| File and section | Now | On release day |
+| --- | --- | --- |
+| [What's new](whats-new.md), top | The note **v2.3 is not published yet** | Remove the note |
+| [Roadmap](roadmap.md#before-public-release) | "v2.3 is not published yet." | Remove the sentence, and tick or move the checks that are done |
+| [Setup](setup.md), before **Before you start** | "For the published release, use the v2.2.0 guide" | Remove the sentence |
+| [Setup → Get the Compose files](setup.md#get-the-compose-files) | "v2.3 is on the branch `dev`", `git clone --branch dev`, and the ZIP link with `heads/dev.zip` | Use `main` in all three places |
+| [Setup → Coolify](setup.md#coolify), steps 1 and 2 | The branch **dev**, and `TGDRIVE_IMAGE` set to the ready-made image | Use **main**. `TGDRIVE_IMAGE` is only needed for an image that you built |
+| [Setup → Start locally](setup.md#4-start-locally) | Builds the image | Offer `docker compose up -d` first, which pulls the release |
+| [Setup → Use a ready-made image](setup.md#use-a-ready-made-image) | `tgdrive-deployment:dev`, "built by hand", and "which is not v2.3 yet" | Say that Compose pulls the release without `TGDRIVE_IMAGE` |
+| [Operations → Upgrade and rollback](operations.md#upgrade-and-rollback) | Going back replaces `dev` in `TGDRIVE_IMAGE`, and `git switch dev` | Name the version tag of the image, and `main` |
 
 ## Verify a downloaded source archive
 
-Open the chosen tag in [GitHub Releases](https://github.com/TechShreyash/TGDrive/releases)
-and download **Source code (zip)** or **Source code (tar.gz)**. Extract it to a
-clean folder and open a terminal in the extracted TGDrive directory.
-
-With the Python and Node versions in [Development](development.md), check the
-version and build from that directory. Substitute the tag you downloaded.
+Download **Source code** of the tag from [GitHub Releases](https://github.com/TechShreyash/TGDrive/releases)
+into a clean folder. With the [Python and Node versions](development.md#version-baseline-and-dependency-policy)
+of the project:
 
 ~~~bash
 python3 scripts/check_release_version.py --tag v2.3.0
@@ -148,73 +121,47 @@ npm ci --prefix website
 npm run build --prefix website
 ~~~
 
-Continue with [Setup](setup.md) to run TGDrive using Docker.
-
 ## Fresh-install smoke checks
 
-Use disposable databases, channels and files. Keep credentials and private
-evidence out of public docs and reports.
+Use a clean clone or the source archive of the candidate, and a test database, channel and files. Keep
+passwords and traces out of the report.
 
-<details>
-<summary>Checks with disposable databases, channels and files</summary>
+- [ ] **Local Docker,** on Windows, macOS and Linux, each on its own: the first start sets up the drive.
+  Sign in on localhost, upload and download a small file, stop, start, and open it again.
+- [ ] **On a server:** sign in over HTTPS, get refused without a session, share a folder, revoke it. The
+  app's own port can't be reached from outside.
+- [ ] **Transfers:** compare the checksum of a file in several parts. Interrupt an upload, choose the file
+  again, and close the tab after **You can close this tab**.
+- [ ] **Channel:** a missing bot right, a public channel and auto-delete each give an error that says what
+  to do.
+- [ ] **Recovery:** keep a confirmed backup and its `ENCRYPTION_KEY` elsewhere, and restore it on a new
+  server with an empty database. Try a wrong key first: it must change nothing. Take the right to pin
+  away, give it back, restart, and check that TGDrive finds the intended restore point. Test the backup
+  channel separately.
+- [ ] **Update and going back:** make a backup and its key with v2.2, update that drive, and check files and
+  links. Then restore the v2.2 backup into another database. Keep both until a new backup is confirmed.
+- [ ] **Security reports:** the button that [SECURITY.md](../SECURITY.md) names accepts a private report.
+  The file alone does not turn it on.
 
-- [ ] **Local Docker:** on Windows, macOS and Linux, confirm automatic first setup, sign in on
-  localhost, upload/download a small file, stop/start, and reopen it. Check that
-  configuration and volumes persist. These are separate platform checks.
-- [ ] **Hosted:** verify HTTPS login, private-file denial without authentication,
-  a scoped share and revocation. Confirm the direct app port is not public.
-- [ ] **Transfers:** check a split file's original checksum, an interrupted upload,
-  retry/reselection guidance, and server processing after browser acceptance.
-- [ ] **Channel protection:** verify required bot permissions and that public or
-  auto-delete settings produce an actionable error. Restore the correct state.
-- [ ] **Recovery:** save a confirmed backup and its original `ENCRYPTION_KEY`
-  off-host. On a fresh host, use explicit owner credentials and an empty
-  disposable database to restore it. Deny pin permission, restore permission,
-  restart and check discovery of the intended restore point. Test a wrong key
-  before activation; confirm it cannot replace the destination. Verify
-  independent-channel recovery separately when enabled.
-- [ ] **Upgrade/rollback:** preserve a tagged-v2.2 archive and its matching old
-  key. Rehearse a version-compatible restore into isolated MongoDB, then upgrade
-  that surviving database and verify files/shares. Retain rollback material until
-  the new restore point verifies.
-- [ ] **Private reporting:** confirm that the entry point in
-  [SECURITY.md](../SECURITY.md) accepts private reports; a policy file alone does
-  not enable GitHub private vulnerability reporting.
-
-Automated tests and synthetic browser checks do not certify real Telegram,
-Coolify, DNS/TLS, every codec/device or sustained throughput. Record what was actually checked in the release PR. See the
-[validation boundaries](roadmap.md#before-public-release). A documented release
-procedure is not a claim that publication or all live checks have occurred.
-
-</details>
+[What was already checked](roadmap.md#before-public-release)
 
 ## Owner-run device checklist
 
-Automated Chromium tests cannot verify real mobile feel, Safari quirks, or
-assistive speech output. Before promoting a release to `main`, check these on
-physical devices:
+On real devices, before the merge to `main`:
 
-- [ ] **Physical phone input:** tap, scroll, swipe, and long-press actions in
-  List and Grid views (including **Move**, selection mode, and action menus) on
-  a real phone; confirm touch targets feel responsive and do not accidentally
-  trigger scrolling or navigation.
-- [ ] **iOS Safari:** open **My Files**, switch List/Grid, play a video with a
-  **Poster** and **Storyboard**, open a PDF, and verify scrolling, safe-area
-  insets, modals, and the mobile navigation drawer.
-- [ ] **Software keyboards:** open search, **Rename**, inline **New Folder** in
-  **Move** / **Bot imports**, and password prompts; confirm the on-screen keyboard
-  does not obscure the active input or submit button and dismisses cleanly.
-- [ ] **Screen-reader speech:** verify spoken labels and announcements with
-  VoiceOver (iOS/macOS) or TalkBack (Android) for file rows/tiles, selection
-  state, **Move** / **New Folder**, viewer controls, and regeneration progress
-  status.
+- [ ] **Phone:** tap, scroll, swipe and long-press in List and Grid, with **Move**, selection and the
+  menus. No tap may scroll or open something by accident.
+- [ ] **Safari on iPhone:** List and Grid, a video with a **Poster** and **Storyboard**, a PDF, dialogs, the
+  navigation drawer, and the edges of the screen.
+- [ ] **On-screen keyboard:** in search, **Rename**, **New Folder** inside **Move** and **Bot imports**, and
+  passwords. It must not cover the field or its button.
+- [ ] **Screen reader** (VoiceOver or TalkBack): file rows, selection, **Move**, **New Folder**, viewer
+  buttons and the progress of a regeneration.
 
 ## Playback, preview and archive checks
 
-Automated tests play short generated videos in Chromium. They can't check hardware
-decoding, Safari, a phone, or a long video that comes from Telegram. Use a hosted drive
-and your own files. The [codec table](formats.md#video-and-audio-codecs) must match what
-you find.
+Use a hosted drive and your own files. The [codec table](formats.md#video-and-audio-codecs) must match
+what you find.
 
 - [ ] **Must play:** on Chrome for desktop, Chrome for Android and Safari on iPhone, play
   H.264, and HEVC in 8-bit and 10-bit up to 1080p. Use AAC, AC-3 and E-AC-3 sound, in MP4
@@ -237,10 +184,7 @@ you find.
 
 ## Owner-run sharing checklist
 
-Automated tests cannot verify Safari's clipboard and cookie rules, real download
-managers, or your proxy. Before promoting a release to `main`, check these over
-production HTTPS with disposable files, on iPhone and Mac Safari, Chrome,
-Firefox and Edge:
+Over real HTTPS with test files, in Safari on iPhone and Mac, Chrome, Firefox and Edge:
 
 - [ ] **One-tap copying:** copy a **Share Link**, **Embed Link** and **Download
   Link** from **Shared Links**, and create one from **Copy Download Link**. Each
@@ -261,18 +205,23 @@ Firefox and Edge:
 
 ## Owner-run transfers and staging checklist
 
-Automated tests and synthetic browser checks cannot verify real Telegram throughput, live container restarts, or sustained staging pressure. Before promoting a release to `main`, check these against a disposable staging installation:
+On a test installation with real Telegram:
 
-- [ ] **Split files and checksums:** upload a file larger than `2000 MiB` (or a lower `UPLOAD_SPLIT_MIB`), download it back, and verify the SHA-256 checksum matches the original.
-- [ ] **Live speed limits:** configure separate **Upload from server** and **Download to server** speed limits and adjust them during active transfers; confirm the new limits take effect live without restarting.
-- [ ] **Browser interruption and reselection:** interrupt a browser file and folder upload mid-transfer, reopen **Transfers**, reselect the originals, and verify acknowledged bytes are preserved rather than re-sent.
-- [ ] **Server restart under mixed load:** restart the server while a browser **Upload Receipt**, a URL/torrent import, and an archive/PDF **Workspace Job** are in flight; verify that uploads continue, also one that was still arriving, and store each file once, other unfinished work settles as `Failed`, staging space is reclaimed, already-published files remain intact, and a fresh retry succeeds cleanly.
-- [ ] **Transfer surfaces and history:** check the desktop floating panel, the phone compact progress bar, and **Transfers** numbered history pagination and **Clear history** behavior across pages and filters.
+- [ ] **Files in parts:** upload a file above 2000 MiB, or with a lower **File split size**, download it, and
+  compare the SHA-256 checksum.
+- [ ] **Speed limits:** change **Upload from server** and **Download to server** during a transfer. They work
+  at once.
+- [ ] **Interrupted uploads:** break off a file and a folder, choose the originals again in **Transfers**, and
+  check that TGDrive does not send the bytes again that it had.
+- [ ] **Restart in the middle:** restart the server during a browser upload that is still arriving, a URL or
+  torrent import, and an archive or PDF job. Uploads go on and store each file once. The rest shows
+  **Failed**, gives its disk space back, and works after a new start. Saved files stay.
+- [ ] **What you see:** the panel on the desktop, the status row on the phone, and the pages, filters and
+  **Clear history** in **Transfers**.
 
 ## Owner-run bot import checklist
 
-Automated tests use a synthetic Telegram client. Check these with a disposable
-bot, private channel and drive, and record the results with the release:
+With a test bot, private channel and drive:
 
 - [ ] **Many files at once:** forward 50 or more files in one go. The chat shows one progress message that stays at the bottom, then one summary, and every file appears in the drive once.
 - [ ] **Encrypted imports during playback:** import several files with encryption on while a video plays. Playback stays smooth, and the SHA-256 checksum of each downloaded file matches its original.
@@ -288,8 +237,8 @@ bot, private channel and drive, and record the results with the release:
 
 ### Upgrading from an earlier 2.3 build
 
-This is for drives that already ran a 2.3 test build from `dev`. TGDrive now chooses its sizes from the CPU cores and memory of your server. You do not
-need to change anything.
+For drives that already ran a 2.3 test build from `dev`. You do not need to change anything: TGDrive now
+chooses its sizes from the CPU cores and memory of your server.
 
 - **Concurrent transfers:** earlier builds saved their default of 2 with every settings change, so a
   saved 2 becomes **Automatic**: one for each CPU core, 2–32. Any other number stays. To
@@ -307,50 +256,35 @@ need to change anything.
 
 #### Links
 
-Links you already sent keep working. **Shared Links** now lists **Share Links**
-and **Download Links** in separate tabs. New Download Links still expire after
-1 day unless you choose another expiry.
+Links that you already sent keep working. **Shared Links** now has a tab for **Share Links** and one for
+**Download Links**. A new Download Link still ends after 1 day unless you choose another time.
+
+#### Public demos
+
+With `DEMO_MODE=true`, visitors now enter without a password. To keep asking them for
+`ADMIN_PASSWORD`, set `DEMO_OPEN=false` before you update. Drives without demo mode do
+not change. [Public demo mode](configuration.md#public-demo-mode)
 
 #### Thumbnails, posters and storyboards
 
-TGDrive v2.3 stores **Thumbnails**, **Posters**, and **Storyboards** as
-encrypted Telegram documents (copied to the **Channel Replica** when enabled)
-and serves them from one shared disk cache of 1% of the disk (512 MiB to 8 GiB),
-with no live rendering in lists and grids.
-
-- **No automatic backfill on upgrade:** to avoid surprise bandwidth spikes,
-  existing v2.2 files keep showing their current disk cache, format icon, or
-  timestamp until you choose to regenerate them.
-- **Manual regeneration:** when ready, open **Settings → Cache → Thumbnails,
-  posters, and storyboards**, choose **Regenerate Thumbnails, Posters, and
-  Storyboards**, pick **Missing or failed only** *(default)* to fill gaps or
-  **Everything (force)** to replace all assets, and click **Start
-  Regeneration**. You can **Pause**, **Resume**, or **Cancel Rebuild** at any
-  time.
-- **Replaced documents stay:** bots cannot delete replaced Telegram documents, so
-  forced regeneration only updates which document the catalog points to.
-- **Encrypted uploads:** encrypted uploads no longer fall back to Telegram's
-  built-in message thumbnail.
+**Files from v2.2 get no new pictures by themselves,** because making them loads the files from Telegram
+again. Until then they show an old cached picture or an icon. Start it when it suits you:
+[Regenerate](thumbnails.md#rebuild-existing-thumbnails). The pictures are now stored encrypted in your
+channel. Replaced ones stay there as unused messages.
 
 <a name="telegram-bot-in-v23"></a>
 
 #### Telegram bot in v2.3
 
-- **Saved settings replace the environment.** Manage the Main Bot in
-  **Connections** and its allowed users in **Settings → Bot imports**.
-  `MAIN_BOT_TOKEN` and `TELEGRAM_ADMIN_IDS` keep working until you first save
-  that setting on the website. After that, later edits to the variable have no
-  effect.
-- **The Main Bot needs channel permissions.** Without **Post Messages** and
-  **Delete Messages** in the storage channel it stays off, and **Connections**
-  shows why. It starts by itself once you fix them.
-- **The chat is quieter.** The bot shows one progress message for everything you
-  are importing, then one summary, instead of replying to each file. Use
-  **Cancel remaining** and **Retry failed** there, or reply to a file with
-  **/cancel**.
-- **Files sent while TGDrive was off are imported** once the bot is back. Files
-  sent while you had turned the Main Bot off are not.
-- **Fewer temporary copies.** Encrypted imports post one in the storage channel
-  only for files of 20 MiB or more, and you can turn them off.
-- **Restored drives start with the bot off.** Turn it on in **Connections** when
-  that drive should receive files.
+- **The Main Bot needs rights in the storage channel.** Without **Post Messages** and **Delete Messages**
+  it stays off, and **Connections** shows why. It starts by itself once you fix them.
+- **A value saved on the website wins.** `MAIN_BOT_TOKEN` and `TELEGRAM_ADMIN_IDS` count only until you
+  first save the bot in **Connections** or the users in **Settings → Bot imports**.
+- **A restored drive starts with the bot off.** Turn it on in **Connections** when that drive should
+  receive files.
+- **Files sent while TGDrive was off are imported** once the bot is back. Files sent while you had turned
+  the bot off are not.
+- **One progress message and one summary** replace the answer to each file. Use **Cancel remaining** and
+  **Retry failed** there, or reply to a file with **/cancel**.
+- **Fewer temporary copies.** Encrypted imports put one into the channel only for files of 20 MiB or more,
+  and you can turn them off.

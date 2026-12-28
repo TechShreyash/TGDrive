@@ -2,15 +2,36 @@
 
 [Docs home](../README.md) · [Gallery and video chapters](../showcase.md) · [Project README](../../README.md)
 
+How to replace a picture, and where each one comes from.
+
+## Replace a picture or video
+
+**Never show** passwords, tokens, keys, phone numbers, account or channel IDs, or private files. Take a
+picture of the share dialog before it creates a link, and revoke test links. Keep raw recordings and logs
+in the ignored `cache/` or `output/`.
+
+1. Use samples that you made or may publish. The quickest source is the
+   [sample server](../development.md#preview-with-sample-content).
+2. Wait until the page has loaded, then capture it in the window size of the other pictures.
+3. Say in this file what is real and what is made up: a stand-in for Telegram, a dialog that was only
+   opened, a cut, or a caption that was added later.
+4. Save the file here under a name that describes it. Look at it once more in full size.
+5. Update its caption in the [gallery](../showcase.md), the guides and the README, and delete the old file
+   together with its links.
+
+GitHub may offer an MP4 as a download and not play it. To play it in a README, upload the video through
+GitHub's Markdown editor and use that address.
+
+## Gallery
+
 The gallery was captured on **28 December 2026** in Chromium with a window of 1440 × 760.
-The phone picture uses an emulated window of 390 × 844. The pictures explain features.
-They do not prove speed, a working phone or a successful recovery.
+The phone picture uses an emulated window of 390 × 844. They explain features, and
+prove no speed, no working phone and no successful recovery.
 
 | Pictures | Source |
 | --- | --- |
-| `drive-overview`, `drive-list`, `drive-light`, `mobile-drive`, `new-menu`, `file-actions`, `create-zip`, `extract-archive`, `url-import`, `torrent-import`, `image-preview`, `audio-preview`, `pdf-reader`, `media-preview`, `video-settings` | Public demo with its sample files. The dialogs were opened and not submitted. |
-| `cache-settings`, `transfer-settings`, `performance-overview`, `performance-resources`, `performance-tuning`, `preloads`, `shared-links`, `logs`, `transfers` | Local browser fixture with `TGDRIVE_UI_SHOWCASE=1`. All names and numbers are made up. |
-| `video-continue`, `current-features.mp4` | 28 October 2026, before version 2.3. |
+| `drive-overview`, `drive-list`, `drive-light`, `mobile-drive`, `new-menu`, `create-zip`, `extract-archive`, `url-import`, `torrent-import`, `image-preview`, `pdf-reader`, `media-preview`, `video-settings` | Public demo with its sample files. The dialogs were opened and not submitted. |
+| All others | Local browser fixture with extra sample files. All names and numbers are made up. [How these states were made](#fixture-states) |
 
 The public demo names the sources of its samples in **Start-here.txt**: photos and videos
 from the [NASA Scientific Visualization Studio](https://svs.gsfc.nasa.gov/30623/), music
@@ -18,43 +39,43 @@ from [Samplelib](https://samplelib.com/sample-mp3.html), a document from the
 [Library of Congress](https://data.labs.loc.gov/digitized-books/), and small files made
 for the demo.
 
-Still missing:
+<a id="fixture-states"></a>
 
-- The player with a picture at the seek bar, and its open chapter cards.
-- The messages for a video that can't play smoothly and for audio that can't be played.
-- A finished extraction with skipped items, and a failed one with its saved files.
-- The audio viewer with artwork, and a Markdown file with a table and a task list.
-- The **Copy Download Link** dialog with the time left on an active link.
-- **Performance → Overview** with a finished **Speed check**.
-- **Backups** with a confirmed backup, and **Storage recovery** with **Backup found**.
-- A new feature tour.
+### Fixture states
+
+The fixture runs the real TGDrive app and web page. Telegram and MongoDB are stand-ins.
+The mountain pictures, videos, sounds and documents were drawn or generated for this
+gallery. No page was edited.
+
+| Pictures | What is real, and what is made up |
+| --- | --- |
+| `player-seek-preview`, `player-chapters`, `video-not-smooth`, `video-no-sound` | The real player, with chapters from the file and pictures made by TGDrive's own preview code. The "too slow" video is HEVC at 1080p. The "no sound" video has a TTA track and an AAC track. |
+| `transfers`, `logs`, `extraction-results` | The jobs and events were put into the real transfer list and the real log. No file was transferred and no archive was extracted. |
+| `file-actions`, `copy-dialog` | The menu and the dialog were opened. Nothing was copied. |
+| `shared-links`, `download-link` | Real links of the fixture. Their dates and the number of opens were set. |
+| `performance-overview`, `performance-server`, `performance-telegram`, `preloads` | The readings are made up: a server with 4 cores and 4 GiB, 11 bots, traffic, and cached files. TGDrive's own rules chose the limits for that server. |
+| `cache-settings`, `transfer-settings` | The real pages and the limits for the same made-up server. Nothing was saved. |
+| `speed-check`, `speed-check-parts` | The readings are made up and nothing was measured. TGDrive's own rules judged them and wrote the text. |
+| `backups`, `storage-recovery` | The status was set in the fixture. No backup was sent and nothing was restored. |
 
 <a id="readme-banner"></a>
 
 ## README lead image
 
-The README uses [my-files-space-atlas.jpg](my-files-space-atlas.jpg), a
-1440 × 620 Chromium capture of My Files in the local v2.3 demo at `8ff8075`.
-The Space atlas folder combines sample folders and a synthetic PDF with three
-NASA images. [Earthrise](https://www.nasa.gov/image-detail/apollo-8-earthrise/) ·
+[my-files-space-atlas.jpg](my-files-space-atlas.jpg), 1440 × 620, shows My Files in a local v2.3 demo at
+`8ff8075`, with a generated PDF and three NASA images. [Earthrise](https://www.nasa.gov/image-detail/apollo-8-earthrise/) ·
 [Blue Marble](https://commons.wikimedia.org/wiki/File:The_Blue_Marble,_AS17-148-22727.jpg) ·
 [Saturn and its rings](https://science.nasa.gov/resource/the-day-the-earth-smiled/)
 (NASA/JPL-Caltech/SSI).
 
-The [earlier v2.3 capture](my-files-dev.jpg) shows the original thumbnail test
-folder.
-
-Recheck the lead image with the final release interface. Keep public captures
-free of credentials and private files. When replacing it, update the README
-caption and link together. Older links to the historical image remain available
-through the [gallery](../showcase.md).
+An [earlier capture](my-files-dev.jpg) stays for old links. Compare the lead image with the final release.
 
 ## v2.3 guide screenshots
 
-The JPEGs in [guides/](guides/) show the current UI in Chromium at `f095631`.
-The file actions and the URL dialog are copies of the gallery pictures. The torrent picker
-uses fixture metadata, the upload uses a test transfer, and the sharing dialog was captured
-before creating a link.
+The JPEGs in [guides/](guides/) show the current UI in Chromium. The file actions and the URL
+dialog are copies of the gallery pictures. The torrent picker uses fixture metadata, the
+upload uses a test transfer, and the sharing dialog was captured before creating a link. The
+two bot pictures show a made-up bot and user IDs.
 
 | Screenshot | Guide |
 | --- | --- |
@@ -67,46 +88,26 @@ before creating a link.
 | [Main Bot card](guides/main-bot.jpg) | [Telegram bot access](../configuration.md#telegram-bot-access) |
 | [Bot imports page](guides/bot-imports.jpg) | [Telegram bot access](../configuration.md#telegram-bot-access) |
 
-The two bot screenshots show a synthetic bot and made-up user IDs. They were
-captured with the change that added them, not at `f095631`.
-
-Recheck the screenshots against the release candidate.
+Compare all of them with the release candidate.
 
 ## Feature tour
 
-[**current-features.mp4**](current-features.mp4) is **62 seconds**, approximately
-**0.94 MiB**, encoded as H.264 at **1536 × 760 / 30 fps**. The original
-1536 × 639 app view is preserved above a caption band.
-[Chapter timestamps](../showcase.md#watch-the-feature-tour)
+The tour is older than the gallery. It shows an earlier design of Performance, Logs, Shared
+Links, Settings and Backups.
 
-The recording uses actual browser screenshots sampled at **2 fps**, assembled
-with edited cuts and captions, plus a four-second hold of the actual extraction
-screenshot and five seconds of intro/closing stills. It is not continuous real-time
-footage; encoding at 30 fps does not add captured motion. No simulated cursor was added.
+[**current-features.mp4**](current-features.mp4) is **67 seconds** and **1.74 MiB**. It is
+silent, encoded as H.264 at **1440 × 840 / 24 fps**. The page is 1440 × 760, with a caption
+band below it. [Chapter timestamps](../showcase.md#watch-the-feature-tour)
+
+The page was recorded in Chromium on 28 December 2026 while a script used it, at normal
+speed. Loading times and the way between the chapters were cut. The pointer, the ring at a
+click and the captions were added to the video afterwards.
+[feature-tour.jpg](feature-tour.jpg) is one of its frames.
 
 | Shown | What actually happened |
 | --- | --- |
-| ZIP creation | Notes.zip was created from disposable public-demo samples; the job completed and the ZIP appeared in the drive. |
-| Torrent and extraction dialogs | Their setup/options were opened; neither operation was submitted. |
-| Continue and player settings | The sample video was played, paused and reopened; Continue was chosen. Settings show the built-in menu at capture time. |
-| Recovery, configuration and monitoring | Local demo screens only. No recovery began, no key was exported and no thumbnail rebuild started. |
-
-## Replace or extend a capture
-
-1. Use disposable, original or redistributable samples. Prefer an isolated
-   collection; keep recovery rehearsals and provider tests separate from a UI tour.
-2. Show the current feature in a settled, legible state. Preserve the app view;
-   restore viewport/appearance changes afterwards. Label local fixtures and
-   emulated devices, and distinguish completed actions from dialogs only.
-3. Exclude passwords, tokens, recovery keys, phone/account/channel identifiers and
-   unrelated files. Capture share options before generating a URL; revoke any
-   disposable links afterward. Keep raw frames, logs and session data in ignored staging.
-4. Save final images/video here with descriptive names and matching format
-   extensions. Disclose cuts, frame sampling, captions and overlays. Inspect
-   legibility, cropping and playback before replacing the public assets.
-5. Update captions and links in the [gallery](../showcase.md) and README.
-   Remove obsolete media and references together.
-
-GitHub includes these checked-in assets in each tagged source archive and may open an
-MP4 download page instead of playing it inline. Use a GitHub attachment URL only
-after uploading the real video through its Markdown editor.
+| Upload | A file was chosen and sent to the fixture. Telegram is a stand-in, so the speed means nothing. The small preview was made beforehand with TGDrive's own preview code. |
+| Photo, PDF, video and ZIP | The real viewers opened generated sample files. |
+| Share link | A link for one day was created in the fixture. The step that shows its address was cut. |
+| Performance | Example readings, and a finished speed check of the test container. |
+| Backups | A made-up confirmed backup. |

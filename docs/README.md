@@ -2,11 +2,14 @@
 
 # TGDrive docs
 
-Set up your drive, bring in your files, and keep it running.
+**New here? [Install TGDrive](setup.md), then read [Good to know: things that surprise
+people](good-to-know.md).** It can save your files.
 
-**v2.3 development docs** · [Published v2.2.0 docs](https://github.com/TechShreyash/TGDrive/tree/v2.2.0/docs) · [FAQ](faq.md)
+**Docs for v2.3** · [What's new in v2.3](whats-new.md) · [Docs for v2.2.0](https://github.com/TechShreyash/TGDrive/tree/v2.2.0/docs) · [FAQ](faq.md)
 
-[**🚀 Install**](#install) · [**📁 Use your drive**](#use-tgdrive) · [**🛟 Run and recover**](#run-and-recover) · [**🛠️ Build with TGDrive**](#develop-and-contribute)
+**On this page:** [Install](#install) · [Use TGDrive](#use-tgdrive) ·
+[Run and recover](#run-and-recover) · [Develop and contribute](#develop-and-contribute) ·
+[Learn](#learn) · [Reference](#reference)
 
 ## Install
 
@@ -28,9 +31,10 @@ Set up your drive, bring in your files, and keep it running.
 
 ## Run and recover
 
+- [Good to know: things that surprise people](good-to-know.md)
 - [Back up or recover your drive](backup-recovery.md)
-- [Upgrade or roll back](operations.md#upgrade-and-rollback)
-- [Monitor, restart, or move TGDrive](operations.md) · [Troubleshoot a problem](operations.md#troubleshooting)
+- [Update or go back](operations.md#upgrade-and-rollback)
+- [Restart](operations.md) · [Move to another server](operations.md#move-to-another-host) · [Forgot the password](operations.md#forgotten-login-password) · [Troubleshoot a problem](operations.md#troubleshooting)
 - [Change settings](configuration.md) · [Find out why TGDrive is slow](performance-tuning.md#run-a-speed-check) · [Manage thumbnails](thumbnails.md)
 
 <a name="contribute"></a>

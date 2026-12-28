@@ -1,408 +1,259 @@
-# Run, protect and recover TGDrive
+# Run, update and repair TGDrive
 
-[Docs home](README.md) · [Backup & recovery](backup-recovery.md) · [Configuration](configuration.md)
+[Docs home](README.md) · [Good to know](good-to-know.md) · [Backup & recovery](backup-recovery.md) · [Configuration](configuration.md) · [v2.2 guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/operations.md)
 
-Use this guide to run, move, or upgrade a v2.3 deployment. For v2.2, use the
-[tagged operations guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/operations.md).
-
-> [!IMPORTANT]
-> Keep **one app instance and one worker per drive**. Preserve the database, secrets and persistent volumes across restarts and updates.
-
-| I need to… | Start here |
+| I want to… | Command or section |
 | --- | --- |
-| Start, stop or inspect the app | [Run and monitor](#run-and-monitor) · [Logs](#read-useful-logs) |
-| Recover interrupted work | [After a shutdown or network loss](#after-a-shutdown-crash-or-network-loss) |
-| Move or reinstall | [Move to another host](#move-to-another-host) · [Reopen the drive](#reopen-after-losing-the-local-installation) |
-| Fix lost access | [Connections](#connection-changes) · [Password reset](#forgotten-login-password) |
-| Update the app | [Upgrade and rollback](#upgrade-and-rollback) |
-| Diagnose an error | [Troubleshooting](#troubleshooting) · [Capacity and waits](performance-tuning.md#diagnose-an-upload-space-wait) |
-| Choose a recovery route | [What you need after a loss](backup-recovery.md#what-you-need-after-a-loss) |
+| Restart | `docker compose restart app` |
+| Stop | `docker compose stop app` |
+| Read the server log | `docker compose logs --tail=100 app` |
+| Update | [Upgrade and rollback](#upgrade-and-rollback) |
+| Repair something | [Troubleshooting](#troubleshooting) |
+| Know what happened to my uploads after a restart | [After a shutdown](#after-a-shutdown-crash-or-network-loss) |
+| Move to a new server, or reinstall | [Move to another host](#move-to-another-host) |
+| Set a new password | [Forgotten login password](#forgotten-login-password) |
+| Change a bot or a token | [Connection changes](#connection-changes) |
+| Get back a lost database or channel | [What you need after a loss](backup-recovery.md#what-you-need-after-a-loss) |
+
+**On this page**
+
+- [Run and monitor](#run-and-monitor)
+- [After a shutdown, crash or network loss](#after-a-shutdown-crash-or-network-loss)
+- [Two servers on one database](#two-servers-on-one-database)
+- [If someone changed the Telegram channel](#if-someone-changed-the-telegram-channel)
+- [What is saved where](#what-is-saved-where)
+- [Move to another host](#move-to-another-host)
+- [Connection changes](#connection-changes)
+- [HTTPS and private configuration](#https-and-private-configuration)
+- [Forgotten login password](#forgotten-login-password)
+- [Upgrade and rollback](#upgrade-and-rollback)
+  - [Upgrade from 2.2 or earlier](#upgrade-from-22-or-earlier)
+- [Troubleshooting](#troubleshooting)
+- [HTTP delivery and proxy configuration](#http-delivery-and-proxy-configuration)
 
 ## Run and monitor
 
-Run these from the installation folder.
+Run the commands in the folder with `compose.yaml`. For `app`, the commands `stop`, `start`,
+`restart` and `logs` need no `-f` files. For `up`, always use the same files as for
+your installation. Forgot which? `docker compose ls` shows them. In Coolify, use **Stop**, **Restart**, **Logs** and
+**Redeploy**.
 
-| Action | Local Docker command |
-| --- | --- |
-| Start the existing container | `docker compose start app` |
-| Stop safely | `docker compose stop` |
-| Restart | `docker compose restart app` |
-| Recent logs | `docker compose logs --tail=100 app` |
+TGDrive on your own computer stays off after a reboot, and on a server it starts again by
+itself. Change this with `TGDRIVE_RESTART_POLICY` in `.env`: `no` or `unless-stopped`.
 
-Use the same Compose files and project name as your install. For a local
-source build, add `-f compose.yaml -f compose.override.yaml -f compose.source.yaml`
-after `docker compose`. See [source builds](setup.md#build-from-the-repository-dev-or-local-edits). A server behind its own proxy uses the
-[server override](setup.md#docker-compose-on-a-server). In Coolify, use Stop,
-Restart, Logs, and Redeploy. Keep Docker running while TGDrive is in use.
-Follow [Upgrade and rollback](#upgrade-and-rollback) before changing versions.
-
-Check **Connections** for Telegram access, **Backups** for database,
-disk and backups, and **Performance** for queues, caches and cooldowns.
-Queue times are estimates.
-
-For an uptime monitor, watch `/health/ready`. It fails when MongoDB or Telegram is
-unavailable or the drive needs recovery. It does not test a full file or public
-domain. Docker watches `/health/live` instead, which only says that the server
-answers, so an outage does not take the whole site offline.
-
-Accepted server jobs continue with the browser closed while TGDrive, MongoDB and
-Telegram stay available. A server can keep them running while your laptop is off.
+For an uptime monitor, use `https://<your address>/health/ready`. It fails when MongoDB or
+Telegram can't be reached. Docker's **healthy** only means that the website answers, so you
+can still open the app and repair a connection.
 
 ### Read useful logs
 
-Keep `LOG_LEVEL=INFO` for normal use. Match `id`/`job_id` across log events to
-follow a transfer. For failures, also read the error and suggested repair in
-**Transfers**. Normal entries omit filenames, destinations and source URLs;
-routine byte updates and successful polling are quiet.
+Start with [**Logs** in the app](guides/transfers.md#read-logs). It explains each problem.
+The container log has more detail: search it for the job ID that **Details** shows there.
 
-<details>
-<summary>Transfer events and timing fields</summary>
-
-| Event or field | What it tells you |
-| --- | --- |
-| `Device upload accepted` | Verified server bytes were handed to a durable job; the browser is no longer needed for that file. |
-| `receipt_age_seconds` | Time since this receipt was created, including browser pauses and server handoff. Older receipts can report `unknown`. |
-| `verify_seconds`, `handoff_seconds` | Verification time and total completion-request time, including waiting for its receipt lock and committing the job. These overlap. |
-| `Transfer started`, `Transfer finished` | Bytes, time before first processing and total job lifetime, including waits. |
-| `Transfer retry scheduled` or `Transfer waiting` | The cooldown or unavailable Telegram client, automatic retry policy and suggested action. Unchanged waits are not repeated. |
-| `Transfer failed` | Job ID, phase, exception type, stable failure category and suggested repair. Inspect the user-facing error in Transfers. |
-| Backups, connections, logins, shares, Trash | Saved, skipped or failed backups; which Telegram accounts connected; failed or blocked logins; share links created or revoked (by ID, never token); items trashed, restored or queued for deletion. Passwords and client addresses are never logged. |
-| `Automatic tuning` | A resource budget or CPU-based preload cap changed, and why. Telegram account cooldown/recovery is separate from resource sizing. |
-
-</details>
-
-For a reproduced problem, temporarily set `LOG_LEVEL=DEBUG` and recreate/redeploy.
-It adds phase changes, tracebacks and provider details; return to INFO afterwards.
-Provider warnings/errors remain visible at INFO. Logs go to the process/container
-output. Raw HTTP access logs stay disabled because URLs can contain share
-credentials. **Review logs before sharing**, even with automatic redaction.
-
-<details>
-<summary>Restart policy</summary>
-
-The laptop override leaves TGDrive stopped after reboot. Server restart policy handles process exits; an `unhealthy` check alone does not restart a running container. Inspect logs before restarting. See [Docker restart policies](https://docs.docker.com/engine/containers/start-containers-automatically/).
-
-</details>
+For one failure, set `LOG_LEVEL=DEBUG` in `.env`, repeat your `up -d` command, and set it
+back to `INFO` afterwards. Read a log before you share it. TGDrive removes passwords and
+links, but check for private details.
 
 ## After a shutdown, crash or network loss
 
-Start the **same deployment**, then check **Transfers**, **Connections** and **Backups**. Reopen interrupted videos/downloads.
+Start TGDrive again and open **Transfers**. Files in **My Files** are not affected.
 
-| Interrupted work | Next step |
+| What was running | What to do |
 | --- | --- |
-| Completed file | Its MongoDB [catalog](reference.md#terms-used-here) and Telegram documents survive a normal restart. |
-| Browser upload | After a server restart, files that TGDrive had received completely continue by themselves. A file that was still being sent continues where it stopped: by itself in an open tab, or after choosing the same file again. Both need the same data and cache folders. A file whose staged copy is missing or damaged appears as **Failed** in Transfers; start a new upload if it is missing from My Files. TGDrive removes the parts of the failed one from the storage channel after about a day. |
-| URL import | An unfinished import appears as **Failed** in Transfers after a restart. Start a new URL import if the file is missing from My Files. |
-| Torrent import | An unfinished import appears as **Failed** in Transfers after a restart, including imports waiting for file selection. Start a new torrent import for the files you still need. Files already saved remain in My Files. |
-| Telegram outage | Restore connectivity and observe the displayed retry/cooldown time; restarting does not bypass it. |
-| Database outage | Writes pause and resume by themselves once MongoDB answers again. |
-| Another instance took over the database | Stop the competing instance, then restart this one. |
-| Backup/channel copy | Check its status. Only the last confirmed restore point is protected. |
-| Full disk | Free unrelated space or disposable cache; keep staged uploads and journals. |
+| Upload that the server had received completely | Nothing. It goes on by itself |
+| Upload that was still arriving | Leave the tab open, or choose the same file again within 24 hours. A crash costs about 10 seconds of sending, and a file up to 32 MiB starts again. [All cases](guides/upload.md#recover-an-interrupted-upload) |
+| URL import or torrent | It shows **Failed**. Check **My Files**, then import again what is missing |
+| Extracting an archive | [Check what was saved, then extract again](guides/files.md#create-zips-and-extract-archives) |
+| PDF password, or a file sent to the bot | Start it again, or send the file again |
+| Permanent deletion, copying a large folder | Nothing. It goes on by itself |
+| Backup | Nothing. It is made again |
 
-Unfinished upload sessions normally expire after 24 hours of inactivity;
-longer interruptions can require a fresh upload. Restart cannot recover deleted
-file bytes, missing keys or revoked credentials.
+- **Telegram asks to wait.** **Transfers** shows until when. A restart does not make it shorter.
+- **MongoDB was away.** Changes pause and go on when it answers again.
+- **The disk is full.** Free space, but never delete files in TGDrive's volumes by hand: they
+  include unfinished uploads.
 
-<details>
-<summary>Ownership leases and unavailable MongoDB</summary>
+After a forced stop, the next start can wait up to a minute for the old one to end.
 
-After an unclean stop, stop the old app, wait about a minute, then restart once.
-Never delete internal ownership records or disable single-instance protection.
+## Two servers on one database
 
-Unreachable MongoDB or insufficient permissions rejects startup and owner login.
-Restore database access first: local recovery configuration provides no offline
-login. A reachable database with a missing/corrupt catalog can permit the owner
-recovery screen.
+Only one TGDrive can use a drive. A second one with the same `MONGODB_URI` waits about a
+minute, then stops with **Another TGDrive installation owns this MongoDB database**, and
+its restart policy tries again. When the first one is off, the second takes over. It works
+on your real files, and uploads that were unfinished on the first server show **Failed**.
 
-</details>
-
-A running instance renews its ownership every 15 seconds. After an outage or a
-paused server of any length, it continues by itself as long as no other instance
-took over in the meantime. Until then it refuses changes.
-
-When another instance takes over the database, the older one refuses every
-change, logs the reason and stops. Its restart policy starts it again, and it
-waits for ownership like any new instance. If this repeats, two deployments use
-the same database: stop one of them.
+If a server keeps restarting with this message, find the other copy and stop it: an old
+server, a laptop, or a second Coolify application. For a test drive, use a separate database, channel
+and bot, and [separate data on the same computer](setup.md#build-from-the-repository-dev-or-local-edits).
 
 ## If someone changed the Telegram channel
 
-Keep Storage Bots as administrators, the channel private and auto-delete off. Repair tokens, membership or permissions in Telegram, then use **Connections → Refresh** and retry; replaced credentials apply when you save.
-
-Missing/replaced documents are detected when checked or accessed; cached bytes can temporarily hide damage. Make changes through TGDrive rather than editing Telegram messages or captions. Restore a [confirmed independent copy](backup-recovery.md#main-channel-lost), or upload the original as a new file. **A database backup cannot recreate missing Telegram bytes.** Do not change channel/database bindings to bypass the error.
-
-<details>
-<summary>Channel checks</summary>
-
-Guarded Telegram writes check channel privacy and usable bots' permissions. All bots are asked at once, for up to 15 seconds. A successful check is reused for up to 30 seconds.
-
-- **One bot lost access or a permission:** uploads continue through the other bots. The bot appears in Connections with its problem. TGDrive checks it again after one minute, then less often, up to once an hour.
-- **The channel is public, uses auto-delete, or no bot can verify it:** uploads stop until a check succeeds.
-
-Once a day, TGDrive also looks up the messages of up to 100 random stored files and shows a warning if some are missing. This is not a continuous channel audit or a lock on Telegram settings.
-
-</details>
+- **A bot lost its rights.** Give them back in Telegram, then choose **Connections →
+  Refresh**. Meanwhile, uploads go through your other bots.
+- **The channel became public, or auto-delete is on.** Uploads stop until you change it back.
+- **Messages were deleted.** The files in them no longer open, and a database backup can't bring
+  them back. **Backups** lists these files by name after the weekly check. Upload the originals
+  again. If you have no originals but a backup channel, you can
+  [rebuild the whole drive from it](backup-recovery.md#main-channel-lost) in a new main channel. It
+  then looks as in the last backup. There is no way to bring back only a few files.
 
 ## What is saved where
 
-| Location | Contents |
+| Place | What is there |
 | --- | --- |
-| Telegram | Completed files/parts and encrypted backups |
-| MongoDB | Catalog, shares, settings, transfers and recovery state |
-| Persistent data/cache volumes | Secrets, sessions, recovery state, unfinished uploads and disposable cache |
-| Private `.env` | Database access and deployment configuration |
+| Telegram channel | Your files and the encrypted backups |
+| MongoDB | Names, folders, share links, settings and the list of transfers |
+| Volumes `tgdrive-data` and `tgdrive-cache` | Unfinished uploads, Telegram sessions, generated secrets, and the cache |
+| `.env` | Your settings, passwords and the encryption key |
 
 > [!WARNING]
-> **`docker compose down -v` removes persistent volumes**, risking secrets and unfinished uploads. It also deletes the database if you run [MongoDB on the same server](setup.md#mongodb-on-the-same-server). Use `docker compose stop` to stop safely.
+> **`docker compose down -v` deletes the volumes**, with unfinished uploads and, if MongoDB
+> runs [on the same server](setup.md#mongodb-on-the-same-server), your database. Use
+> `docker compose stop`.
 
-Keep the same Compose project name to reuse its volumes. Deleting the app folder
-alone does not delete Docker volumes, Telegram documents or MongoDB records;
-preserve its private configuration so you can reconnect safely.
+Docker finds the volumes by the project name `tgdrive`. Deleting the TGDrive folder does not
+delete them.
 
-### Save these somewhere separate
+<a name="save-these-somewhere-separate"></a>
 
-Keep the [off-host recovery material](backup-recovery.md#save-off-host-recovery-material)
-and preserve the volumes for local configuration and recovery state. Use the
-[restart guidance](#after-a-shutdown-crash-or-network-loss) for unfinished transfers.
+[What to save outside the server](backup-recovery.md#what-to-save-outside-your-server)
+
+<a name="reopen-after-losing-the-local-installation"></a>
 
 ## Move to another host
 
-> [!IMPORTANT]
-> **`ENCRYPTION_KEY` cannot be changed when moving to another server.** It is
-> the single key for all encrypted TGDrive files in Telegram and your `.tgdb`
-> database backup files. The new server must use the exact same original key;
-> startup stops if it differs. **Losing it means permanently losing all your
-> TGDrive data**—neither encrypted files nor `.tgdb` backups can be recovered.
+You do not upload anything again. The new server opens the same drive, if it uses **the same
+`ENCRYPTION_KEY`** and the same channel. Where is your database?
 
-Before server access ends, save what the replacement installation needs.
-Completed files can reopen elsewhere without re-uploading if their catalog and
-Telegram documents remain accessible.
+**In Atlas, or on another server that stays:**
 
-1. Keep your MongoDB database accessible. If it is on the old server, move
-   it or save a confirmed recovery file and the original `ENCRYPTION_KEY` before access ends.
-   If the database is lost, [restore a confirmed backup](backup-recovery.md#restore-after-losing-mongodb);
-   only data captured in that restore point returns.
-2. Preserve Telegram channel/bot access, private deployment configuration,
-   original secrets and your [off-host recovery material](backup-recovery.md#save-off-host-recovery-material).
-3. Stop the old instance, then run TGDrive on your laptop or a new server and
-   [reopen the existing drive](#reopen-after-losing-the-local-installation).
-   **Do not initialize a new catalog over it.**
+1. Wait until **Transfers** shows no unfinished work. Unfinished uploads do not move.
+2. Stop the old TGDrive for good: `docker compose stop`.
+3. On the new server, [get the Compose files](setup.md#get-the-compose-files) and copy your
+   `.env` into the folder. In Atlas, allow the new server's IP address.
+4. Start TGDrive [on the server](setup.md#hosting-beyond-your-machine) or
+   [on your computer](setup.md#4-start-locally), and point your domain at it.
+5. Sign in and download one file as a test. You need no backup file for this.
 
-Sharing and background work stop until the app is reachable again. Check
-[interrupted work](#after-a-shutdown-crash-or-network-loss) once the app starts.
-If the catalog, channel, or key is missing, first
-[choose the matching recovery route](backup-recovery.md#what-you-need-after-a-loss).
+**On the old server:** the database does not come along, so move it with a backup.
 
-See [Keep control of your drive](hosting.md#keep-control-of-your-drive) for access
-and recovery essentials.
+1. When **Transfers** is empty, choose **Backups → Back Up Now**. Wait for the new date
+   under **Last Confirmed Telegram Backup**, then choose **Download backup**.
+2. Stop the old TGDrive and do steps 3 and 4 from above. The new database is empty.
+3. Sign in. TGDrive finds the backup in your channel: choose **Restore drive**.
+   [Details](backup-recovery.md#restore-after-losing-mongodb)
 
-## Reopen after losing the local installation
+**The old server is gone, and `.env` too?** Create a new `.env` with the old
+`ENCRYPTION_KEY`, `STORAGE_CHANNEL`, `API_ID`, `API_HASH` and `MAIN_BOT_TOKEN`, and the old
+`MONGODB_URI` and `MONGODB_DATABASE` if that database still exists. The rest can be new:
+`ADMIN_PASSWORD`, and `MONGODB_PASSWORD` and `MONGODB_ROOT_PASSWORD` if the new server gets its
+own MongoDB. With a [ready-made image](setup.md#use-a-ready-made-image), do not forget
+`TGDRIVE_IMAGE`: without it, an older TGDrive starts. Bots that you added in **Connections** come back from the database. If Atlas
+paused your cluster, [resume it](https://www.mongodb.com/docs/atlas/pause-terminate-cluster/).
 
-If MongoDB and the storage channel survive, reconnect to the same drive using
-the original deployment key.
-
-1. Stop the old instance. Use the same version or source commit where possible and
-   [copy the configuration template](setup.md#3-configure-your-drive) using the
-   command for your system. Use the existing values below.
-
-2. Set the **existing** `MONGODB_URI`, `MONGODB_DATABASE`, `API_ID`, `API_HASH` and
-   `STORAGE_CHANNEL`. Keep the original `MAIN_BOT_TOKEN` and `TELEGRAM_ADMIN_IDS`
-   if configured. Older `BOT_TOKENS` configurations remain supported; do not
-   replace an existing list just to reinstall. Saved Connections are reused.
-3. Keep the original `ENCRYPTION_KEY` and any explicitly configured
-   `SESSION_SECRET`. To reuse the saved owner password, set `ADMIN_PASSWORD=`
-   and omit `ADMIN_PASSWORD_HASH` from the copied template.
-   This applies only while the original MongoDB survives. Empty-database recovery
-   needs an explicit owner password/hash; see the [recovery checklist](backup-recovery.md#save-off-host-recovery-material).
-4. Set `COOKIE_SECURE=false` for local HTTP or `true` for HTTPS. Reuse the
-   Compose files for your installation. For a local v2.3 source build, run:
-
-   ```bash
-   docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml config --quiet
-   docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml up -d --build
-   ```
-
-5. Sign in with the existing password. Confirm that your folders and
-   **Connections** appear and that a representative original downloads correctly.
-   Review any [interrupted work](#after-a-shutdown-crash-or-network-loss).
-
-For hosting, use [Coolify](setup.md#coolify) or [server Compose](setup.md#docker-compose-on-a-server). Retain surviving persistent volumes. If Atlas paused the cluster, [resume it](https://www.mongodb.com/docs/atlas/pause-terminate-cluster/) first.
+Never start with an empty database and a new key to "try whether it works".
+[What you need after a loss](backup-recovery.md#what-you-need-after-a-loss)
 
 <a name="emergency-database-restore"></a>
 <a name="encrypted-telegram-backups"></a>
-
-## Backups and database restore
-
-Recovery files, backup channels and database restore are covered in
-[Backup & recovery](backup-recovery.md). A normal reinstall reopens the existing
-database; restore only when MongoDB is lost, and switch only through explicit
-activation.
+<a name="backups-and-database-restore"></a>
 
 ## Connection changes
 
-Manage accounts in **Connections**; saves apply at once, without a restart. Keep an enabled bot with
-channel permissions. **Changing channel ID does not move files**; a different
-drive needs its own database.
+Change bots and accounts in **Connections**. It works without a restart. Finish or cancel
+all transfers before you remove, disable or replace an account.
 
-The Main Bot, which receives files in Telegram, has its own card there. When it is
-also a Storage Bot, one new token updates both. `MAIN_BOT_TOKEN` has no effect
-once a Main Bot token is saved, and changing it never replaces saved storage
-credentials.
+**A new channel ID does not move your files.** To store files in another channel, start
+[a new drive](backup-recovery.md#start-a-new-drive) with its own database.
 
 ### Switch or turn off the Main Bot
 
-Only the bot that received a file can read it. So when you switch to a different
-bot, or turn off **Receive files in Telegram**, TGDrive first shows how many
-pending imports it will cancel. After you confirm, it:
+The Main Bot receives the files that you send in Telegram. If you switch to another bot, or
+turn off **Receive files in Telegram**, TGDrive cancels the imports that are not finished.
+It first shows how many. Files already saved stay. Send the others again.
 
-1. Checks a new bot before anything changes. If the check fails, the current bot
-   and its imports continue.
-2. Cancels the pending imports and frees their temporary disk space. Files
-   already saved stay in your drive.
-3. Removes temporary copies from the storage channel while the old bot is still
-   connected. If it cannot confirm one, such as after the old token was revoked,
-   **Transfers** shows **Review temporary copy**.
-4. Connects the new bot. If that fails later, **Connections** shows the reason
-   and TGDrive keeps trying.
+TGDrive checks a new bot before it changes anything. A new token for the *same* bot cancels
+nothing.
 
-Send unsaved files again, to the new bot or after turning the bot back on. A new
-token for the *same* bot cancels nothing. The on/off choice survives a restart.
-
-Finish or cancel unfinished/failed transfers before changing accounts, enabled
-states or API credentials. With work pending, repair only the token/session for
-the **same account**; TGDrive verifies its identity.
+If **Transfers** then shows **Review temporary copy**, TGDrive could not delete an
+[unencrypted temporary copy](guides/import.md#pooled-bot-imports-and-temporary-copies) from
+your channel. Delete that message yourself.
 
 ### Revoked tokens, removed sessions and lost channel access
 
-After its three native Telegram connection retries finish, TGDrive automatically
-retries transient transport failures with a normal 5–30 second backoff. Account cooldowns and
-provider FloodWaits can extend the wait beyond 30 seconds. Each connect and
-same-account verification attempt has a 45-second timeout; native connection
-cleanup has no hard deadline, so these are not total recovery-time bounds.
+**Connections** shows the problem of each account. After a network problem or a wait that
+Telegram asks for, TGDrive connects again by itself.
 
-Repair reuses the existing session and verifies the original account before
-resuming bot actions. It does not sign in again, replace credentials, clear
-account cooldowns/quarantine or retry failed upload jobs automatically. Check
-**Connections** and **Transfers** after connectivity returns; preserve staged
-bytes and retry the existing job when needed.
+| Problem | What to do |
+| --- | --- |
+| Token revoked (`TELEGRAM_CREDENTIALS_REVOKED`) | Save a new token for the same bot |
+| Premium session ended (`TELEGRAM_CREDENTIALS_REVOKED`) | Sign in again with the same account |
+| Rights are missing in the channel | [Give them back](setup.md#2-prepare-telegram), then choose **Refresh** |
+| `TELEGRAM_RECONNECTING` | Wait. If it lasts, check the network of the server |
+| `TELEGRAM_CONNECTION_UNAVAILABLE` | Choose **Refresh**, or save the account again |
 
-Problems with their account status code, and the repair:
-
-- **Revoked bot token** (`TELEGRAM_CREDENTIALS_REVOKED`): Replace with a valid token for
-  the same bot, then retry.
-- **Expired/removed Premium session** (`TELEGRAM_CREDENTIALS_REVOKED`): Reconnect the
-  same account through **Connections**, then retry. Changed identity also requires
-  verification of the original account.
-- **Missing channel permissions**: Restore membership/admin rights, Refresh and retry. A
-  still-connected client can resume after a successful check.
-- **Network/Telegram wait** (`TELEGRAM_RECONNECTING`): Automatic transport retry is in
-  progress. Restore connectivity and follow retry/cooldown status.
-- **Other verification failure** (`TELEGRAM_CONNECTION_UNAVAILABLE`): Automatic repair
-  stopped. Open Connections and verify or refresh the account.
-
-<details>
-<summary>Why an upload may need its original account</summary>
-
-Failed accounts are excluded from new work. Healthy accounts can serve eligible reads. An upload part can switch accounts only before dispatch. After dispatch, TGDrive keeps its sender, request ID and staged bytes for retries during the same server run. If the sender loses access, restore it in Connections before retrying. If a browser upload shows **Failed** after a restart, check My Files and start a new upload if the file is missing.
-
-The independent backup bot has separate credentials and permissions; check its [backup status](backup-recovery.md) too.
-
-</details>
+Then choose **Retry** for failed transfers. An upload that had started must finish through
+the account that started it, so repair that account instead of removing it.
 
 ## HTTPS and private configuration
 
-For public access, use an HTTPS reverse proxy, `COOKIE_SECURE=true` and a private
-app port. Trust only your actual proxy's addresses
-([how to set this up](setup.md#https-in-front-of-tgdrive)). Preserve authorization/cache
-headers; do not let a proxy/CDN cache private responses or share URLs.
-Keep `ALLOW_PRIVATE_REMOTE_URLS=false` unless internal-network imports are intentional.
+A public drive needs an HTTPS address. [Set it up](setup.md#https-in-front-of-tgdrive)
 
 ### Can TGDrive run over HTTP?
 
-**On localhost:** the local Compose setup uses `http://127.0.0.1:8000` with
-`COOKIE_SECURE=false`. Browsers allow the required APIs on
-[loopback addresses](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts).
+Only on the computer that runs it, at `http://127.0.0.1:8000`. **From any other device, also
+at home, use HTTPS.** Over plain HTTP, browsers block parts of uploading and playing, and
+others in the network can read your password. `COOKIE_SECURE=false` does not change that.
 
-**From another device, including on a LAN: use HTTPS.** Plain HTTP can break
-upload IDs, resume verification and media actions, and exposes passwords,
-sessions and traffic. `COOKIE_SECURE=false` does not fix those browser requirements.
-Hosted Compose explicitly enables secure cookies; `.env` alone cannot override it.
-
-Use your own domain with a valid certificate. Coolify's generated
-[`sslip.io` address](https://coolify.io/docs/core/networking/domains) uses HTTP;
-shared-domain [certificate issuance limits](https://letsencrypt.org/docs/rate-limits/)
-can prevent HTTPS setup. They do not limit requests once a valid certificate exists.
+You need a domain name for this, also at home. The address that Coolify makes for you, ending in
+`sslip.io`, has no HTTPS. TGDrive on your own computer does not answer other devices at all.
 
 ### Protect a public deployment
 
-Use a password-manager-generated password or unique passphrase of at least 15
-characters, and protect Telegram/MongoDB accounts. TGDrive accepts a 12-character
-minimum and has no built-in second factor or passkeys. Public deployments should
-also limit login traffic at the reverse proxy; the app's per-IP throttle resets
-after restart. Keep secrets and share links out of Git/logs; review even redacted
-logs before sharing. See [security boundaries](reference.md#security-and-privacy).
+- Use a password of 15 characters or more that you use nowhere else. TGDrive has no second
+  factor.
+- Limit the number of sign-in requests in your proxy too.
+- Do not let a proxy or a CDN store private pages or share links.
+- Leave `ALLOW_PRIVATE_REMOTE_URLS=false`, so that URL imports can't reach your own network.
+- Open your address in a private window. You should see the sign-in page. From outside,
+  port 8000 of the server must not answer.
 
-<details>
-<summary>Change credentials and verify public access</summary>
-
-Follow [password reset](#forgotten-login-password), or set `ADMIN_PASSWORD_HASH`
-with `ADMIN_PASSWORD` empty. Verify the new login works and the old
-password/session fails. Restarts with unchanged credentials preserve sessions.
-Revoke shares separately in **Shared Links**.
-
-After exposure, rotate the affected provider credential and `SESSION_SECRET` as
-needed. Preserve `ENCRYPTION_KEY` and older archives' matching keys; changing a
-login or provider credential does not re-encrypt files. Restores/rollbacks can
-reintroduce older credentials or shares.
-
-Reusing an old owner credential together with its old `SESSION_SECRET` can make
-unexpired old cookies valid again. Choose a fresh signing secret when prior
-sessions must remain invalid, and review shared links separately.
-
-After HTTPS setup, test owner login/upload, denied private access in an incognito browser, a scoped share and its revocation. Confirm the direct app port is unreachable publicly.
-
-</details>
+[All security details](reference.md#security-and-privacy)
 
 ## Forgotten login password
 
-TGDrive has no email-based reset or way to reveal a password from its hash. You
-can reset access if you control the deployment's private environment or `.env`:
+You set the password in `.env`, so you need access to the server. The same steps change a
+password that you know.
 
-1. Set a new private `ADMIN_PASSWORD` of at least 12 characters and clear
-   `ADMIN_PASSWORD_HASH`. TGDrive hashes the password internally. An empty hash
-   value is sufficient. Keep the replacement explicitly configured; missing owner
-   credentials can reuse the original hash saved during setup.
-2. Recreate the app container with `docker compose up -d --force-recreate app`,
-   passing the same Compose files and project name you use to start TGDrive.
-   Keep the existing database and volumes. For the local build from `dev`, run:
+1. In `.env`, set a new `ADMIN_PASSWORD` with at least 12 characters. Delete the line
+   `ADMIN_PASSWORD_HASH` if there is one, because it wins over the password. Keep the new
+   password there.
+2. Repeat your `up -d` command. In Coolify, change the variable and choose **Redeploy**. A
+   restart alone does not read `.env`.
+3. Sign in with the new password.
 
-   ~~~bash
-   docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml up -d --force-recreate app
-   ~~~
+All browsers are signed out. **Share links and [WebDAV](guides/webdav.md) app passwords keep
+working.** If somebody got into your drive, also revoke them in **Shared Links** and
+**Settings → WebDAV**, and replace the bot tokens if they could be read.
 
-   In Coolify, update the private variables and choose **Redeploy**.
-3. Confirm the new password works in a private browser window and the old
-   password/session fails. Changing the effective credential invalidates that
-   password's existing browser sessions after restart. Shared links are separate.
+Files and backups are not affected: `ENCRYPTION_KEY` is something else, and it can't be
+changed. The demo administrator has [an own password](configuration.md#public-demo-mode).
 
-For a demo's private administrator password, set `DEMO_ADMIN_PASSWORD` and clear
-`DEMO_ADMIN_PASSWORD_HASH` in the deployment environment, then recreate/redeploy.
-It does not change `ADMIN_PASSWORD`. Rotating or removing this credential
-invalidates elevated demo sessions; ordinary visitor sessions remain independent.
-Rotate `SESSION_SECRET` too when both session types must be invalidated, and
-avoid restoring old credentials and signing secrets together.
+<details>
+<summary>If you later use an old password again</summary>
 
-If you also lost access to the server, recover the hosting/deployment account
-first. TGDrive cannot reset a Telegram, MongoDB or hosting provider account.
-See [password and session storage](reference.md#owner-authentication).
+Browsers that were signed in with it can get in again, until their sign-in ends (24 hours by
+default). To prevent this, wait a day, or set a new `SESSION_SECRET` in `.env`
+(`openssl rand -hex 32`).
 
-Login password resets do not change `ENCRYPTION_KEY` or affect backups.
+</details>
 
 ## Upgrade and rollback
 
-1. Finish active work. Keep a confirmed backup and the matching key off-host.
-   Record what runs now, the Compose project name, and your private deployment settings:
+1. [Make a backup](backup-recovery.md#how-backups-work), download it, and have your
+   `ENCRYPTION_KEY` at hand.
+2. Wait until **Transfers** shows no unfinished work.
+3. Write down which version runs now, so that you can go back:
 
    ~~~bash
    # A build from source:
@@ -412,160 +263,119 @@ Login password resets do not change `ENCRYPTION_KEY` or affect backups.
      "$(docker compose ps -q app)"
    ~~~
 
-2. Choose the target revision. For a v2.3 development build, follow
-   [Build from the repository](setup.md#build-from-the-repository-dev-or-local-edits).
-   For an already published image version, pin that version or digest with
-   `TGDRIVE_IMAGE` and use its matching Compose files.
-3. Stop the current application. Keep its MongoDB database, storage channel,
-   project name, and volumes. If you are upgrading a v2.0–v2.2 database, follow
-   the [in-place upgrade](#upgrade-from-22-or-earlier) before starting v2.3.
-4. Start the target revision with its usual Compose arguments or redeploy it
-   through Coolify. Sign in, check **Connections**, and download a known
-   original. [Confirm a new backup](backup-recovery.md#how-backups-work).
+4. [Install the new version](setup.md#apply-updates-to-an-existing-drive).
+5. Sign in, look at **Connections**, and download a file as a test.
 
-**Before a rollback, wait until Transfers shows no unfinished upload.** This version
-continues uploads after a restart. An older one marks them as failed and
-deletes the received bytes, so you would have to upload those files again.
-Earlier 2.3 builds run at most 8 **Concurrent transfers**
-([what changes](release.md#upgrading-from-v23)). For one of them, also
-[revoke the renamed Download Links](backup-recovery.md#go-back-to-an-earlier-23-version)
-that it can't back up.
+**To go back to an earlier 2.3 version**, first wait until **Transfers** shows no unfinished
+upload: the older version deletes what the server received. Also
+[revoke renamed Download Links](backup-recovery.md#go-back-to-an-earlier-23-version). Then:
 
-For a rollback within a compatible database format, stop the current app and
-redeploy the recorded image digest or source revision using its own Compose
-files. Check that you can sign in, open the expected files, and download a
-representative original. For a build from source, get the recorded revision like this,
-then repeat your build command:
+- **Ready-made image:** in `TGDRIVE_IMAGE`, replace `dev` after the colon with the long number
+  from step 3, and repeat `up -d`.
+- **Build from source:** run the commands below and repeat your build command. Later,
+  `git switch dev` brings you back to the newest version.
 
 ~~~bash
-git fetch --depth 1 origin <recorded-revision>
-git checkout <recorded-revision>
+git fetch --depth 1 origin <version>
+git checkout <version>
 ~~~
 
-`git switch dev` brings you back to the development version. For a
-[ready-made image](setup.md#use-a-ready-made-image), put the recorded revision in place of
-`dev` in `TGDRIVE_IMAGE` and repeat `up -d`.
+[What changes in an earlier build](release.md#upgrading-from-v23)
 
-To return to v2.2 after the schema upgrade, stop v2.3 and restore the pre-upgrade
-archive with its original recovery key in a separate empty database using
-[tagged v2.2.0](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md).
-Keep the upgraded database available for inspection. v2.2 cannot open a backup
-made by v2.3.
+**To go back to v2.2**, stop v2.3 and restore the backup that you made with v2.2 into an empty
+database. It needs the recovery key of v2.2, which is not your `ENCRYPTION_KEY`. The steps are in the
+[v2.2 guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md).
+v2.2 can't open the updated database or a backup from v2.3, so your later changes are not
+there. Keep the updated database until you are sure. **You have no backup from v2.2?** Then there is
+no way back. Stay on v2.3 and [tell us what is wrong](https://t.me/TechZBots_Support).
 
 ### Upgrade from 2.2 or earlier
 
-1. Save a confirmed [v2.2 backup and its matching recovery key](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md#save-your-recovery-file-and-key)
-   and the original configuration off the host. Stop v2.2. Retain the old independent copy
-   until a new restore point is verified.
-2. [Generate and save the v2.3 key](setup.md#save-your-encryption-key).
-   Add it as `ENCRYPTION_KEY` to your existing configuration.
-3. Start v2.3 with the same MongoDB, channel, volumes, and project name.
-   The log shows `Upgrading the TGDrive 2.2 catalog` and then
+This works for v2.0, v2.1 and v2.2. Your files, folders, Trash, stars, share links,
+connections and settings stay.
+
+1. In v2.2, save a confirmed
+   [backup and its recovery key](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/backup-recovery.md#save-your-recovery-file-and-key)
+   outside the server. The recovery key is a separate key of v2.2. Without both you can't go back.
+   Then stop v2.2.
+2. [Create the new `ENCRYPTION_KEY`](setup.md#save-your-encryption-key), save it outside the
+   server, and add it to your `.env`.
+3. [Get the v2.3 files](setup.md#get-the-compose-files) in a new folder and copy your `.env`
+   into it. Do not use the old Compose files. In Coolify, keep your application and change
+   [its branch and image](setup.md#coolify).
+4. Start v2.3 with the same MongoDB, channel and project name,
+   [on your computer](setup.md#4-start-locally) or
+   [on a server](setup.md#docker-compose-on-a-server). The log shows
    `TGDrive 2.2 catalog upgrade finished`.
-4. Check representative files, folders, shares, original downloads, and
-   **Connections**. If v2.2 had an independent backup channel, set it up again
-   in [Backups](backup-recovery.md#add-a-backup-channel).
-5. If you send files to your bot, open **Connections → Main Bot** and check that
-   it is connected. It now needs **Post Messages** and **Delete Messages** in the
-   storage channel, and stays off until it has them.
-   [What changed for the bot](release.md#telegram-bot-in-v23).
-6. [Confirm a new backup](backup-recovery.md#how-backups-work) before retiring
-   old resources. Keep the v2.2 archive and matching key for rollback.
+5. Open some folders, download a file, and look at **Connections**.
+6. Do you send files to your bot? Check **Connections → Main Bot**. The bot now needs
+   [rights in the channel](setup.md#2-prepare-telegram), and stays off without them.
+7. If you had a backup channel, [set it up again](backup-recovery.md#add-a-backup-channel).
+8. [Make a new backup](backup-recovery.md#how-backups-work). Keep the v2.2 backup and its key.
 
-| What happens | Detail |
-| --- | --- |
-| Safety copy first | Supported recovery collections, runtime and replica records are written to a unique `DATA_DIR/upgrade-2.2-<time>-<random>.json.gz` with mode `0600`. The file and directory are synced before migration; retries reuse the recorded original. It includes sensitive raw settings, omits optional telemetry and is not a `.tgdb` import. Keep it private; it does not replace an off-host 2.2 backup. |
-| Kept | Files, folders, Trash, stars, shares, connections, settings, sessions and share links. `SESSION_SECRET` is kept, so old links still work. |
-| Added | Search words, type groups, drive totals, record expiry and the encryption-key check. |
-| Removed | The saved 2.2 `MONGODB_BACKUP_KEY` and an unused index. Current backup keys derive from `ENCRYPTION_KEY`; keep the old key for old archives. |
-| Backup channel | 2.2's independent channel progress can't be read by 2.3, so it starts from scratch. Its messages stay in Telegram; the old files are renamed `channel-backup.sqlite3.2.2-unused` and `replica-bootstrap.json.2.2-unused`. |
-| Telegram files | Not touched. Files uploaded by 2.2 stay unencrypted and readable; new uploads are encrypted. |
-| Interrupted | The version is raised last, so the upgrade runs again on the next start. On an upgraded drive it does nothing. |
+Files uploaded by v2.2 stay unencrypted in Telegram. New uploads are encrypted.
+[More about the update](release.md#upgrading-to-v23)
 
-If a retry reports a missing or unsafe migration copy, stop and preserve the
-database and volumes. Recover the original file at its recorded path with
-owner-only permissions before restarting. Do not replace it with a dump taken
-after a partial migration or remove the recorded copy name to bypass the error.
+<details>
+<summary>If the update stops halfway</summary>
 
-Use the [rollback procedure](#upgrade-and-rollback) to run v2.2 again after
-upgrading. To recover from an archive instead of migrating a surviving
-database, [open it with its original key](backup-recovery.md#upgrade-or-restore-an-older-drive).
+Start v2.3 again. The update continues, and it does nothing on an updated drive.
+
+Before it changes anything, TGDrive saves the old database in
+`DATA_DIR/upgrade-2.2-<time>-<random>.json.gz`. The file is not encrypted, so keep it
+private. If the log says that this copy is missing or unsafe, somebody moved or changed the file.
+Stop, keep the database and the volumes, and put the same file back at the path in the log. Its
+rights must be `600`. Do not replace it with a newer copy of the database.
+
+The messages in your old backup channel stay. Its two old progress files get names that end in
+`2.2-unused`. To open a v2.2 backup file instead of an old database, see
+[older backups](backup-recovery.md#upgrade-or-restore-an-older-drive).
+
+</details>
 
 ## Troubleshooting
 
-| Symptom | Check |
+| Problem | What to do |
 | --- | --- |
-| TGDrive is slow | Run a [speed check](performance-tuning.md#run-a-speed-check). It names the slowest part. |
-| Every page is slow | Measure the [distance to MongoDB](performance-tuning.md#database-distance). |
-| MongoDB cannot connect | URI/password, Atlas Network Access, cluster availability and permissions |
-| Startup exits; website unavailable | Correct MongoDB configuration, authentication, network access and replica-set transaction support. A pristine database initializes automatically; existing or incomplete state requires recovery. See [setup](setup.md). |
-| Another installation owns the database | Stop the old app and let its lease expire. After a forced stop this takes about 20 seconds with the same data volume, and up to a minute without it. On Coolify, check that it [does not start two containers at once](setup.md#coolify-with-the-docker-image-type). |
-| Catalog missing | Verify database name and use [recovery](backup-recovery.md); preserve the database, volumes, secrets and unfinished bytes. Do not clear a volume to bypass recovery. |
-| Old transfer stuck after a fresh install | It is saved in this browser only. Cancel marks it cancelled when the server no longer knows it. |
-| A saved account shows an error | It could not connect. Fix the token, session or channel permissions, then use **Connections → Refresh**. |
-| Backup fails or the recovery file cannot open | [Confirm pin and backup status](backup-recovery.md#how-backups-work). [Choose the version and key for the archive](backup-recovery.md#upgrade-or-restore-an-older-drive). |
-| The image cannot be pulled, or the build is `Killed` | [Use a ready-made image](setup.md#use-a-ready-made-image). |
-| Sign-in fails with **Cross-origin requests are not allowed** | Your proxy must send `Host` and `X-Forwarded-Proto`. If it runs in a container or on another server, [trust its address](setup.md#https-in-front-of-tgdrive). |
-| Upload waits for server space | [Read the staging budget, reservations, and available space](performance-tuning.md#diagnose-an-upload-space-wait). |
-| `ACTIVATION_RESOURCE_LIMIT` | Preserve the rejected pending record, database, volumes and keys. Follow the separate-deployment procedure only with an intact compatible archive; [prerequisites and limits](backup-recovery.md#restore-after-losing-mongodb). |
-| Upload cannot resume | Reselect the original in the existing transfer. Start a new upload for files shown as **Failed**. |
-| Archive job fails | Read its error in Transfers, free temporary server storage if needed, then retry the existing job. Unsupported, encrypted or damaged archives need a corrected source; non-Docker installations also need libarchive. Earlier committed outputs remain; see [archive workflow and limits](guides/files.md#create-zips-and-extract-archives). |
-| Video/download slow or fails | Check [performance](performance.md), connections and the Telegram document; unsupported codecs need original download. |
-| Browser slow, server download fast | Check [HTTP delivery](#http-delivery-and-proxy-configuration). |
-| Preload incomplete | Check effective cache tier/free space; full coverage includes integrity overhead. |
-| Copied private URL fails | Use Copy download link or an explicit share; owner URLs require its cookie. |
-| Revoked share still plays | Already received/buffered bytes cannot be recalled. |
-| URL import interrupted | In Transfers, retry an eligible failed job. After a server restart ends a job, submit a new URL import. |
+| TGDrive is slow | Run a [speed check](performance-tuning.md#run-a-speed-check). It names the slowest part |
+| The website does not open | Read the log. Usually it can't reach MongoDB: check the address, the password, and **Network Access** in Atlas |
+| Another installation owns the database | [Find and stop the other copy](#two-servers-on-one-database) |
+| My drive is empty | Do not upload anything. Check `MONGODB_URI` and `MONGODB_DATABASE`, then [restore](backup-recovery.md#restore-after-losing-mongodb) |
+| The image cannot be pulled, or the build is `Killed` | [Use a ready-made image](setup.md#use-a-ready-made-image) |
+| Sign-in fails with **Cross-origin requests are not allowed** | Your proxy must send `Host` and `X-Forwarded-Proto`. [Trust its address](setup.md#https-in-front-of-tgdrive) if it runs elsewhere |
+| An account in **Connections** shows an error | [Find its message](#revoked-tokens-removed-sessions-and-lost-channel-access) |
+| A backup fails or can't be opened | [Check the backup](backup-recovery.md#how-backups-work) · [Error codes](backup-recovery.md#restore-after-losing-mongodb) |
+| An upload waits for server space | [Make room](performance-tuning.md#diagnose-an-upload-space-wait) |
+| An upload can't continue | [Recover it](guides/upload.md#recover-an-interrupted-upload) |
+| An old transfer stays in the list after a reinstall | It is saved in this browser only. Choose **Cancel** |
+| An archive can't be extracted | [Reasons and limits](guides/files.md#create-zips-and-extract-archives) |
+| A video does not play or stops | [Video won't start](guides/files.md#video-wont-start-or-keeps-buffering) |
+| Only the browser is slow, a download on the server is fast | [Check the proxy](#http-delivery-and-proxy-configuration) |
+| A link that I copied from the address bar does not work for others | It needs your sign-in. [Create a share link](guides/share.md#share-and-revoke) |
+| A revoked share still plays | The part that already arrived can't be taken back |
 
 <a name="disposable-media-cache-and-preloads"></a>
 <a name="tune-a-busy-installation"></a>
+<a name="media-cache-and-slow-installations"></a>
 
-## Media cache and slow installations
-
-The media cache is disposable: when TGDrive is stopped, `DATA_DIR/media-cache`
-can be removed and rebuilt on demand. Use **Preloads** to inspect,
-cancel or evict cached files.
-
-> [!WARNING]
-> Never clear upload receipts, staged payloads or backup sources as cache.
-
-For queues, cache reuse and server or bot capacity, follow the
-[load and capacity guide](performance-tuning.md).
+To free disk space, remove files in **Preloads** or lower
+[**Media disk cache**](configuration.md#cache-settings). TGDrive gets what it needs from
+Telegram again.
 
 ## HTTP delivery and proxy configuration
 
-TGDrive sends `Alt-Svc: clear`; the supplied Compose middleware also sets it at
-the Coolify/Traefik edge to clear cached alternative-service advertisements.
-An external CDN can apply its own protocol policy. Inspect the browser's actual
-connection protocol; a response header alone does not establish it.
+If a download is fast on the server but slow in your browser, look at the proxy or CDN in
+between:
 
-<details>
-<summary>External proxies and existing custom rules</summary>
+- Turn off caching and compression for TGDrive's address. The proxy must also pass on the headers
+  `Range` and `Content-Length`.
+- It must allow large and long requests. A browser sends pieces of 8 MiB, and
+  [WebDAV sends whole files](guides/webdav.md#limits).
+- Cloudflare's free plan allows 100 MB per request. If uploads fail, look for the blocked
+  request under **Security Events**, and make an exception only for that address.
+- Compare HTTP/2 with HTTP/3. TGDrive asks browsers not to use HTTP/3 (`Alt-Svc: clear`),
+  because one 17.8 MB video took 94 seconds with it and 1 second with HTTP/2. A CDN can turn
+  it on again: [Cloudflare's switch](https://developers.cloudflare.com/speed/optimization/protocol/http3/).
 
-Traefik can append its own advertisement, so the Compose middleware ensures the final edge response carries the policy. An external CDN/proxy must preserve it, range/length headers and streaming delivery. Avoid compression of byte-addressed responses; TGDrive supplies `Content-Encoding: identity`.
-
-TGDrive compresses its own interface files and API JSON with zstd or gzip, so a
-proxy does not need to. File, stream and range responses are never compressed.
-Interface files have a content hash in their names and are cached for a year
-(`immutable`); fonts are cached for 30 days, and pages are never stored.
-
-Remove temporary custom rules once the updated app/Compose supplies the policy. Redundant routers can break when domains/services change. Coolify watches dynamic files; main proxy Compose edits need restart and must be saved through its UI.
-
-The default follows one reproduced slowdown, not a universal QUIC claim: on 18 October 2026 the same 17.8 MB MP4 took 93.7 seconds over HTTP/3 and 1.0 second over HTTP/2 on the tested connection. References: [Coolify Traefik](https://coolify.io/docs/core/networking/proxy/traefik/overview), [Traefik HTTP/3](https://doc.traefik.io/traefik/reference/install-configuration/entrypoints/#http3), [Alt-Svc specification](https://www.rfc-editor.org/rfc/rfc7838.html#section-3.1).
-
-For a Cloudflare-proxied deployment with slow playback, compare the same ranges
-and cache state over HTTP/2 and HTTP/3, inspecting browser timing and origin
-logs. Cloudflare's [HTTP/3 setting](https://developers.cloudflare.com/speed/optimization/protocol/http3/)
-controls the visitor-to-Cloudflare connection, not HTTP/3 at the TGDrive origin.
-Change it only when that comparison identifies a problem.
-
-TGDrive's resumable uploads send **8 MiB per request**, below Cloudflare Free's
-documented **100 MB** ceiling. A lower configured body limit, rate limit or
-timeout can still reject them ([Cloudflare 413 guidance](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/)).
-For failed uploads, inspect the failing response, Cloudflare Security Events and
-origin logs. If a specific WAF rule is responsible, scope any
-[exception](https://developers.cloudflare.com/waf/custom-rules/skip/) to that
-hostname, method and receipt path, keeping logging and login protection. Do not
-apply a blanket upload-path security bypass.
-
-</details>
+With Coolify, `compose.yaml` sets the `Alt-Svc` header at the proxy for you. Remove old
+rules of your own.

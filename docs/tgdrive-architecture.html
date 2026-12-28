@@ -674,7 +674,7 @@
               <text x="928" y="1338" font-size="13" fill="var(--foreground)">• Deletion intents (+512 rows)</text>
               <text x="928" y="1364" font-size="13" fill="var(--foreground)">• History index (20 tasks/page)</text>
               <text x="928" y="1390" font-size="13" fill="var(--foreground)">• Watch &amp; PDF progress CAS</text>
-              <text x="928" y="1428" font-size="12" fill="var(--muted-foreground)">Purge checks backup barrier first</text>
+              <text x="928" y="1428" font-size="12" fill="var(--muted-foreground)">Purge never waits for a backup</text>
               <text x="928" y="1450" font-size="12" fill="var(--muted-foreground)">Bottom-up batched subtree delete</text>
             </g>
 
@@ -825,7 +825,7 @@
               <text x="2148" y="1352" font-size="12" fill="var(--muted-foreground)">Operated by unrelated backup bot.</text>
               <text x="2148" y="1374" font-size="12" fill="var(--muted-foreground)">Survives loss of BOTH MongoDB</text>
               <text x="2148" y="1396" font-size="12" fill="var(--muted-foreground)">and Primary Storage Channel.</text>
-              <text x="2148" y="1434" font-size="12" font-weight="600" fill="var(--chart-5)">Destructive ops check barrier.</text>
+              <text x="2148" y="1434" font-size="12" font-weight="600" fill="var(--chart-5)">Records deletions in the next cycle.</text>
             </g>
 
             <!-- Numbered Step Badges Layer -->
@@ -905,7 +905,7 @@
           <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
             <span class="w-2 h-2 rounded-full" style="background: var(--chart-4)"></span>4. Catalog, Shares &amp; Deletion (5 Steps)
           </div>
-          <p class="text-[var(--muted-foreground)] mt-1">SameOrigin/DriveMode/Demo guard → Fenced CatalogSession → Majority txns, $graphLookup, word-start search (≤1k), Argon2id/HMAC shares → Backup barrier + Deletion intents (Telegram msgs untouched).</p>
+          <p class="text-[var(--muted-foreground)] mt-1">SameOrigin/DriveMode/Demo guard → Fenced CatalogSession → Majority txns, $graphLookup, word-start search (≤1k), Argon2id/HMAC shares → Durable deletion intents (Telegram msgs untouched).</p>
         </button>
         <button class="text-left rounded-lg border border-[var(--border)] bg-[var(--content)] hover:border-[var(--chart-5)] p-3 transition-colors" data-jump-flow="backup">
           <div class="flex items-center gap-2 font-semibold text-[var(--foreground)]">
@@ -1228,12 +1228,12 @@
             },
             {
               n: '4',
-              label: 'Backup Barrier Check',
+              label: 'Accept the Deletion',
               nodes: ['catalog-session', 'channel-replica'],
               edges: ['e-catalog-replica'],
               badge: { x: 1240, y: 1344 },
-              plain: 'Before permanent deletion removes any catalog rows, TGDrive verifies a fresh independent backup checkpoint (when Channel Replica is active) so accidental loss is protected.',
-              tech: 'Hourly idle health checks do NOT satisfy the destructive barrier; a fresh checkpoint verification is required, re-checking pause/disable state after waiting.'
+              plain: 'TGDrive saves the accepted deletion before it removes any catalog rows, so it continues after a restart. It does not wait for a backup, and the messages stay in Telegram.',
+              tech: 'The next backup cycle records the deletion like any other change (ADR 0007). Restoring an older backup brings the item back.'
             },
             {
               n: '5',

@@ -1,163 +1,65 @@
 # Thumbnails, Posters, and Storyboards
 
-[Docs home](README.md) · [User guide](README.md#use-tgdrive) · [Browse files](guides/files.md#browse-and-organize)
+[Docs home](README.md) · [Browse files](guides/files.md#browse-and-organize)
 
-TGDrive generates **Thumbnails**, **Posters**, and **Storyboards** from the
-local staged copy during upload and stores each as its own encrypted Telegram
-document, without changing the original file. A file-type icon usually means no
-usable **Thumbnail** is stored yet; it does not prove the file is damaged. For
-files uploaded before v2.3, run
-[manual regeneration](#rebuild-existing-thumbnails).
+**A file shows only an icon?** It has no preview image yet. The file itself is fine. For files
+uploaded before v2.3, [make the images once](#rebuild-existing-thumbnails). New uploads get
+theirs by themselves.
 
-**Contents**
-
-- [Video posters](#video-posters)
-- [Bandwidth and storage](#bandwidth-and-storage)
-- [Rebuild existing thumbnails](#rebuild-existing-thumbnails)
-- [Existing files and fallback](#existing-files-and-fallback)
-- [Container dependencies](#container-dependencies)
-
-<details>
-<summary>Supported sources by file type</summary>
-
-| File | Generated assets |
-| --- | --- |
-| JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF, SVG | **Thumbnail** (first frame for animations; rasterized SVG; transparent areas become white) |
-| MP4/M4V/MOV, MKV/WebM, AVI, WMV/ASF, MPEG | **Thumbnail**, **Poster**, and (for videos ≥ 15 s) **Storyboard** |
-| PDF | **Thumbnail** (first page) |
-| MP3, FLAC, M4A, Ogg/Opus, WAV, AAC | **Thumbnail** from embedded artwork when available; otherwise an icon |
-| AVIF | **Thumbnail** when the installed decoder supports it |
-
-</details>
-
-## Video posters
-
-Supported videos staged by TGDrive for device, URL, or torrent uploads generate:
-
-- a **Thumbnail** for Grid, List, and search,
-- a **Poster** (JPEG up to **1920 × 1080**, capped at **1 MiB**, preserving
-  aspect ratio without enlarging smaller videos), and
-- a **Storyboard** for videos **≥ 15 s** (a single JPEG sheet of up to 100
-  pictures, shown when you point at the seek bar and on chapter cards). Each
-  picture is **240 × 150**, the 16:10 shape of Grid: it is filled and cropped,
-  so portrait video shows the middle of the picture. A sheet is at most
-  **1 MiB**. **Storyboard** rendering is capped at ~60 s during upload so large
-  4K files never stall uploads. Waiting for another upload's previews does not
-  count toward that cap.
-
-Each asset is stored as its own encrypted Telegram document (and copied to the
-**Channel Replica** when enabled), so MKVs and other document uploads do not
-depend on Telegram's native video preview support. Original video bytes stay
-unchanged.
-
-The catalog links each file to its **Thumbnail**, **Poster**, and **Storyboard**.
-They follow files through renames, moves, Trash, and restoration. Permanent
-deletion removes their catalog references under the
-[same Telegram-retention policy](guides/files.md#why-permanent-deletion-keeps-the-telegram-files)
-as originals. **Primary Backup** snapshots retain the references, and the
-**Channel Replica** copies and remaps them with the file. Restore backups with
-a TGDrive version that supports these references; older versions can omit or
-reject them.
-
-The player opens paused with the stored **Poster** and does not autoplay.
-**Play** resumes a known saved position; the timeline lets you scrub using the
-stored **Storyboard** or jump back to the beginning. Without a **Storyboard**,
-the seek bar and the chapters show only the time and the title. Seeking and
-decoding can still produce a black frame on some videos.
-
-Preview failures never fail the upload. If Telegram interrupts or delays a
-preview, TGDrive retries it for up to about a minute, then finishes the file
-without it. Failed assets are recorded for
-[manual regeneration](#rebuild-existing-thumbnails). Accepted
-server uploads can finish with the browser closed.
-
-## Bandwidth and storage
-
-All **Thumbnails**, **Posters**, and **Storyboards** share one **disk cache**. It uses
-1% of the disk, at least 512 MiB and at most 8 GiB. After an eviction or a wipe, TGDrive
-downloads the stored Telegram document again. It never decodes the original file again.
-
-- **Zero live rendering on tile requests:** Serving Grid, List, search, and
-  player previews only reads from this disk cache or downloads the
-  stored Telegram document. Neither view renders a file on demand or downloads
-  an original from Telegram just to make a **Thumbnail**.
-- **Viewport-ordered loading:** List and Grid views queue nearby **Thumbnails**
-  in viewport order and retry transient failures with bounded backoff.
-  Unfinished requests cancel offscreen and retry when visible.
-- **Reuse and access control:** The owner's browser keeps a stored
-  **Thumbnail** and shows it again without a request. Regenerating it changes
-  its address, so the new image appears. Share visitors always ask again (`304`
-  reuses image bytes), so a revoked share stops showing images. Every request
-  checks access, including cache hits and `304`s. Data-saving browsers show
-  icons.
-- **Leaving early:** If you close a video or folder while a preview image is
-  arriving from Telegram, the server finishes loading it for your next visit.
-- **Paused during playback:** While a file preview is open, the file list pauses
-  pending **Thumbnail** requests and resumes them when you close the preview.
-- **Missing assets return `204 No Content`**, leaving the format icon or
-  timestamp.
+**On this page:** [Rebuild existing thumbnails](#rebuild-existing-thumbnails) ·
+[What gets an image](#what-gets-an-image) · [Video posters](#video-posters) ·
+[Bandwidth and storage](#bandwidth-and-storage)
 
 ## Rebuild existing thumbnails
 
 1. Open **Settings → Cache → Thumbnails, posters, and storyboards**.
-2. Choose **Regenerate Thumbnails, Posters, and Storyboards**.
-3. Pick a mode:
-   - **Missing or failed only** *(default)*: generates only missing or
-     previously failed **Thumbnails**, **Posters**, and **Storyboards**. Reuses
-     an existing **Poster** when only the **Thumbnail** is missing. Music without
-     artwork, videos under 15 seconds, and videos too large for a **Storyboard**
-     are checked once and then skipped.
-   - **Everything (force)**: re-renders and replaces all **Thumbnails**,
-     **Posters**, and **Storyboards**. TGDrive does not delete the replaced
-     Telegram documents; it only updates which document the catalog points to.
-4. Review the bandwidth/runtime warning, then choose **Start Regeneration**.
-5. Track checked files, separate counts for **Thumbnails**, **Posters**, and
-   **Storyboards**, skipped/failed counts, elapsed time, ETA, and source bytes
-   read. You can close the browser and return later.
+2. Choose **Regenerate**.
+3. Choose what to make:
+   - **Missing or failed only** *(default)* fills the gaps.
+   - **Everything (force)** also replaces good images. The old ones stay in Telegram.
+4. Read the note about traffic, then choose **Start Regeneration**. You can close the browser.
 
-Use **Pause** and **Resume** to suspend or continue a run without losing
-progress, or **Cancel Rebuild** to stop further work while keeping already
-generated assets. Progress is saved locally between files and during reads when
-possible. After a server restart, or when the database stays unavailable for
-about two minutes, the run is **paused**: use **Resume** to continue. Demo visitors cannot start, pause, resume, or cancel regeneration.
+It takes one file at a time and lets transfers and playback go first, so a large drive needs
+many hours. **Pause** and **Resume** keep the progress. After a server restart the run is
+paused: choose **Resume**. If an image fails, the old one stays.
 
-The worker processes one file at a time and yields to active transfers and
-playback before fetching another source block. Per-file read budgets remain
-**64 MiB for videos and images** (**256 MiB for PDFs**) and **960 seconds across
-attempts**, excluding deliberate foreground waits. Reads use the lower-priority
-queue, paced to 2 MiB/s before block/cache overhead. The source-byte counter
-includes cache reads, so it is not a network meter.
+Some files are left out: music without a cover, PDFs above 256 MiB, and files that would need
+too much reading. A video above 64 MiB gets a picture this way, but no Storyboard. Storyboards
+are made during the upload.
 
-When generation fails, existing **Thumbnails**, **Posters**, and **Storyboards**
-stay in place. Changed or removed files are skipped. Videos over 64 MiB can get a
-**Thumbnail** and **Poster** this way, but not a **Storyboard**; those are made
-during upload.
+## What gets an image
 
-Early v2.3 test versions made **Storyboards** with smaller 160 × 90 pictures.
-TGDrive treats those as missing: **Missing or failed only** replaces just the
-**Storyboard** and keeps a good **Thumbnail** and **Poster**.
+| File | Image |
+| --- | --- |
+| JPEG, PNG, WebP, GIF, BMP, TIFF, HEIC, HEIF, SVG, often AVIF | A small picture |
+| MP4, M4V, MOV, MKV, WebM, AVI, WMV, ASF, MPEG | A small picture, a Poster and, from 15 seconds, a Storyboard |
+| PDF | The first page |
+| MP3, FLAC, M4A, Ogg, Opus, WAV, AAC | The cover, if the file has one |
 
-## Existing files and fallback
+<a name="existing-files-and-fallback"></a>
 
-Encrypted uploads no longer fall back to Telegram's built-in message thumbnail,
-because encrypted bytes do not have a usable plaintext preview on Telegram.
-Files checked and found to have no artwork also show an icon without asking
-Telegram again.
-Bot Imports with encryption off skip local staging and never download just
-for previews; they use Telegram's own thumbnail until you run manual
-regeneration.
+Files that your bot saves [without encryption](configuration.md#telegram-bot-access) show
+Telegram's own small picture until you rebuild.
 
-Old v2.2 files without stored **Thumbnails**, **Posters**, or **Storyboards**
-show their existing disk cache, a format icon, or a timestamp until you run
-manual regeneration once.
+## Video posters
 
-Exact cache sizes, render deadlines, and decoder limits are in
-[thumbnail rendering internals](architecture.md#thumbnail-rendering-internals).
+- The **Thumbnail** is the small picture in **My Files**.
+- The **Poster** is the large picture that the player shows before you press **Play**. It is at
+  most 1920 × 1080 and 1 MiB.
+- The **Storyboard** has up to 100 small pictures for the timeline. Without it, the timeline
+  shows only the time.
 
-## Container dependencies
+A failed image never stops an upload. TGDrive tries it again later.
 
-Docker includes FFmpeg and Poppler's `pdftoppm`; no host installation is needed.
-Keep the deployment image updated. Resource limits are not an OS security sandbox.
-On Linux, the renderers cannot read the server's environment or memory, which hold
-the encryption key. They run as the same user, so they can still read files that
-user can read.
+## Bandwidth and storage
+
+Each image is a small encrypted message in your Telegram channel, also in the
+[backup channel](backup-recovery.md#add-a-backup-channel). It moves, goes to Trash and comes
+back together with its file. Deleting a file for good
+[leaves its messages in Telegram](guides/files.md#why-permanent-deletion-keeps-the-telegram-files).
+
+The server keeps images in a cache of 1 % of the disk, between 512 MiB and 8 GiB. Opening a
+folder never loads the original files. When you revoke a share link, its images stop loading
+too. [How it works inside](architecture.md#thumbnail-rendering-internals)
+
+<a name="container-dependencies"></a>

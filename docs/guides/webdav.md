@@ -6,6 +6,21 @@ WebDAV lets programs open, copy and sync your files without a browser: rclone,
 Windows Explorer, macOS Finder and Linux file managers. It is **off** until you turn
 it on.
 
+**On this page:** [Turn it on](#turn-it-on) · [rclone](#rclone) ·
+[Mount the drive](#mount-the-drive) · [Windows Explorer](#windows-explorer) ·
+[macOS Finder](#macos-finder) · [Linux file managers](#linux-file-managers) ·
+[What happens to your files](#what-happens-to-your-files) · [Limits](#limits) ·
+[Problems](#problems)
+
+| I want to… | Command or section |
+| --- | --- |
+| Connect rclone | `rclone config create …` in [rclone](#rclone) |
+| Copy, sync, move or delete with rclone | The [commands](#rclone) |
+| Use the drive like a local folder | `rclone mount …` in [Mount the drive](#mount-the-drive) |
+| Connect without extra software | [Windows](#windows-explorer) · [macOS](#macos-finder) · [Linux](#linux-file-managers) |
+| End the access of one computer | **Revoke** in **Settings → WebDAV** |
+| Understand an error, such as `401` or `413` | [Problems](#problems) |
+
 ## Turn it on
 
 1. Open **Settings → WebDAV** and turn on **Allow WebDAV connections**.
@@ -30,36 +45,52 @@ Anyone with an app password can read the whole drive, so keep it private.
 ## rclone
 
 [rclone](https://rclone.org/) is the best choice for large copies, for syncing and
-for a drive that many programs use.
-
-Create the connection once. Replace the address and the password:
+for a drive that many programs use. Set it up once, with your own address and password:
 
 ~~~bash
 rclone config create tgdrive webdav \
-  url=https://drive.example.com/dav/ vendor=other user=tgdrive \
+  url=https://drive.example.com/dav/ vendor=owncloud user=tgdrive \
   encoding=Slash,BackSlash,Del,Ctl,LeftSpace,RightSpace,InvalidUtf8,Dot \
   pass=APP_PASSWORD --obscure
 ~~~
 
-`encoding` keeps names that TGDrive cannot store, such as a name that ends with a
-space. rclone changes those characters on the way in and back on the way out.
+`vendor=owncloud` makes rclone send and compare file dates and checksums. If you set
+rclone up with `vendor=other` before, run
+`rclone config update tgdrive vendor=owncloud`.
 
 | Task | Command |
 | --- | --- |
 | List files | `rclone ls tgdrive:Photos` |
 | Upload a folder | `rclone copy ./Photos tgdrive:Photos --progress` |
 | Download a folder | `rclone copy tgdrive:Photos ./Photos --progress` |
-| Compare every byte | `rclone check ./Photos tgdrive:Photos --download` |
-| Make TGDrive equal to a folder | `rclone sync ./Photos tgdrive:Photos --update --dry-run` |
+| See what a sync would do | `rclone sync ./Photos tgdrive:Photos --dry-run` |
+| Make TGDrive equal to a folder | `rclone sync ./Photos tgdrive:Photos --progress` |
+| Keep both sides equal | `rclone bisync ./Photos tgdrive:Photos --resync`, later without `--resync` |
+| Compare by checksum | `rclone check ./Photos tgdrive:Photos` |
 | Move or rename | `rclone moveto tgdrive:old.txt tgdrive:Docs/new.txt` |
+| Copy inside the drive | `rclone copy tgdrive:Photos tgdrive:Archive/Photos` |
+| Save the output of a program | `pg_dump mydb \| rclone rcat tgdrive:Backups/mydb.sql` |
 | Delete a folder | `rclone purge tgdrive:Old` |
 
-`sync` also removes files that the source does not have. Check the list from
-`--dry-run`, then run it without that option.
+### What surprises people when they sync
 
-TGDrive shows the upload time of a file, not the time from your computer. Without
-`--update`, rclone compares only sizes and misses a change that keeps the size. With
-it, rclone sends a file again when your copy is newer.
+**`sync` deletes.** Say you clean up `Photos` on your laptop and sync. The same photos
+now disappear from TGDrive. Run it with `--dry-run` first. If it went wrong, the
+photos are in Trash. Use `copy` if nothing should ever be deleted.
+
+**Only real changes are sent.** rclone compares size and date. If only the date
+differs, it compares checksums and corrects the date without sending the file.
+
+**Files from before version 2.3, and files from a link, a bot, a torrent or an archive,
+have no checksum.** Your first sync would send them again. If you know that they are the
+same, add `--refresh-times` once: it only corrects their dates.
+
+**A finished upload can still be on its way to Telegram.** Programs already see and
+open the file. The website shows it when Telegram has it, so keep your original until
+**Transfers** says **Completed**.
+
+**Free space is always 1 PiB.** Telegram has no limit, but Windows and rclone want a
+number. The number for used space is real.
 
 ### Mount the drive
 
@@ -102,48 +133,37 @@ My Files. Use rclone if you do not want them.
   `davs://drive.example.com/dav/`.
 - **KDE Dolphin:** enter `webdavs://drive.example.com/dav/` in the address bar.
 
-If a program gets error `411`, it does not tell the size of a file before it sends
-it. TGDrive needs the size. Use rclone.
-
 ## What happens to your files
 
-- **Uploads.** An upload is done for your program when TGDrive has received and saved
-  the whole file. TGDrive then sends it to Telegram. **Transfers** shows the progress.
-  Until it ends, WebDAV already lists and opens the file, and My Files shows it when
-  Telegram has it. Keep your original until **Transfers** says **Completed**.
-- **A failed upload** shows **Failed** in **Transfers** and disappears from the WebDAV
-  list. Choose **Retry** there, or copy the file again.
-- **An interrupted upload** leaves nothing behind. The program must send the file
-  again from the start. For very large files on a bad connection, the browser is
-  better: it continues where it stopped.
-- **Overwriting** keeps the old file until the new one is stored. Then the old one
-  moves to Trash.
-- **Deleting** moves to Trash. Nothing is deleted permanently through WebDAV. Moving
-  a file to Trash ends its share links, also when a program overwrites it.
-- **Trash uses space** until you empty it on the website. A program that saves often
-  leaves many old versions there.
+- **Nothing is deleted permanently.** Files that a program deletes or overwrites move
+  to Trash, and their share links end. Trash uses space until you empty it on the
+  website, and a program that saves often leaves many old versions there.
+- **Copying inside the drive** needs no download and no upload. If a very large folder
+  takes longer than 50 seconds, **Transfers** shows the rest of the way.
+- **A failed upload** shows **Failed** in **Transfers**, and the earlier file stays.
+  Choose **Retry** there, or copy the file again.
+- **An interrupted upload** starts again from the first byte. For very large files on
+  a bad connection, the browser is better: it continues where it stopped.
 
 ## Limits
 
 | Limit | Detail |
 | --- | --- |
-| Names | A name cannot start or end with a space, contain `\` or be longer than 255 characters |
+| Names | A name cannot start or end with a space, contain `\` or be longer than 255 characters. The `encoding` line above lets rclone keep such names, except long ones |
 | Capital letters | `Report.txt` and `report.txt` cannot be in one folder. The second gets an error and never replaces the first |
 | Repeated names | Very old drives can have two items with one name. Programs see one of them: a folder first, else the one with the smaller ID. Rename the other on the website |
 | Empty files | Telegram cannot store them. TGDrive remembers up to 10,000 for programs. They do not appear on the website and are not in backups |
-| Copying on the server | Not available. A program downloads and uploads the file instead. Add `--disable copy` to rclone when both sides are TGDrive |
 | Locks | TGDrive accepts them, because Windows and macOS need that, but does not enforce them |
-| File times | The upload time. Times from your computer are not kept |
+| Dates | Files keep the date from your computer, in whole seconds. Folders show when they were created. My Files sorts by upload time |
 | File size | The same [limit as in the browser](../reference.md#file-capacity-staging-and-work-limits). The server needs free space for the whole file |
-| Public demo | WebDAV is not available |
+| Public demo | Only for the demo administrator. Visitors cannot connect |
 
 **Behind a proxy.** WebDAV sends a file in one request, not in pieces of 8 MiB like
 the browser. Your proxy must allow large and long requests:
 
 - nginx: `client_max_body_size 0` and `proxy_request_buffering off`.
-- Traefik, also in Coolify: version 3 ends a request after 60 seconds by default. Set
-  `--entrypoints.https.transport.respondingTimeouts.readTimeout=0` for the entry point
-  that you use.
+- Traefik, also in Coolify, ends a request after 60 seconds.
+  [Change one line](../setup.md#large-webdav-copies-on-coolify).
 - Cloudflare: the free plan refuses requests above 100 MB. Use an address without the
   Cloudflare proxy for larger files.
 
@@ -158,9 +178,10 @@ on a new server, turn WebDAV on and create new ones.
 | `401` | Use an app password, not the website password. Create a new one if it was revoked |
 | `403` with “https” | Use the `https://` address. If you do, your proxy must send `X-Forwarded-Proto`, and TGDrive must [trust it](../setup.md#https-in-front-of-tgdrive) |
 | `403` with “read-only” | Create a password without **Read-only** |
-| `411` | The program does not send the file size. Use rclone |
+| `400` with “damaged” | The file changed on its way. Copy it again |
 | `413` | The file is larger than your limit, or the proxy refused it |
 | `429` | Too many wrong passwords. Wait five minutes. Programs that already work keep working |
-| `503` | TGDrive starts, recovers or is busy with uploads in this folder. Try again |
+| `503` | TGDrive starts, recovers or is busy with earlier uploads. Try again |
+| `507` | The server has no free space for the file |
 
 [API details](../api.md#webdav)

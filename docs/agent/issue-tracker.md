@@ -1,40 +1,31 @@
 # GitHub issue tracker
 
-Issues and specs live in GitHub Issues for `TechShreyash/TGDrive`. Use `gh`
-from the checkout for tracker operations. Before every write, confirm `gh auth status`
-succeeds and `gh repo view --json nameWithOwner --jq .nameWithOwner` points to
-the intended repository (`TechShreyash/TGDrive` or your fork). Follow
-[SECURITY.md](../../SECURITY.md) for security reports.
+Issues and specs live in GitHub Issues of `TechShreyash/TGDrive`. Pull requests are not
+requests to triage. Security reports follow [SECURITY.md](../../SECURITY.md) and never
+become an issue.
 
-- Create a spec or ticket with `gh issue create --title "<title>" --body-file <file>`.
-- View a ticket with `gh issue view <number> --json number,title,body,labels,comments`.
-- Find tickets with `gh issue list`, using `--state` and `--label` filters.
-- Comment with `gh issue comment` and edit labels with `gh issue edit`. Post the
-  resolution comment before closing with `gh issue close`.
+Before every write, check that `gh auth status` succeeds and that
+`gh repo view --json nameWithOwner --jq .nameWithOwner` names the intended repository
+(`TechShreyash/TGDrive` or your fork).
+
+- Read a ticket: `gh issue view <number> --json number,title,body,labels,comments`
+- Find tickets: `gh issue list --state all --label <label> --search "<words>"`
+- Create one: `gh issue create --title "<title>" --body-file <file>`. Forms are only for
+  the website, so add `bug` or `enhancement` with `--label`.
+- [Label](triage-labels.md) it: `gh issue edit <number> --add-label <label>`
+- Close it: post the result with `gh issue comment`, then run `gh issue close`.
 
 ## Sub-issues and dependencies
 
-- Add a sub-issue with `gh issue create --parent <parent>` or
-  `gh issue edit <parent> --add-sub-issue <child>`.
-- Record a dependency with `gh issue edit <child> --add-blocked-by <blocker>`.
-  A ticket is unblocked when all its blockers are closed.
-
-On versions without those flags, including `gh` 2.46, use `gh api`. Get an
-issue's numeric database ID with
-`gh api repos/TechShreyash/TGDrive/issues/<number> --jq .id`.
+These calls work with every version of `gh`. They need the database ID of an issue, not
+its number: `gh api repos/TechShreyash/TGDrive/issues/<number> --jq .id`.
 
 - Add a sub-issue:
-  `gh api --method POST repos/TechShreyash/TGDrive/issues/<parent>/sub_issues -F sub_issue_id=<child-id>`.
-- Record a dependency:
-  `gh api --method POST repos/TechShreyash/TGDrive/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-id>`.
-- List open blockers:
-  `gh api --paginate repos/TechShreyash/TGDrive/issues/<child>/dependencies/blocked_by --jq '.[] | select(.state == "open") | .number'`,
-  or count open blockers:
-  `gh api repos/TechShreyash/TGDrive/issues/<child> --jq .issue_dependencies_summary.blocked_by`.
+  `gh api --method POST repos/TechShreyash/TGDrive/issues/<parent>/sub_issues -F sub_issue_id=<child-id>`
+- Record that a ticket waits for another:
+  `gh api --method POST repos/TechShreyash/TGDrive/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-id>`
+- List its open blockers. Without any, the ticket is ready to start:
+  `gh api --paginate repos/TechShreyash/TGDrive/issues/<child>/dependencies/blocked_by --jq '.[] | select(.state == "open") | .number'`
 
-If native relationships are unavailable, put `Part of #<parent>` and
-`Blocked by: #<blocker>` at the top of the child body.
-
-## Pull requests as a triage surface
-
-**PRs as a request surface: no.**
+If GitHub refuses these calls, put `Part of #<parent>` and `Blocked by: #<blocker>` at
+the top of the child's body.

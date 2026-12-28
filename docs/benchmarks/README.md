@@ -1,26 +1,27 @@
 # TGDrive benchmarks
 
-[Docs home](../README.md) · [Find out why your TGDrive is slow](../performance-tuning.md#run-a-speed-check) · [Performance internals](../performance.md)
+[Docs home](../README.md) · [Find out why your TGDrive is slow](../performance-tuning.md#run-a-speed-check) · [How it works inside](../performance.md)
 
-This page shows how fast TGDrive is on known servers, and how to repeat each
-measurement. To find the slowest part of **your own** server, use the
-[speed check](../performance-tuning.md#run-a-speed-check). It is much faster and safe to
-run on a drive that you use.
+How fast TGDrive is on known servers, and how to repeat each measurement. To find the slowest
+part of **your own** server, run the [speed check](../performance-tuning.md#run-a-speed-check): it
+takes two minutes and is safe on a drive that you use. This suite is not.
 
-**Contents**
+| On 28 December 2026, before v2.3.0 | 1 CPU, 512 MB | 2 vCPU, 4 GB |
+| --- | --- | --- |
+| 100 people browsing: 95 % of the requests answered within | 14 ms | 7.3 ms |
+| Viewers of a 6 Mbps video without a stall | 40 | 120 |
+| 1 GiB from the server to Telegram, 11 bots | 22.5 s | 22.5 s |
+| Files lost after a restart during 100 uploads | 0 | 0 |
 
-- [Results](#results)
-- [How to read the results](#how-to-read-the-results)
-- [What is measured](#what-is-measured)
-- [Repeat the measurement](#repeat-the-measurement)
-- [Very large drives](#very-large-drives)
-- [Comparisons by hand](#comparisons-by-hand)
-- [Limits of these numbers](#limits-of-these-numbers)
+**On this page:** [Results](#results) · [How to read the results](#how-to-read-the-results) ·
+[What is measured](#what-is-measured) · [Repeat the measurement](#repeat-the-measurement) ·
+[Very large drives](#very-large-drives) · [Comparisons by hand](#comparisons-by-hand) ·
+[Limits of these numbers](#limits-of-these-numbers)
 
 ## Results
 
-This part is written by `python -m scripts.benchmark report` from the files in
-[`results/`](results/). Do not edit it by hand.
+`python -m scripts.benchmark report` writes this part from the files in [`results/`](results/).
+Do not edit it by hand.
 
 <!-- results:start -->
 
@@ -157,24 +158,20 @@ This part is written by `python -m scripts.benchmark report` from the files in
 
 ## How to read the results
 
-- **p50, p95, p99:** half of all requests, 95%, or 99% of them were at least this fast.
-  p95 shows what a person notices on a normal day.
-- **Ping:** a tiny request during the load. A high value means that the whole server
-  reacted late, not only the measured page.
-- **CPU % and memory:** the highest reading during the scenario. 100% means all assigned
-  CPU cores.
-- **Stalls:** how often a video ran out of data. A player keeps three seconds ready in
-  this test.
-- **Hardware:** the server has 2 vCPU and 4 GB. TGDrive may use only the **Cores** and
-  **Memory MiB** in the table. MongoDB runs beside it, outside of these limits.
-- **Cold and warm:** a cold read comes from Telegram. A warm read comes from the cache of
-  the server. With 20 jumps in one file, some cold ones land in a part that TGDrive has
-  already read ahead. p95 shows a jump that had to wait for Telegram.
-- **Lost, twice, wrong checksums:** these must always be 0.
-- **1 Mbps** is one million bits each second. 8 Mbps are about 1 MB each second.
+- **Lost, twice, wrong checksums** must always be 0.
+- **p50, p95, p99:** half, 95 % or 99 % of the requests were at least this fast. p95 is what a person
+  notices.
+- **Ping** is a tiny request during the load. If it is slow, the whole server was late.
+- **CPU % and memory** are the highest readings. 100 % means all cores that TGDrive may use.
+- **Stalls:** how often a video ran out of data, with three seconds kept ready.
+- **Cold** reads come from Telegram, **warm** ones from the server's cache. Some of the 20 cold jumps
+  land in a part that is loaded already, so look at p95 for a jump that waits for Telegram.
+- **Cores** and **Memory MiB** are what TGDrive may use of a server with 2 vCPU and 4 GB. MongoDB runs
+  beside it, outside of these limits.
+- **8 Mbps** are about 1 MB each second.
 
-Compare two runs only when the hardware, the number of accounts, the place of MongoDB and
-the options are equal. Repeat a run three times before you trust a difference below 20%.
+Compare two runs only with the same hardware, number of accounts, place of MongoDB and options.
+Repeat a run three times before you trust a difference below 20 %.
 
 ## What is measured
 
@@ -189,22 +186,16 @@ the options are equal. Repeat a run three times before you trust a difference be
 | `viewers` | 10, 40, 120 and 200 people watch the large file at 6 Mbps, each from another place |
 | `restart` | Files are sent, then the app restarts. Each accepted file must be there exactly once |
 
-The reference server has 2 vCPU and 4 GB memory, with MongoDB on the same server. The same
-scenarios also run with the app container limited to 1 CPU and 512 MB, and to 1 CPU and
-1 GB.
-
 ## Repeat the measurement
 
 > [!WARNING]
-> Use a separate test drive with its own bots, channel and database. The suite makes heavy
-> load and uploads several gigabytes to Telegram. Never use it on a server that belongs to
-> somebody else.
+> Use a separate test drive with its own bots, channel and database. The suite makes heavy load and
+> uploads several gigabytes to Telegram. Never run it on a server that belongs to somebody else.
 
 1. Install a [test drive with MongoDB on the same server](../setup.md#mongodb-on-the-same-server)
    from the source code of the version that you measure.
-2. The suite needs Python 3.12 or newer and no other packages. It can also run on a second
-   machine near the server.
-3. Run it from the source directory:
+2. Run the suite from the source directory, on the server or on a second machine near it. It needs
+   Python 3.12 or newer and no other packages:
 
    ~~~bash
    export TGDRIVE_BENCHMARK_PASSWORD='the password of the test drive'
@@ -215,7 +206,7 @@ scenarios also run with the app container limited to 1 CPU and 512 MB, and to 1 
      --output docs/benchmarks/results/2cpu-4gb.json
    ~~~
 
-4. Measure a restart separately, because it stops the app:
+3. Measure a restart separately, because it stops the app:
 
    ~~~bash
    python3 -m scripts.benchmark run --private-instance --scenarios restart \
@@ -225,36 +216,29 @@ scenarios also run with the app container limited to 1 CPU and 512 MB, and to 1 
      --output docs/benchmarks/results/2cpu-4gb-restart.json
    ~~~
 
-5. Write the tables of this page:
+4. Write the tables of this page: `python3 -m scripts.benchmark report`
 
-   ~~~bash
-   python3 -m scripts.benchmark report
-   ~~~
+- **Clean up:** the suite removes its folder `benchmark-…` at the end. If it was killed, delete that
+  folder yourself.
+- **Before you publish a result file,** read what you typed as `--label` and `--hardware`. The file
+  holds no addresses, account names, passwords or file names.
+- **Smaller runs:** `--scenarios people,catalog`, `--people`, `--viewers`, `--small-files`,
+  `--large-mib`, `--seconds`.
+- **A smaller server:** set `TGDRIVE_MEMORY_LIMIT=512m` in `.env`, and limit the CPU in a file
+  `compose.benchmark.yaml`:
 
-The suite puts everything into one folder called `benchmark-…` and removes it at the end.
-If it is killed, delete this folder yourself.
-
-A result file holds the label, revision and hardware that you typed, the number of accounts
-and files, and the measured values. It never holds addresses, account names, passwords or
-file names. Read `--label` and `--hardware` again before you publish a file.
-
-Choose single parts with `--scenarios people,catalog`, and smaller loads with `--people`,
-`--viewers`, `--small-files`, `--large-mib` and `--seconds`.
-
-To measure a small server, limit the app: set `TGDRIVE_MEMORY_LIMIT=512m` in `.env`, and
-add the CPU limit in a file `compose.benchmark.yaml`:
-
-~~~yaml
-services:
-    app:
-        cpus: 1
-~~~
+  ~~~yaml
+  services:
+      app:
+          cpus: 1
+  ~~~
 
 ## Very large drives
 
-Listings and searches are measured in drives with 10,000, 100,000 and 1,000,000 items. The
-rows are synthetic: they have names and sizes, but no bytes in Telegram. They only go into
-a database whose name starts with `tgdrive_benchmark`.
+This measures listings and searches with 10,000, 100,000 or 1,000,000 items that have names and
+sizes, but no bytes in Telegram. **Never restore a backup of such a drive into a real one.** The
+command works only in a database whose name starts with `tgdrive_benchmark`, and refuses one with
+real files or one that a running app uses.
 
 1. Give the test drive such a database in `compose.benchmark.yaml`:
 
@@ -297,16 +281,11 @@ a database whose name starts with `tgdrive_benchmark`.
 Stop the app before the next `grow`, which replaces the earlier rows. `shrink` in place of
 `grow 100000` removes them.
 
-The command refuses a database with another name, one that a running app uses, and one with
-real files. A drive with synthetic rows is only for this test. Do not restore its backups
-into a real drive.
-
 ## Comparisons by hand
 
-Some questions need another setup for each run. Fill in these tables from the result files.
-Cells with “not measured” are open.
+These need another setup for each run, so they are filled in by hand from the result files.
 
-**Number of bots.** Run `large,seeks,viewers` with 1, 2 and 10 bots on the same server.
+**Number of bots.** `large,seeks,viewers` with 1, 2 and 10 bots on the same server.
 
 | Bots | Whole upload Mbps | Cold download Mbps | Cold seek p95 ms | Stalls with 40 viewers |
 | --- | --- | --- | --- | --- |
@@ -314,17 +293,22 @@ Cells with “not measured” are open.
 | 2 | 143.5 | 261.6 | 64.7 | 31 |
 | 10 | 183.0 | 686.1 | 73.2 | 0 |
 
-**MongoDB on the same server or in another region.** Run `people,catalog,changes` twice.
+**MongoDB on the same server or in another region.** `people,catalog,changes`, 28 December 2026,
+1 CPU and 1 GB.
 
 | MongoDB | Listing p95 ms | Search p95 ms | Change p95 ms | 100 people p95 ms |
 | --- | --- | --- | --- | --- |
-| Same server | 2.5 | 1.6 | 12.4 | 7.3 |
-| Atlas, other region | not measured | not measured | not measured | not measured |
+| Same server | 2.5 | 1.6 | 12.3 | 7.8 |
+| 40 ms away (simulated) | 43.8 | 43.2 | 294.6 | 87.2 |
 
-**Version 2.2 and 2.3.** Measured on 28 December 2026 with one bot on a container with
-2 CPUs and 2 GB. Version 2.3 ran on the same drive right after the update. The drive had
-about 1,050 items, 990 of them in the measured folder. Folders and search were measured
-20 times. The large file had 1 GiB.
+The distance was simulated by delaying each packet to MongoDB. The listing is a folder with 12 items,
+and the change moves a folder to Trash. With 300 people the drive still answered 408 instead of 442
+requests per second. A real Atlas cluster can be slower: it is shared, and encrypted connections cost
+more.
+
+**Version 2.2 and 2.3.** 28 December 2026, one bot, 2 CPUs and 2 GB, the same drive before and right
+after the update. About 1,050 items, 990 of them in the measured folder; folders and search 20 times,
+each speed once with a file of 1 GiB, load from the same server.
 
 | | 2.2 | 2.3 |
 | --- | --- | --- |
@@ -336,31 +320,26 @@ about 1,050 items, 990 of them in the measured folder. Folders and search were m
 | Cold download | 124 Mbps | 141 Mbps |
 | Warm download | 1,067 Mbps | 998 Mbps |
 
-Version 2.2 is faster at small folders because it keeps the whole drive in memory and looks
-through every item for each page. Version 2.3 asks MongoDB for one page, so its memory use
-and speed do not depend on the [size of the drive](#very-large-drives).
-Each speed is one run, and the load came from the same server.
+2.2 opens small folders faster because it keeps the whole drive in memory and looks through every item
+for each page. 2.3 asks MongoDB for one page, so its memory and speed do not depend on the
+[size of the drive](#very-large-drives).
 
-**Import through the bot, with and without temporary copies.** Encryption is on and at
-least two storage accounts are healthy.
+**Import through the bot, with and without temporary copies.** Not measured yet. If the copies do not
+make the whole import at least 25 % faster, the setting that keeps them out becomes the default.
 
-1. Send the same file of 1 GiB or more to the main bot.
-2. Take the times from [Transfers](../guides/transfers.md) and note every Telegram wait.
-3. Turn on **Keep unencrypted copies out of the storage channel** and send it again.
-4. Alternate between both settings until each one has at least three runs. Use the median.
+1. With encryption on and two or more healthy storage accounts, send a file of 1 GiB or more to the
+   Main Bot. Take the times from [Transfers](../guides/transfers.md) and note every Telegram wait.
+2. Turn on **Keep unencrypted copies out of the storage channel** and send it again.
+3. Alternate until each setting has three runs, and use the median.
 
 | Setting | Runs | Whole import s | Receiving s | Uploading s | Telegram waits |
 | --- | --- | --- | --- | --- | --- |
 | Temporary copies allowed | not measured | not measured | not measured | not measured | not measured |
 | Kept out of the channel | not measured | not measured | not measured | not measured | not measured |
 
-If temporary copies do not make the whole import at least 25% faster, the setting that
-keeps them out becomes the default.
-
 ## Limits of these numbers
 
-- The load often comes from the same server. It then takes a part of the CPU, which a real
-  visitor would not. The table says where the load came from.
-- Telegram decides how fast an account may work. The same test can differ from day to day.
-- Drawing the page in the browser, browser upload speed at home, and HTTP/2 or HTTP/3 of a
-  reverse proxy are not part of the suite.
+- Load from the same server takes a part of its CPU, which a real visitor would not. The first table
+  says where the load came from.
+- Telegram decides how fast an account may work, so the same test differs from day to day.
+- Not included: drawing the page, the upload speed at home, and HTTP/2 or HTTP/3 of a proxy.

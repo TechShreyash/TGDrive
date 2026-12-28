@@ -5,6 +5,11 @@
 These formats describe v2.3. For v2.2.0, see the
 [tagged file previews](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/usage.md#open-preview-and-download).
 
+**On this page:** [File previews](#file-previews) ·
+[TAR, 7z and RAR without extraction](#tar-7z-and-rar-without-extraction) ·
+[Video and audio codecs](#video-and-audio-codecs) · [Archive extraction](#archive-extraction) ·
+[Torrents and magnet links](#torrents-and-magnet-links)
+
 ## File previews
 
 Download any stored file in its original format. Use the browser preview to

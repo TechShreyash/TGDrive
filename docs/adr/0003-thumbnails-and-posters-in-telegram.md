@@ -19,3 +19,7 @@ Every file is encrypted before upload, so Telegram's built-in message thumbnail 
 - Bot-mode uploads with encryption off skip local staging and never download just for previews; they use Telegram's own thumbnail until manual regeneration.
 - Bots can't delete replaced documents, so forced regeneration only changes which document the catalog points to.
 - Old v2.2 files without stored previews show their existing disk cache or an icon/timestamp until manual regeneration is run once.
+
+## Update: the disk cache grows with the disk
+
+The preview cache is no longer fixed at 512 MiB. It takes 1% of the disk, at least 512 MiB and at most 8 GiB (`preview_disk_bytes` in `tgdrive/core/sizing.py`).

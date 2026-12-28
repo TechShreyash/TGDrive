@@ -2,13 +2,28 @@
 
 [← Docs home](../README.md) · [Upload files](upload.md) · [Share files](share.md)
 
-[📁 Organize](#browse-and-organize) · [▶️ Preview and download](#open-preview-and-download) · [📦 Archives](#create-zips-and-extract-archives) · [🗑️ Trash](#trash-and-permanent-deletion)
+Find your files, open them in the browser, and keep them in order.
+
+**On this page**
+
+- [Browse and organize](#browse-and-organize)
+  - [What a copy keeps](#what-a-copy-keeps)
+  - [Search](#search)
+- [Open, preview, and download](#open-preview-and-download)
+  - [Go to the next file](#go-to-the-next-file)
+  - [Look closely at a picture](#look-closely-at-a-picture)
+  - [Read a PDF](#read-a-pdf)
+  - [Open one file from an archive](#open-one-file-from-an-archive)
+  - [Resume playback or reading](#resume-playback-or-reading)
+  - [Video won't start or keeps buffering](#video-wont-start-or-keeps-buffering)
+- [Create ZIPs and extract archives](#create-zips-and-extract-archives)
+- [Trash and permanent deletion](#trash-and-permanent-deletion)
 
 ## Browse and organize
 
 Open **My Files**. Use **List** to compare names, dates, and sizes, or **Grid** to see thumbnails. Double-click a file to open it. On a touchscreen, tap it once. Inside a nested folder, choose the arrow button beside the folder title (**Back to** `<folder>`) to open its parent folder.
 
-Open **⋯** next to a file or folder for actions like **Rename**, **Move**, or **Share Link**.
+Open **⋯** next to a file or folder for actions like **Rename**, **Move**, **Copy**, or **Share Link**.
 
 ![The menu of an archive in My Files, with download, organize, extract and share actions](../assets/guides/file-actions.jpg)
 
@@ -18,8 +33,9 @@ Open **⋯** next to a file or folder for actions like **Rename**, **Move**, or 
 
 | To… | Do this |
 | --- | --- |
-| Make a folder | **New → New Folder**. In **Move** or the **Bot imports** folder picker, you can also create a subfolder inline with **New Folder** without leaving the picker. |
+| Make a folder | **New → New Folder**. In **Move**, **Copy** or the **Bot imports** folder picker, you can also create a subfolder inline with **New Folder** without leaving the picker. |
 | Move items | Choose **Move**, pick a destination, then choose **Move Here**. A long folder list has a filter above it. TGDrive asks first if a link to the destination folder, or a folder above it, would give people access they don't already have. |
+| Copy items | Choose **Copy**, pick a destination, then choose **Copy Here**. [What a copy keeps](#what-a-copy-keeps) |
 | Find something you just used | Open **Recent**. From the file menu, choose **Show in Folder** to see where it is. |
 | Keep something handy | Choose **Add to Starred**. Find it in **Starred** in the sidebar. |
 
@@ -54,6 +70,18 @@ In a shared folder, you can move, find and open items.
 
 </details>
 
+### What a copy keeps
+
+- **Copies use no extra space in Telegram.** Even a big video is copied in moments.
+  My Files still counts the size of every copy.
+- **They stand on their own.** Rename, replace or delete the original, even permanently,
+  and the copy still opens. The reverse is true as well.
+- **A copy is not a backup.** If the file is lost in Telegram itself, the copies are lost
+  too. For a real second copy, [add a backup channel](../backup-recovery.md#add-a-backup-channel).
+- **Links and stars stay with the original.** But a copy inside a shared folder opens with
+  that folder's link, so TGDrive asks you first.
+- **Nothing is overwritten.** If the name is taken, the copy becomes `Plan (1).pdf`.
+
 ### Search
 
 1. In **My Files**, click the search box or press **/**. On a phone, tap the search icon.
@@ -70,7 +98,7 @@ If a file does not open, the viewer says why:
 
 - **Telegram or your connection is unavailable.** Choose **Try again**, or **Download**.
 - **Your browser or device can't show the file.** Choose **Download** and open it in another app.
-- **The file is missing from Telegram.** Restore it from a [channel backup](../backup-recovery.md), or upload it again. Visitors only see that the file is unavailable.
+- **The file is missing from Telegram.** Upload it again. No backup can bring back one file; only a [backup channel](../operations.md#if-someone-changed-the-telegram-channel) can rebuild the whole drive. Visitors only see that the file is unavailable.
 - **A share link ended or needs a password.** Ask the owner for a new link, or enter the password.
 
 ### Go to the next file
@@ -110,6 +138,8 @@ To change password protection, choose **PDF password** from the file menu. TGDri
 ### Open one file from an archive
 
 Open a ZIP, TAR, 7z, or RAR to see its folders and files. The archive stays as it is, and nothing is added to your drive.
+
+![A ZIP open in the viewer, with two folders, two files and a download button for each file](../assets/archive-viewer.jpg)
 
 - **Look at a file.** Choose its name. This works for pictures up to 32 MiB and for text, which shows its first 256 KB. A web page or an SVG picture opens as text, so it can't run anything.
 - **Save a file.** Choose the download button in its row.

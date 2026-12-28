@@ -12,8 +12,8 @@ reach Logs even in the recovery shell.
 ## How to get to it (user POV)
 
 - Sign in and choose **Logs** in the sidebar. On mobile open **Toggle Navigation** first.
-- Use **Search logs**, **Problems only**, and **Refresh** on the Logs page.
-- Choose **Details** in a row for technical data and **Copy Support Details**.
+- Use **Search logs**, **Problems**, and **Refresh** on the Logs page.
+- Choose a row (its button is named **Details**) for technical data and **Copy Support Details**.
 - In recovery, choose **Logs** from owner navigation or open `/?view=logs` as the owner.
 
 ## Driving it with Playwright

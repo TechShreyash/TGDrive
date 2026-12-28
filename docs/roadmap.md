@@ -1,85 +1,75 @@
 # Status and roadmap
 
-[Docs home](README.md) · [Architecture](architecture.md) · [Development](development.md)
+[Docs home](README.md) · [What's new in v2.3](whats-new.md) · [Architecture](architecture.md)
 
-TGDrive is a single-owner, self-hosted drive. This page separates available
-features from remaining validation and known limits.
+TGDrive is a drive for one owner on one server. Here is what was tested, what is still open, and
+what it can't do. What it can do is in the [gallery](showcase.md) and the [guides](README.md#use-tgdrive).
 
-[See the available interface and workflows](showcase.md); the recordings are
-illustrative and do not certify the validation still listed below.
+**On this page:** [Before public release](#before-public-release) ·
+[Known correctness and recovery gaps](#known-correctness-and-recovery-gaps) ·
+[Next improvements](#next-improvements)
 
-## What works now
-
-| Available | Learn more |
-| --- | --- |
-| Resumable file/folder uploads, automatic splitting, Trash and transfer history | [Uploads](guides/upload.md) · [Transfers](guides/transfers.md#transfer-history) |
-| Direct URLs, torrent/magnet imports with nested folders, and Telegram bot uploads | [URLs](guides/import.md#import-from-a-url) · [Torrents](guides/import.md#import-a-torrent-or-magnet-link) · [Bot](guides/import.md#upload-through-your-telegram-bot) |
-| Background ZIP creation and ZIP/7z/RAR/TAR/compressed-file extraction | [Archives](guides/files.md#create-zips-and-extract-archives) |
-| Video and audio Continue with cross-device owner positions, local anonymous positions, and video track/subtitle menus, chapters and seek previews | [Player](guides/files.md#open-preview-and-download) |
-| Photos, PDFs and text | [Previews](guides/files.md#open-preview-and-download) · [PDF reader](guides/files.md#read-a-pdf) |
-| Scoped read-only share links and embeddable file/folder viewers | [Sharing](guides/share.md#share-and-revoke) · [Embeds](guides/share.md#embed-a-file-or-folder-in-a-website) |
-| WebDAV for rclone and file managers, with app passwords | [Computer access](guides/webdav.md) |
-| Preloads, monitoring, a speed check, owner Logs and multiple Telegram accounts | [Performance](performance.md) · [Speed check](performance-tuning.md#run-a-speed-check) · [Logs](guides/transfers.md#read-logs) · [Configuration](configuration.md) |
-| MongoDB persistence, encrypted backups derived from `ENCRYPTION_KEY`, database restore and optional independent-channel recovery | [Backup & recovery](backup-recovery.md) |
-| Encrypted new uploads with legacy plaintext reads | [Encryption coverage](reference.md#stored-file-encryption) |
-| Indexed folder cursor pages and server-side sort/type filters | [Browse](guides/files.md#browse-and-organize) · [API](api.md#listing-and-metadata) |
-
-Available features still have [configured limits](configuration.md) and are not
-certified for every device or network.
+<a name="what-works-now"></a>
 
 ## Before public release
 
-Use the [release procedure](release.md) against the exact commit (and extracted
-archive if offering custom source assets). Publication is a separate maintainer
-action. Remaining live validation:
+v2.3 is not published yet. [How a release is made](release.md)
 
-- [ ] Fresh laptop and hosted installs, persistent volumes, stop/start and recovery.
-- [ ] Live recovery: empty MongoDB one-click restore, replacement main channel, revoked bot access, wrong `ENCRYPTION_KEY` and interrupted activation.
-- [ ] Historical-image/dependency and live recovery coverage for tagged v2.2
-  archives followed by schema-4 upgrade; retain rollback material until a new
-  restore point verifies.
-- [ ] Backup pin denial, permission repair and restart; confirm that the intended
-  restore point is discoverable with MongoDB gone and explicit owner credentials.
-- [ ] Live encryption: streaming/seeking encrypted parts, encrypted Bot Import, and the encryption toggle.
-- [ ] Coolify DNS/TLS, trusted forwarding and isolation of the direct app port.
-- [ ] Prolonged multi-account outages and interrupted Telegram sends.
-- [ ] Actual Premium speed, broader devices/codecs, ARM and hosting platforms.
-- [ ] Verify the private vulnerability-reporting entry point before announcing a
-  release. Confirm the published image's architectures, source revision and
-  public registry access.
+Checked in December 2026 with builds of v2.3, on a rented server with real Telegram accounts:
+
+| Checked | Result |
+| --- | --- |
+| Update from v2.0.0, v2.1.0 and v2.2.0, with three forced stops each | All 310 items of the test drive kept |
+| Update between v2.3 builds with six forced stops, and going back | All 1,050 items kept |
+| **Restore drive** into an empty MongoDB | All 1,043 items restored |
+| Start with a wrong `ENCRYPTION_KEY` | TGDrive names the key as the reason and changes nothing. With the original key, it finds the backup |
+| Restart while 100 accepted files wait for Telegram | [Each file stored once](benchmarks/README.md#restart-during-uploads) |
+| Upload and download of an encrypted 1 GiB file, and jumps inside it | [Checksums equal](benchmarks/README.md#large-download), [no errors](benchmarks/README.md#seeking-first-byte) |
+| WebDAV with rclone, copying, syncing and mounting | 16 of 16 checks passed |
+| Hosting and updates with Coolify, and HTTPS through a proxy on the same server | Work; the data was kept |
+
+Still to check with real accounts and devices:
+
+- [ ] Fresh installs from the release commit on Windows, macOS and Linux, and on a server.
+- [ ] Restore a v2.2 backup file into this version, also on a server with 512 MB.
+- [ ] Recovery on real Telegram: a replacement main channel, revoked bot access, and a stop
+  during the activation of a restore.
+- [ ] Denied pin permission on real Telegram, then its repair and a restart. The intended
+  restore point must be found with MongoDB gone.
+- [ ] Encrypted Bot Imports of real chats, the encryption switch, and the
+  [speed with and without temporary copies](benchmarks/README.md#comparisons-by-hand).
+- [ ] An outage of several Telegram accounts for at least 30 minutes.
+- [ ] WebDAV from real Windows and macOS computers.
+- [ ] [Physical phones and Safari](release.md#owner-run-device-checklist), and
+  [playback on real devices](release.md#playback-preview-and-archive-checks).
+- [ ] The app port of a hosted drive can't be reached from outside.
+- [ ] Speed with a Premium account, ARM servers and other hosting platforms. The images for
+  ARM64 are built and started in CI, but not tested on an ARM server with a real drive.
+- [ ] Published image: architectures, source revision and access without an account.
 
 ## Known correctness and recovery gaps
 
 | Area | Current limit |
 | --- | --- |
-| Authentication | Password-only owner login; no MFA/passkeys, idle session timeout or fresh reauthentication for sensitive settings/backup downloads. Login throttling is process-local. |
-| Credentials | Removing or replacing an account waits for pending transfers that may need it. |
-| Plaintext bot copies | Encryption-off copies have no automatic durable reconciliation after an uncertain catalog commit; check the drive before resending. Encrypted imports use the upload job pipeline. |
-| History | Compaction must preserve unresolved effects and retry identities. |
-| Large folders and search | Cursor pages avoid deep offset scans, but counts still cost work. Search ranks a bounded candidate set, not every match in an arbitrarily large drive. |
-| Large-catalog recovery | Current V2 uses disk staging and bounded records. Complete-pipeline small-host validation remains provisional; transport, record/complexity, disk and database limits still apply. See [recovery limits](backup-recovery.md#how-backups-work). |
-| Encryption | Legacy/plaintext copies stay readable without payload decryption; partial ranges have no authenticated block tag. Local plaintext staging and the trusted host remain outside payload encryption. |
-| Direct API clients | Some request mappings are process-local and error formats vary; follow the [documented API contracts](api.md). |
-| Storage channel changes | Require verified channel recovery; editing an ID does not move files. |
-| Intentional fresh starts | In-place reset is unavailable. Use a fresh dedicated database/channel and preserve the old drive; see [the procedure](backup-recovery.md#start-a-new-drive). |
+| Sign-in | One password. No second factor, no sign-out after idle time, and no new password prompt before you change settings or download a backup. A restart resets the count of wrong passwords |
+| Accounts | You can't remove, turn off or switch an account while transfers are pending or failed. Finish or cancel them first. Adding an account, or a new token for the same one, always works |
+| Bot imports without encryption | If the database does not confirm a saved file, TGDrive can't tell what happened. Look into the drive before you send the file again. Encrypted imports settle this by themselves |
+| Very large folders and searches | The first look into a very large folder takes longer, because TGDrive counts its items. A search ranks at most 1,000 matches |
+| Recovery of a very large drive | Tested only up to about 1,000 items with real Telegram. Disk space, record sizes and the database set [limits](backup-recovery.md#how-backups-work) |
+| Encryption | Files from v2.2 stay readable without a key in Telegram. A changed byte in a partial read is not detected. The server's own disk and memory are not protected. [Details](reference.md#stored-file-encryption) |
+| Your own programs | Some answers and repeat protections last only until a restart, and errors have several formats. [What you can rely on](api.md) |
+| Another storage channel | A new channel ID does not move files. It needs a [recovery](backup-recovery.md) |
+| Emptying a drive | There is no button. [Start a new drive](backup-recovery.md#start-a-new-drive) instead |
 
-See [Troubleshooting](operations.md#troubleshooting) for current recovery actions.
-
-<details>
-<summary>Next improvements and scope</summary>
+Something does not work now? [Troubleshooting](operations.md#troubleshooting)
 
 ## Next improvements
 
-Prioritize integrity, recovery and understandable status:
+- More devices, video formats and readers, checked on real hardware.
+- Empty folders in browser uploads, and clearer help for an emergency restore.
+- Several devices of one owner that change things at the same time.
+- An export of all files, and real modification dates, if somebody needs them.
 
-- Broader device/codec/reader coverage; first-frame and seek measurements.
-- Empty-directory uploads and clearer emergency restore guidance.
-- Broader real-device coverage for shared-owner sessions and simultaneous changes.
-- Consider an independent media export and real modification timestamps when a
-  concrete recovery or browsing need justifies them.
+<a name="outside-the-current-scope"></a>
 
-## Outside the current scope
-
-Multi-user accounts, teams, tenant permissions and clustered workers.
-
-</details>
+**Not planned:** several users, teams, separate drives in one installation, and several workers.

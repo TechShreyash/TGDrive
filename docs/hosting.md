@@ -1,6 +1,13 @@
 # Run TGDrive on your computer or a server
 
-[Docs home](README.md) · [Install TGDrive](setup.md)
+[Docs home](README.md) · [Good to know](good-to-know.md) · [Install TGDrive](setup.md)
+
+**A small server is enough:** 1 CPU, 1 GB of memory and a 20 GB SSD for one person. More
+important than a fast processor is that [MongoDB is close](performance-tuning.md#database-distance).
+
+**On this page:** [Local computer or server](#local-computer-or-server) ·
+[Choose a server size](#choose-a-server-size) ·
+[Keep control of your drive](#keep-control-of-your-drive)
 
 <a name="run-tgdrive-locally-or-on-a-server"></a>
 
@@ -8,67 +15,39 @@
 
 | If you want to… | Choose |
 | --- | --- |
-| Try TGDrive on the computer you use now | [Local setup](setup.md#before-you-start). The default address is `http://127.0.0.1:8000`. |
-| Reach your drive while your computer is off, or share files with other people | [Server setup](setup.md#hosting-beyond-your-machine) with a reachable HTTPS address. |
+| Try TGDrive, or use it only on this computer | [Your computer](setup.md#4-start-locally). It opens at `http://127.0.0.1:8000` |
+| Open your drive from a phone or another place, or share files | [A server](setup.md#hosting-beyond-your-machine) with an HTTPS address |
 
-TGDrive needs to stay running with access to Telegram and MongoDB for transfers
-and share links to work.
+The drive and all share links work only while TGDrive runs. When your computer sleeps, they
+stop. Your files stay in Telegram.
 
-## What you prepare
-
-The [setup guide](setup.md) walks through Docker Compose, a MongoDB database,
-and a Telegram bot and private channel.
+<a name="what-you-prepare"></a>
 
 ## Choose a server size
 
 | Server | Works well | Slower or limited |
 | --- | --- | --- |
-| **Small**: 1 core, 1 GB, 20 GB SSD. 512 MB is enough for TGDrive alone, with [MongoDB Atlas](setup.md#mongodb-atlas). | Browsing, uploads and downloads, and one or two videos at a time | Previews, archives and torrents run one at a time and wait for free memory. PNG and HEIC pictures of about 48 megapixels keep their icon, and very large archives can fail with a message. |
+| **Small**: 1 core, 1 GB, 20 GB SSD. 512 MB is enough with [MongoDB Atlas](setup.md#mongodb-atlas) | Browsing, uploads and downloads, and one or two videos at a time | Previews, archives and torrents run one at a time. Pictures of about 48 megapixels in PNG or HEIC get no thumbnail, and very large archives can fail with a message |
 | **Normal**: 2 cores, 4 GB, 40 GB SSD | Everything for one person or a family, with [MongoDB on the same server](setup.md#mongodb-on-the-same-server) | Dozens of new viewers at once, or many archives |
-| **Large**: 8 or more cores, 16 GB or more, 200 GB SSD or more | Many viewers, long import queues, large torrents | Telegram's limits for each account. [Add storage bots](setup.md#additional-bots-and-premium-accounts). |
+| **Large**: 8 or more cores, 16 GB or more, 200 GB SSD or more | Many viewers, long import queues, large torrents | Telegram's limits for each account. [Add bots](setup.md#additional-bots-and-premium-accounts) |
 
-These are starting points, not promises: test your own work.
+<a name="capacity-and-practical-limits"></a>
 
-**You do not need to tune anything.** TGDrive measures the CPU cores and memory that it
-may use, including container limits, and chooses its own sizes. The server log names them
-at startup, and **Performance → Tuning** shows them with what holds work back now.
-[Exact sizes](performance.md#sizes-for-your-server).
+**The disk** does not hold your files, but each upload waits there until Telegram has it.
+[A 40 GB file needs a large disk](configuration.md#transfer-limits).
 
-Recommended settings:
-
-- **Small:** give the server [1 GB of swap space](setup.md#docker-compose-on-a-server) and
-  use a [ready-made image](setup.md#use-a-ready-made-image) instead of building there.
-  Leave **Concurrent transfers** on **Automatic**.
-- **Normal:** none.
-- **Large:** raise **Media disk cache** above 100 GiB if many people watch the same files.
-
-By default, TGDrive leaves about a third of the memory to MongoDB and other programs. To
-give it a fixed amount, set `TGDRIVE_MEMORY_LIMIT` in `.env`, for example `2g`, and repeat
-your `up -d` command. TGDrive then uses up to 90% of that amount. `MONGODB_MEMORY_LIMIT`
-does the same for the MongoDB container.
-
-The disk holds uploads and imports until Telegram has them, plus the cache. Your files
-themselves are in Telegram.
-
-**Place MongoDB close to TGDrive.** This affects the speed of the app more than a faster
-processor does. [Database distance](performance-tuning.md#database-distance).
-
-## Capacity and practical limits
-
-Size the server for the work it does. Uploads and imports need temporary disk
-space, and streaming and downloads use the server's network connection.
-[Choose capacity and diagnose slow transfers](performance-tuning.md) ·
-[Check storage and upload limits](reference.md#file-capacity-staging-and-work-limits)
+**You do not need to tune anything.** TGDrive measures the processor and the memory and
+chooses its own limits. On a small server, add
+[1 GB of swap space](setup.md#docker-compose-on-a-server) and use a
+[ready-made image](setup.md#use-a-ready-made-image). On a large one, raise **Media disk cache**
+above 100 GiB if many people watch the same files. To limit TGDrive, see
+[Docker limits](configuration.md#cap-tgdrive-with-docker-limits).
 
 ## Keep control of your drive
 
-Keep the deployment configuration, your original encryption key, and a
-confirmed backup somewhere you can reach if the server is lost. Run TGDrive on
-a host you trust with access to your files.
-[Save the recovery material](backup-recovery.md#save-off-host-recovery-material) ·
-[Move to another host](operations.md#move-to-another-host)
+The server can read your files and holds your encryption key, so use one that you trust.
+Before anything happens to it, [save what you need](backup-recovery.md#what-to-save-outside-your-server).
+You can then [move to another server](operations.md#move-to-another-host) without uploading
+anything again.
 
-## Help improve TGDrive
-
-[Ask a question or share feedback](https://t.me/TechZBots_Support) ·
-[Contribute to TGDrive](../CONTRIBUTING.md)
+<a name="help-improve-tgdrive"></a>

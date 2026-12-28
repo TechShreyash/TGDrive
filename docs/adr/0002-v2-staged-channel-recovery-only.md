@@ -11,3 +11,7 @@ Channel recovery and activation drop support for V1 inline catalog and database 
 
 - `ReplicaJournal` stores metadata-only presence and phase fields so admission checks do not parse full recovery chunks.
 - Pre-2.3 inline recovery kits must use tagged `v2.2.0` as documented in [backup and recovery](../backup-recovery.md) or re-inspect a fresh V2 snapshot.
+
+## Update: backups from 2.0 to 2.2 open directly
+
+The current version reads recovery files of 2.0, 2.1 and 2.2 with their original key and converts them to the staged V2 format first ([steps](../backup-recovery.md#upgrade-or-restore-an-older-drive)). The tagged `v2.2.0` is no longer needed for them. One staged recovery path remains.

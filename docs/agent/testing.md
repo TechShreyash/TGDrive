@@ -8,32 +8,47 @@ To drive a user journey and capture browser proof, use
 
 ## Pick the checks
 
-Start from the issue's acceptance criteria. Locate the owning code and tests in
-the [repository map](../development.md#repository-map-and-test-map) and pick the
-matching commands from the canonical check matrix in
-[validation commands](../development.md#validation-commands).
+Find the owning code and tests in the
+[repository map](../development.md#repository-map-and-test-map) and the commands for a
+risky area in [validation commands](../development.md#validation-commands).
 
-- **Inner loop:** run `bash scripts/check.sh fast` (Ruff, changed-file Pyright,
-  `oxlint`, `tsc`, Prettier) plus targeted `pytest` / `vitest` files.
-- **Final candidate or merged batch:** run `bash scripts/check.sh full`, plus
-  heavy suites (`with-test-mongo.sh` and `TGDRIVE_E2E=1` Chromium) once on the
-  final revision.
-- **Transfer, playback, or recovery changes:** read
-  [architecture contracts](../architecture.md#the-short-version) and cover both
-  success and failure paths.
-- **Docs or release artifacts:** follow
-  [docs and media checks](../verify.md#check-docs-and-media) or
-  [release verification](../release.md).
+- **While you work:** `bash scripts/check.sh fast` and single test files.
+- **Once, on the final revision:** `bash scripts/check.sh full`. With Docker it includes
+  the MongoDB tests. Add the [Chromium tests](../../tests/AGENTS.md#browser-tests) of the
+  areas you changed.
+- **Transfers, playback or recovery:** test success, retry, cancellation and restart.
+- **Docs:** [docs and media checks](../verify.md#check-docs-and-media).
+- **Releases:** [release verification](../release.md).
 
-Run static checks and isolated tests directly from the checkout; run live
-TGDrive checks only on an owner-approved hosted or isolated deployment.
+Run live TGDrive checks only on an owner-approved hosted or isolated deployment.
+
+## Read a CI failure
+
+~~~bash
+gh run list --workflow ci.yml --branch dev -L 5
+gh run view <run> --json jobs --jq '.jobs[] | [.databaseId, .conclusion, .name] | @tsv'
+gh api repos/TechShreyash/TGDrive/actions/jobs/<job>/logs | grep -A20 'short test summary'
+~~~
+
+`gh run view --log-failed` prints nothing with `gh` 2.46.
+
+Every Chromium job uploads its traces. Pull requests and pushes to `dev` use part
+`0`; manual runs and tags use `1` to `6`, the number in the job's name. One part can have
+400 MB, and GitHub keeps it for 14 days.
+
+~~~bash
+gh run download <run> -n chromium-e2e-evidence-0 -D cache/browser-e2e/ci
+uv run --frozen --group e2e playwright show-trace cache/browser-e2e/ci/<test>.zip
+~~~
+
+Tests that ran because of the changed files are in `cache/browser-e2e/ci/focused/`.
 
 ## What to test automatically vs. with humans
 
-- **Write automated tests only for deterministic logic:** state machines,
+- **Write automated tests for deterministic logic:** state machines,
   cache eviction, validation, request queues, UI interactions, and real local
-  decoder smoke checks (e.g., `ffmpeg` / `pdftoppm`). Keep existing CI green.
-- **Skip new fake-Telegram transport tests and synthetic E2E runs** that try to
+  decoder smoke checks (e.g., `ffmpeg` / `pdftoppm`).
+- **Write no fake-Telegram transport tests or Chromium runs** that try to
   simulate real Telegram rate limits, large real-world media, or mobile/browser
   feel—mocks give false confidence there.
 - **Hand off real-world validation to humans:** after a spec is implemented,
@@ -69,17 +84,13 @@ server logs ([where to read logs](../operations.md#read-useful-logs)).
 ## Maintainer: verify a merged batch
 
 1. Assign one integrating agent to land completed worktrees into the `dev`
-   candidate and coordinate push approval. Serialize heavy Chromium runs, full
-   backend suites, and container builds on shared test hosts.
+   candidate under the [push rules](../../AGENTS.md#owner-approval-rules).
+   Serialize heavy Chromium runs, full backend suites, and container builds on
+   shared test hosts.
 2. Run affected acceptance checks on the merged revision, including workflows
-   spanning multiple tickets in the batch. When Python source or Python tests
-   (including fixtures) changed, run the pinned [CI](../../.github/workflows/ci.yml)
-   Pyright command from the merged checkout before pushing:
-
-   ~~~bash
-   uv run --frozen --all-groups pyright
-   ~~~
-
+   spanning multiple tickets in the batch. When Python files changed, run
+   `uv run --frozen --all-groups pyright` on the merged checkout before pushing:
+   `check.sh fast` does not check committed files.
 3. Record the tested commit, verified deployment revision (for hosted checks),
    environment, exact commands or test IDs, and status (`passed`, `failed`,
    `collected only`, `skipped`, or `pending` with reason). Keep screenshots,

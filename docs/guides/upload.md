@@ -1,43 +1,56 @@
 # Upload files or folders
 
-[← Docs home](../README.md) · [Import from Telegram, a URL, or a torrent](import.md)
+[← Docs home](../README.md) · [Import from Telegram, a URL, or a torrent](import.md) · [Transfers](transfers.md) · [Good to know](../good-to-know.md#uploads)
 
-1. Open the destination folder in **My Files**.
-2. Choose **New → Upload Files** or **New → Upload Folder**. You can also drag files, or one folder, into the file area.
-3. For a folder, review the upload summary and confirm.
-4. In **Transfers**, wait for **Completed**. Your files appear in **My Files**.
+1. Open a folder in **My Files**.
+2. Choose **New → Upload Files** or **New → Upload Folder**, or drag files or one folder into
+   the list.
+3. For a folder, check the summary and confirm.
+4. In **Transfers**, wait for **Completed**. If a folder says **Finished**, open it to see if
+   files failed.
 
 ![The New menu with Upload Files and Upload Folder at the top](../assets/guides/upload-menu.jpg)
 
-> [!TIP]
-> Keep your originals until **Completed**. If a folder says **Finished**, expand it to check for failed or cancelled files.
-
 ## Can I close the tab?
 
-Keep it open until **Transfers** says **You can close this tab**. TGDrive needs to stay running to finish the upload. If the server already has some of your files but others are still sending, **Transfers** keeps showing **Keep this tab open** until it has them all. When a search hides the files still sending, the message reads **Keep this tab open for other uploads**.
+Yes, when **Transfers** says **You can close this tab**. Your server then has the whole file and
+sends it to Telegram without you. Before that, the file comes from your browser, and closing the
+tab stops it. Go by this message, not by a bar at 100 %.
 
 ![A running upload in Transfers with You can close this tab above it](../assets/guides/upload-progress.jpg)
 
+The server must keep running until **Completed**. Keep your originals until then.
+
 ## Recover an interrupted upload
 
-- **Connection dropped.** Keep the tab open. TGDrive pauses every upload, says so in **Transfers**, and continues by itself when the connection is back.
-- **Session ended.** Sign in again in the same tab. Uploads continue without choosing the files again.
-- **File changed.** If a file was edited or moved while it was uploading, choose it again, or cancel and upload the new version.
-- **Browser closed.** Open the existing upload in **Transfers**. Choose **Retry** if offered, or use **Choose Files**, **Choose Folder**, or **Choose File** to select the same originals. TGDrive checks which bytes it already has.
-- **TGDrive restarted.** Files that TGDrive had received completely continue by themselves. Files that this tab is still sending wait for TGDrive and then continue where they stopped. If TGDrive lost the bytes it had, this tab sends the file again from the beginning, up to three times; after that, choose **Retry**. If a closed tab's file shows **Failed**, check **My Files**, then upload it again if it is missing.
+| What happened | What to do |
+| --- | --- |
+| The connection dropped | Keep the tab open. The upload goes on by itself |
+| You were signed out | Sign in again in the same tab. The upload goes on |
+| You closed the tab or the browser | Open **Transfers** within 24 hours and choose **Retry**, or **Choose File** and the same original. TGDrive sends only the missing part |
+| The server restarted | Files that it had completely go on by themselves. For the others, keep the tab open or choose the file again |
+| The file changed during the upload | Choose it again, or cancel and upload the new version |
+| It says **Failed** | Look in **My Files**. If the file is not there, choose **Retry** or upload it again |
+
+<a name="files-above-2-gb"></a>
 
 ## Upload a large file
 
-TGDrive can upload files larger than Telegram's limit for one message. If you have [more than one bot](../setup.md#additional-bots-and-premium-accounts), a file of 256 MiB or more goes through up to four of them at once. Your upload needs available staging space and must fit your installation's file-size limit. [File-size limits](../reference.md#file-capacity-staging-and-work-limits) · [Check staging space](../performance-tuning.md#diagnose-an-upload-space-wait)
+TGDrive splits a file that is too large for Telegram and shows it as one. Two things decide how
+large it can be:
+
+- **Space on the server.** The whole file waits there until Telegram has it.
+  [Check and change the limit](../configuration.md#transfer-limits)
+- **Time.** With [more than one bot](../setup.md#additional-bots-and-premium-accounts), up to four
+  of them share a file of 256 MiB or more.
 
 <details>
 <summary>Folder uploads and retries</summary>
 
-- TGDrive copies the folder and its subfolders and keeps conflicting names alongside each other. Browser pickers omit empty folders.
-- If preparing the folder fails, choose **Retry** in the confirmation dialog to reuse the same folder structure.
-- When you reselect a folder, review the matches. TGDrive skips files it already received and lists the ones it couldn't match.
-- Uploads need HTTPS or localhost. Use the original tab if the browser couldn't save recovery information.
+- Subfolders stay as they are. Empty files and empty folders are left out. If a name exists
+  already, both items stay.
+- When you choose a folder again, TGDrive skips the files that it has and lists those that it
+  could not find.
+- Uploads need HTTPS, or `http://127.0.0.1:8000` on the same computer.
 
 </details>
-
-[Read transfer statuses and history](transfers.md)

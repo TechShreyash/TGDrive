@@ -1,7 +1,7 @@
 # Using TGDrive
 
-[Open the docs index](README.md) to find the current guides by task. For the
-published release, follow the [v2.2.0 user guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/usage.md).
+[Open the docs index](README.md) to find the current guides by task. For
+v2.2.0, follow its [user guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/usage.md).
 
 <a name="upload-files-or-folders"></a>
 <a name="can-i-close-the-tab"></a>
