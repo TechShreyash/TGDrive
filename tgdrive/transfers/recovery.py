@@ -648,35 +648,14 @@ class TransferRecovery:
     async def continue_deletions(self) -> set[str]:
         """Go on with accepted deletions, which need the database only.
 
-        Returns the IDs of all deletions that are not completed.
+        A failed one is tried again too: its item cannot be restored and holds up
+        changes of the folders above it. Returns the IDs of all of them.
         """
         from tgdrive.transfers.tasks import TransferStatus
 
         manager = self._require_manager()
         intents = await asyncio.to_thread(manager.store.pending_deletions)
-        pending_deletions = []
         for intent in intents:
-            if intent["state"] == "pending":
-                pending_deletions.append(intent)
-                continue
-            # The catalog can have recorded a failure just before the transfer
-            # worker stopped. Keep that result visible until manual retry.
-            try:
-                record = self.registry.get(intent["id"])
-            except KeyError:
-                continue
-            if not record.terminal:
-                reason = intent["error"]
-                await self.registry.update(
-                    record.id,
-                    status=TransferStatus.ERROR,
-                    error=(
-                        reason
-                        if reason and not reason.isidentifier()
-                        else "Deletion could not finish. Try again."
-                    ),
-                )
-        for intent in pending_deletions:
             try:
                 record = self.registry.get(intent["id"])
             except KeyError:

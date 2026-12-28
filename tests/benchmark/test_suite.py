@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 
@@ -197,3 +198,22 @@ async def test_a_viewer_with_a_slow_server_has_stalls(drive, tmp_path, monkeypat
     monkeypatch.setattr(scenarios, "VIEWER_BUFFER", 0.0)
     rows, _ = await run(drive, tmp_path, "--scenarios", "viewers")
     assert rows["Viewers", "2 at 100000 Mbps"]["stalls"] > 0
+
+
+async def test_the_first_byte_is_one_of_the_file_and_not_of_the_headers():
+    async def answer(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\n\r\n")
+        await writer.drain()
+        await asyncio.sleep(0.1)
+        writer.write(b"file")
+        await writer.drain()
+        writer.close()
+
+    async with await asyncio.start_server(answer, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        connection = Target(f"http://127.0.0.1:{port}").connect()
+        found = await connection.request("GET", "/file")
+        connection.close()
+    assert found.body == b"file"
+    assert found.first_byte >= 0.09

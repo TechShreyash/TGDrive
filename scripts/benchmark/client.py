@@ -25,6 +25,7 @@ class Answer:
     #: Bytes received, also when a sink took them instead of ``body``.
     size: int
     seconds: float
+    #: Until the first byte of the body, or of the headers without a body.
     first_byte: float
 
     def json(self) -> Any:
@@ -142,6 +143,9 @@ class Connection:
         size = 0
         if method != "HEAD" and status not in {204, 304}:
             async for block in _body(reader, headers):
+                if not size:
+                    # The headers can come long before the file does.
+                    first_byte = time.perf_counter() - started
                 size += len(block)
                 (sink or kept.append)(block)
         if headers.get("connection", "").lower() == "close":

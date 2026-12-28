@@ -805,8 +805,9 @@ A new import receives a fresh job identity and uses normal collision handling.
 
 Permanent deletion journals all accepted intents before starting removal. Pending
 roots are hidden from Trash listings. It first cancels unfinished uploads into the
-selected folders and checks the storage channel. If that fails, the affected items
-return to Trash with the reason and wait for an owner retry.
+selected folders and checks that no recovery is running; it needs nothing from
+Telegram. If that fails, the affected items return to Trash with the reason until the
+owner retries or TGDrive starts again.
 Interruptions after cleanup starts keep the intent pending and hidden. Removal does
 not wait for a backup: the next backup cycle records it. See
 [ADR 0007](adr/0007-permanent-delete-does-not-wait-for-a-backup.md).

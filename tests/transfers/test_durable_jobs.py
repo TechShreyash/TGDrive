@@ -445,7 +445,7 @@ async def test_accepted_delete_recovers_missing_job_even_at_capacity(tmp_path):
         manager.store.close()
 
 
-async def test_restart_reports_persisted_failure_until_owner_retries(tmp_path):
+async def test_restart_tries_a_failed_deletion_again(tmp_path):
     telegram = Telegram()
     telegram.messages[77] = SimpleNamespace(id=77)
     pool = ClientPool([telegram])
@@ -476,14 +476,10 @@ async def test_restart_reports_persisted_failure_until_owner_retries(tmp_path):
         registry=registry_for(tmp_path / "jobs"),
     )
     try:
+        with pytest.raises(ValidationError, match="pending permanent deletion"):
+            recovered.store.set_trashed(path, False)
         await recovered.recover()
-        failed = recovered.registry.get(job.id)
-        assert failed.status is TransferStatus.ERROR
-        assert failed.error == reason
-        assert failed.task is None
-        assert set(recovered.store.list_trash()) == {item["id"]}
-
-        retry = await recovered.retry_job(job.id)
+        retry = recovered.registry.get(job.id)
         assert retry.task is not None
         await retry.task
         assert retry.status is TransferStatus.COMPLETED

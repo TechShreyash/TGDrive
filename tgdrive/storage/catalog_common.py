@@ -517,10 +517,13 @@ class CatalogGraph:
             else set()
         )
         for chain in chains:
-            if chain[-1]["_id"] in holders or roots.intersection(
-                row["_id"] for row in chain
-            ):
+            if roots.intersection(row["_id"] for row in chain):
                 raise ValidationError("Item is pending permanent deletion")
+            if chain[-1]["_id"] in holders:
+                raise ValidationError(
+                    f"{chain[-1]['name']} contains an item pending permanent deletion. "
+                    "Open Trash and wait for it or retry it."
+                )
 
     def file_record(self, node: dict[str, Any], path: str) -> dict[str, Any]:
         # Light reads omit parts/poster; load them only when a file is returned.
