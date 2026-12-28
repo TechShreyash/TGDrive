@@ -139,7 +139,7 @@ def test_hover_and_chapters_show_the_stored_pictures(
     assert abs(box["width"] / box["height"] - 1.6) < 0.05, box
     expect(player.locator(".movi-seek-thumbnail")).to_have_css("opacity", "1")
     assert _shown_color(tile) == BITS["blue"]
-    expect(player.locator(".movi-seek-time")).to_have_text("0:02")
+    expect(player.locator(".movi-seek-time")).to_have_text("00:02")
     page.screenshot(path=ARTIFACTS / f"storyboard-hover-{size[0]}.png")
     page.mouse.move(5, 5)
 
@@ -191,7 +191,7 @@ def test_without_a_sheet_only_the_time_and_title_are_shown(
     _chapters(player)
     _hover(page, player, 2.4)
     card = player.locator(".movi-seek-thumbnail")
-    expect(card.locator(".movi-seek-time")).to_have_text("0:02")
+    expect(card.locator(".movi-seek-time")).to_have_text("00:02")
     expect(card.locator(".movi-seek-chapter-title")).to_be_visible()
     page.wait_for_timeout(500)
     for picture in ("tile", "img", "placeholder"):
