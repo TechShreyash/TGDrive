@@ -91,12 +91,12 @@ def test_reject_conflicting_or_unrepresentable_entries(tmp_path, entries):
         zip_manifest(path, 1024, 1024**2)
 
 
-def test_reject_symlinks_and_unsupported_compression(tmp_path):
+def test_reject_only_links_and_unsupported_compression(tmp_path):
     entry = ZipInfo("link")
     entry.create_system = 3
     entry.external_attr = (stat.S_IFLNK | 0o777) << 16
     path = write_zip(tmp_path, [(entry, b"target")])
-    with pytest.raises(ArchiveError, match="symlinks"):
+    with pytest.raises(ArchiveError, match="only 1 link"):
         zip_manifest(path, 1024, 1024**2)
     path = write_zip(tmp_path, [("file", b"content")], compression=ZIP_LZMA)
     assert zip_manifest(path, 1024, 1024**2)["size"] == 7

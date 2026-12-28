@@ -834,6 +834,13 @@ class TransferRecord:
             result["folder_upload"] = {
                 key: copy.deepcopy(folder_upload[key]) for key in folder_fields
             }
+        if isinstance(lc, WorkspaceJob) and lc.archive_plan is not None:
+            # Saved with the job and its history row, so it outlives a restart.
+            result["archive_files"] = {
+                "total": len(lc.archive_plan["files"]),
+                "saved": len(lc.archive_completed or ()),
+                "skipped": dict(lc.archive_plan.get("skipped") or {}),
+            }
         if isinstance(lc, WorkspaceJob) and lc.source_kind == "torrent":
             result["name"] = lc.name or "Torrent import"
             manifest = lc.torrent_manifest

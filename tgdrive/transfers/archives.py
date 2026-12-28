@@ -34,6 +34,7 @@ from tgdrive.transfers.archive_worker import (
     MAX_DEPTH,
     MAX_ENTRIES,
     MAX_MANIFEST_BYTES,
+    SKIP_REASONS,
     Manifest,
     WorkerError,
     archive_format,
@@ -278,9 +279,14 @@ def _zip_names(entries):
 
 
 def _check_zip_entry(entry):
+    """Return why this entry is left out, if so, and whether it needs a password."""
     mode = stat.S_IFMT(entry.external_attr >> 16)
-    if mode not in {0, stat.S_IFDIR if entry.is_dir() else stat.S_IFREG}:
-        raise ArchiveError("ZIP symlinks and special files are unsupported.")
+    if mode == stat.S_IFLNK:
+        return "link", False
+    if mode not in {0, stat.S_IFREG, stat.S_IFDIR}:
+        return "special", False
+    if mode and entry.is_dir() != (mode == stat.S_IFDIR):
+        raise ArchiveError("A ZIP entry is marked as both a file and a folder.")
     encrypted = bool(entry.flag_bits & 1)
     if not (encrypted and entry.compress_type == 99) and entry.compress_type not in {
         ZIP_STORED,
@@ -289,7 +295,7 @@ def _check_zip_entry(entry):
         ZIP_LZMA,
     }:
         raise ArchiveError("Use ZIP with Stored, Deflate, BZIP2 or LZMA compression.")
-    return encrypted
+    return None, encrypted and entry.file_size > 0
 
 
 def read_zip_manifest(source, limit, budget):
@@ -303,14 +309,17 @@ def read_zip_manifest(source, limit, budget):
         manifest = Manifest(limit, budget - size)
         password_required = False
         for index, (entry, name) in enumerate(zip(entries, names, strict=True)):
-            password_required |= _check_zip_entry(entry)
+            skip, encrypted = _check_zip_entry(entry)
+            password_required |= encrypted
             manifest.add(
                 name,
                 directory=entry.is_dir(),
                 size=entry.file_size,
                 index=index,
                 container="zip",
+                skip=skip,
             )
+        manifest.check_usable()
         plan = manifest.result()
     except WorkerError as exc:
         raise ArchiveError(str(exc)) from exc
@@ -954,6 +963,15 @@ def _validate_plan(plan, limit, budget, directory):
             entry["name"] for entry in plan["files"]
         ]:
             raise ArchiveError("The archive processor returned conflicting names.")
+        skipped = plan["skipped"]
+        if (
+            not isinstance(skipped, dict)
+            or not skipped.keys() <= SKIP_REASONS.keys()
+            or any(type(count) is not int or count < 1 for count in skipped.values())
+            or sum(skipped.values()) + len(result["files"]) > MAX_ENTRIES
+        ):
+            raise ArchiveError("The archive processor returned an invalid manifest.")
+        result["skipped"] = skipped
         return result
     except (KeyError, TypeError, WorkerError) as error:
         raise ArchiveError(
@@ -1264,6 +1282,8 @@ async def _upload_extracted(manager, record, directory):
         initial_completed_bytes=sum(files[i]["size"] for i in completed),
         resume_child=manager._resume,
         directory=directory,
+        # The job row shows how many files were saved, also after a cancellation.
+        count_in_error=False,
     ).run()
     if manager._ensure_backup is not None:
         await manager._ensure_backup(manager.store.revision)
@@ -1348,6 +1368,27 @@ async def cancel_children(manager, record):
             pending.append(child.task)
     if pending:
         await asyncio.shield(asyncio.gather(*pending, return_exceptions=True))
+    if count_saved_files(record, manager.registry.list()):
+        await manager.registry.persist(record)
+
+
+def count_saved_files(record, jobs) -> bool:
+    """Count uploads that finished after the job last saved its own list."""
+    context = record.context
+    if context.get("source_kind", context.get("kind")) != "extract":
+        return False
+    counted = set(context.get("archive_completed") or ())
+    finished = sorted(
+        index
+        for child in jobs
+        if child.workspace_parent_id == record.id
+        and child.status is TransferStatus.COMPLETED
+        and (index := child.lifecycle.file_index) is not None
+        and index not in counted
+    )
+    if finished:
+        context["archive_completed"] = [*counted, *finished]
+    return bool(finished)
 
 
 def discard_stage(manager, record):

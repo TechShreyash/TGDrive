@@ -135,7 +135,9 @@ def test_names_that_differ_only_in_case_are_numbered(tmp_path):
             index=entry["index"],
             container="zip",
         )
-    assert again.result() == {key: plan[key] for key in ("files", "folders", "size")}
+    assert again.result() == {
+        key: plan[key] for key in ("files", "folders", "size", "skipped")
+    }
 
 
 def test_available_name_keeps_the_extension_within_the_limit():

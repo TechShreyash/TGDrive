@@ -189,6 +189,7 @@ class TransferRecovery:
                 registry._workspace_jobs_on_open,
                 key=lambda identity: identity not in workspace_owners,
             )
+            await self._count_extracted_files(workspace_owners)
             for identity in ordered:
                 record = registry.get(identity)
                 if not record.requires_new_upload and (
@@ -227,6 +228,30 @@ class TransferRecovery:
                     await registry._persist(record)
                 registry._interrupted_on_open.discard(identity)
                 registry._workspace_jobs_on_open.remove(identity)
+
+    async def _count_extracted_files(self, owners: set[str]) -> None:
+        """Count files that an extraction saved just before TGDrive stopped."""
+        from tgdrive.transfers.archives import count_saved_files
+        from tgdrive.transfers.tasks import TransferStatus
+
+        registry = self.registry
+        children: dict[str, list[TransferRecord]] = {}
+        for record in registry._records.values():
+            if record.workspace_parent_id in owners:
+                children.setdefault(record.workspace_parent_id, []).append(record)
+        for owner, jobs in children.items():
+            parent = registry.get(owner)
+            if parent.workspace_job_kind != "extract":
+                continue
+            for child in jobs:
+                if child.status not in {
+                    TransferStatus.COMPLETED,
+                    TransferStatus.CANCELLED,
+                } and await self._file_was_saved(child):
+                    self.mark_saved(child)
+                    await registry._persist(child)
+            # The parent row is saved with its new status right after this.
+            count_saved_files(parent, jobs)
 
     def interrupted_workspace_staging(self) -> list[TransferRecord]:
         return [

@@ -141,6 +141,7 @@ class WorkspaceChildRunner:
         initial_completed_bytes: int,
         resume_child: Callable[[TransferRecord], Awaitable[None]],
         directory: Path | None = None,
+        count_in_error: bool = True,
     ) -> None:
         self._manager = manager
         self._parent = parent
@@ -152,6 +153,7 @@ class WorkspaceChildRunner:
         self._saved_at = time.monotonic()
         self._resume_child = resume_child
         self._directory = directory
+        self._count_in_error = count_in_error
 
     async def _target_concurrency(self) -> int:
         pool = getattr(self._manager, "pool", None)
@@ -346,10 +348,14 @@ class WorkspaceChildRunner:
             raise stop_error
         if file_error is not None:
             total, saved = len(self._specs), len(self._completed_indexes)
+            count = (
+                f"{saved} of {total} files were saved."
+                if self._count_in_error
+                else "Some files were not saved."
+            )
             raise TransferError(
                 file_error
                 if total == 1
-                else f"{saved} of {total} files were saved. Retry to save the rest. "
-                f"Last problem: {file_error}"
+                else f"{count} Retry to save the rest. Last problem: {file_error}"
             )
         return self._completed_bytes

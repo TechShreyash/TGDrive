@@ -49,6 +49,15 @@ def archive_format(name):
     raise ValueError("Use ZIP, 7z, RAR, TAR or gzip/bzip2/xz/Zstandard archives.")
 
 
+# Entries that TGDrive cannot store. They are left out, and the job counts them.
+SKIP_REASONS = {
+    "empty": ("empty file", "empty files"),
+    "link": ("link", "links"),
+    "special": ("special file", "special files"),
+}
+ONLY_ZIP_PASSWORDS = "TGDrive can only extract password-protected ZIPs."
+
+
 class WorkerError(ValueError):
     pass
 
@@ -90,6 +99,7 @@ class Manifest:
         self._explicit, self._file_paths = set(), set()
         self._used = {}
         self.size = self.metadata = 0
+        self.skipped = {}
 
     @staticmethod
     def _parts(name, directory):
@@ -131,11 +141,21 @@ class Manifest:
             self._file_paths.add(parts)
         return path
 
-    def add(self, name, *, directory, size, index, container):
+    def _skip(self, parts, reason):
+        """Count an entry that is left out. Its folder is still created."""
+        if parts in self._file_paths or parts in self.folders:
+            raise WorkerError("Archive contains duplicate or conflicting entry paths.")
+        self._clean(parts[-1])
+        if len(parts) > 1:
+            self._place(parts[:-1], folder=True)
+        self._file_paths.add(parts)
+        self.skipped[reason] = self.skipped.get(reason, 0) + 1
+
+    def add(self, name, *, directory, size, index, container, skip=None):
         if container in {"zip", "rar", "7zip"}:
             # Windows programs also write backslashes between folders.
             name = name.replace("\\", "/")
-            directory = directory or (name.endswith("/") and not size)
+            directory = directory or (name.endswith("/") and not size and not skip)
         elif "\\" in name:
             raise WorkerError("Archive contains an unsafe entry path.")
         if container != "zip":
@@ -143,20 +163,23 @@ class Manifest:
                 name = name[2:]
             if name in {"", "."} and directory and not size:
                 return None
-        parts = self._parts(name, directory)
+        parts = self._parts(name, directory or skip)
         if parts in self._explicit:
             raise WorkerError("Archive contains duplicate or conflicting entry paths.")
         self._explicit.add(parts)
-        path = self._place(parts, folder=directory)
-        if directory:
+        if not directory and size == 0:
+            skip = skip or "empty"
+        item = None
+        if skip:
+            self._skip(parts, skip)
+        elif directory:
+            self._place(parts, folder=True)
             if size not in {0, None}:
                 raise WorkerError("Archive directory entries must be empty.")
-            item = None
         else:
-            if size is not None and (type(size) is not int or size <= 0):
-                raise WorkerError(
-                    "TGDrive cannot extract archives containing empty files."
-                )
+            path = self._place(parts, folder=False)
+            if size is not None and (type(size) is not int or size < 0):
+                raise WorkerError("An archive entry has an invalid size.")
             if size is None and container != "raw":
                 raise WorkerError("An archive entry has no declared size.")
             if size is not None and size > self.limit:
@@ -183,11 +206,27 @@ class Manifest:
             )
         return item
 
+    def check_usable(self):
+        """Refuse an archive that would save nothing."""
+        if self.files or (self.folders and not self.skipped):
+            return
+        if not self.skipped:
+            raise WorkerError("This archive is empty.")
+        listed = " and ".join(
+            f"{count} {SKIP_REASONS[reason][count != 1]}"
+            for reason, count in self.skipped.items()
+        )
+        raise WorkerError(
+            f"This archive has nothing to save: only {listed}, "
+            "which TGDrive cannot store."
+        )
+
     def result(self):
         plan = {
             "files": self.files,
             "folders": sorted(self.folders.values(), key=lambda p: (len(p), p)),
             "size": self.size,
+            "skipped": self.skipped,
         }
         if (
             len(json.dumps(plan, ensure_ascii=False, separators=(",", ":")).encode())
@@ -260,6 +299,8 @@ def compressed_source(path, compression, maximum):
         except Exception as error:
             if bounded.failure:
                 raise bounded.failure from error
+            if not bounded.read_bytes:
+                raise WorkerError("This archive is empty.") from error
             raise
         bounded.drain()
 
@@ -271,8 +312,10 @@ def rar_header(path):
         if len(header) < 14 or header[9] != 0x73:
             raise WorkerError("Invalid RAR archive header.")
         flags = struct.unpack_from("<H", header, 10)[0]
-        if flags & (1 | 0x80):
-            raise WorkerError("Encrypted and split-volume archives are unsupported.")
+        if flags & 0x80:
+            raise WorkerError(ONLY_ZIP_PASSWORDS)
+        if flags & 1:
+            raise WorkerError("Split-volume archives are unsupported.")
     elif header.startswith(b"Rar!\x1a\x07\x01\x00"):
         position = 12
 
@@ -292,7 +335,7 @@ def rar_header(path):
         integer()  # Header size.
         kind, flags = integer(), integer()
         if kind == 4:
-            raise WorkerError("Encrypted archives are unsupported.")
+            raise WorkerError(ONLY_ZIP_PASSWORDS)
         if kind != 1:
             raise WorkerError("Invalid RAR5 archive header.")
         if flags & 1:
@@ -303,6 +346,13 @@ def rar_header(path):
             raise WorkerError("Split-volume archives are unsupported.")
     else:
         raise WorkerError("This is not a readable RAR archive.")
+
+
+def skip_reason(entry):
+    """Why this kind of entry cannot be stored. The manifest finds empty files."""
+    if entry.linkpath or entry.islnk or entry.issym:
+        return "link"
+    return None if entry.isdir or entry.isfile else "special"
 
 
 def extract(request):
@@ -353,7 +403,7 @@ def extract(request):
                 current += len(block)
                 send({"progress": current})
         if not received:
-            raise WorkerError("TGDrive cannot extract archives containing empty files.")
+            raise WorkerError("This archive is empty.")
         if item["size"] is not None and received != item["size"]:
             raise WorkerError("An archive entry ended before its declared size.")
         if item["size"] is None:
@@ -389,17 +439,14 @@ def extract(request):
                 raise stream.failure
             if index >= MAX_ENTRIES:
                 raise WorkerError("An archive supports at most 1000 entries.")
-            if encrypted(entry._entry_p) and (
-                container != "zip" or not request.get("password")
-            ):
-                raise WorkerError("Encrypted ZIP entries require the archive password.")
-            if (
-                entry.linkpath
-                or entry.islnk
-                or entry.issym
-                or not (entry.isdir or entry.isfile)
-            ):
-                raise WorkerError("Archive links and special files are unsupported.")
+            skip = skip_reason(entry)
+            if encrypted(entry._entry_p):
+                if container != "zip":
+                    raise WorkerError(ONLY_ZIP_PASSWORDS)
+                if entry.size and not skip and not request.get("password"):
+                    raise WorkerError(
+                        "Encrypted ZIP entries require the archive password."
+                    )
             name = (
                 (request["name"][: -len(suffix)] or "Extracted file")
                 if container == "raw"
@@ -415,11 +462,13 @@ def extract(request):
                 size=None if container == "raw" else entry.size,
                 index=index,
                 container=container,
+                skip=skip,
             )
             if item is not None:
                 receive(item, entry.get_blocks(BLOCK))
             if stream and stream.failure:
                 raise stream.failure
+    plan.check_usable()
     return plan.result()
 
 
@@ -439,6 +488,12 @@ def run():
         message = str(error)
         if request.get("password") and "passphrase" in message.lower():
             message = "Incorrect ZIP password. Try again."
+        elif (
+            "crypt" in message.lower()
+            and archive_format(request["name"])[1][0] != "zip"
+        ):
+            # libarchive has several wordings for a file it cannot decrypt.
+            message = ONLY_ZIP_PASSWORDS
         elif not isinstance(error, WorkerError):
             message = (
                 "Archive integrity/CRC verification failed, or the archive is "
