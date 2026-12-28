@@ -850,16 +850,13 @@ input[type="checkbox"] {
 }
 
 /* Rows: rounded hover, no hairline under every row */
-.share-row,
-.transfer-page .transfer-item,
-.transfer-page .transfer-batch-summary {
+.share-row {
     border-bottom: 0;
     border-radius: 14px;
     padding-inline: 12px;
     transition: background-color var(--dur-1);
 }
-.share-row:hover,
-.transfer-page .transfer-item:hover {
+.share-row:hover {
     background: var(--hover);
 }
 .transfer-page .transfer-category > [role="list"],
@@ -870,8 +867,7 @@ input[type="checkbox"] {
     border-bottom: 1px solid var(--line);
     margin-bottom: 4px;
 }
-.share-row > .file-icon,
-.transfer-page .transfer-state-icon {
+.share-row > .file-icon {
     display: grid;
     place-items: center;
     width: 36px;
@@ -880,8 +876,7 @@ input[type="checkbox"] {
     background: color-mix(in srgb, var(--kind, var(--action)) 13%, transparent);
     color: var(--kind, var(--action));
 }
-.share-row > .file-icon svg,
-.transfer-page .transfer-state-icon svg {
+.share-row > .file-icon svg {
     width: 19px;
     height: 19px;
 }
@@ -891,24 +886,6 @@ input[type="checkbox"] {
 .share-row-actions .icon-button:hover {
     background: var(--surface-raised);
     color: var(--ink);
-}
-.transfer-page .transfer-item[data-status="error"] .transfer-state-icon,
-.transfer-page
-    .transfer-item[data-status="awaiting_file"]
-    .transfer-state-icon {
-    --kind: var(--danger);
-}
-.transfer-page .transfer-item[data-status="completed"] .transfer-state-icon {
-    --kind: var(--success);
-}
-.transfer-page
-    .transfer-item:is(
-        [data-status="cancelled"],
-        [data-status="cancelling"],
-        [data-status="queued"]
-    )
-    .transfer-state-icon {
-    --kind: var(--muted);
 }
 .transfer-page .transfer-category-title {
     padding: 4px 12px 10px;
@@ -946,10 +923,6 @@ progress::-webkit-progress-value {
 progress::-moz-progress-bar {
     border-radius: 999px;
     background: var(--action);
-}
-.transfer-center .transfer-copy > progress,
-.transfer-center .transfer-batch-summary > progress {
-    height: 6px;
 }
 
 /* Section cards: one surface, no border-plus-tint doubling */
@@ -1100,15 +1073,10 @@ progress::-moz-progress-bar {
 }
 
 /* Fixes: icon tiles keep their width; sections that hold cards are not cards themselves. */
-.transfer-page .transfer-state-icon,
 .share-row > .file-icon {
     flex: 0 0 36px;
     min-width: 36px;
     padding: 0;
-}
-.transfer-page .transfer-item {
-    gap: 14px;
-    align-items: center;
 }
 .settings-section:has(
     .performance-setting-group,
@@ -1120,23 +1088,6 @@ progress::-moz-progress-bar {
     padding: 0;
     border: 0;
     background: transparent !important;
-}
-@container (min-width: 900px) {
-    .transfer-page .transfer-item {
-        grid-template-columns: 36px minmax(0, 1fr) 96px;
-        column-gap: 14px;
-        align-items: center;
-    }
-    .transfer-page .transfer-state-icon {
-        padding-top: 0;
-    }
-}
-@media (max-width: 720px),
-    (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
-    .transfer-page .transfer-item {
-        align-items: flex-start;
-        padding-block: 14px;
-    }
 }
 
 .preload-job,

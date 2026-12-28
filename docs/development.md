@@ -525,6 +525,7 @@ applies the formatter.
 | `tests/support/` | Shared app fixtures, synthetic server and generated samples |
 | `tests/fixtures/` | Committed media fixtures shared by tests |
 | `scripts/` | Release packaging, viewer vendoring and brand asset tooling |
+| `scripts/benchmark/` | [Benchmark suite](benchmarks/README.md) for a private test instance |
 | `docs/` | Public guides and their showcase assets |
 | `website/public/` | Browser assets, fonts, player and third-party notices |
 
@@ -556,12 +557,14 @@ public showcase media belongs in `docs/assets/`.
 | Lifecycle, configuration and packaging | `tests/core/` |
 | HTTP, security, sharing, listing, connections and demo access | `tests/web/` |
 | Catalog and MongoDB | `tests/storage/` |
-| Telegram clients, bot mode and Premium login | `tests/telegram/` |
+| Telegram clients, Main Bot, Bot Imports and Premium login | `tests/telegram/` |
 | Jobs, uploads, split files and URL imports | `tests/transfers/` |
 | Streaming, cache, previews and thumbnails | `tests/media/` |
 | Checkpoints and database recovery | `tests/recovery/` |
 | Independent channel backups and activation | `tests/replication/` |
 | Performance counters, logging, request IDs and history | `tests/observability/` |
+| Speed check for owners | `tests/speedcheck/` |
+| Benchmark suite | `tests/benchmark/` |
 | Real Chromium with synthetic backend | `tests/browser/` |
 
 The default pytest invocation still discovers `tests/` recursively. Browser tests
@@ -754,6 +757,9 @@ navigation label.
   local upload still needs the browser, then switch to Telegram progress after
   every remaining file has an accepted server job. Follow the
   [upload display rules](guides/transfers.md#what-upload-progress-means); never invent queued timers/ETAs.
+  The transfer store changes its items in place, so `rowVersion` in
+  `TransferRow.tsx` decides whether a row is drawn again; add anything new that
+  a row reads from outside its item.
 - Folder confirmation shows selection/count/size/destination/actions. Show skipped
   files only when present. Move conflicts use explicit themed choices.
 

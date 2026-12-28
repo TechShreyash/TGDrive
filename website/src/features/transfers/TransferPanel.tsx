@@ -15,7 +15,7 @@ import {
     WifiOff,
 } from "lucide-react";
 import { errorMessage } from "../../shared/api";
-import { Modal } from "../../shared/components";
+import { Modal, Spinner } from "../../shared/components";
 import ErrorBoundary from "../../shared/ErrorBoundary";
 import { BatchTransfer } from "./BatchTransfer";
 import { deviceUploadMessage, needsDeviceUpload } from "./deviceUploadStatus";
@@ -34,6 +34,7 @@ import {
     type Transfer,
 } from "./transfers";
 import "./TransferPanel.css";
+import "./TransferRow.css";
 
 const ROWS_PER_PAGE = 100;
 
@@ -200,22 +201,28 @@ function Panel({
         Boolean(finishedControls),
     );
     const cancellable = visibleItems.filter(canCancelTransfer);
+    const cancellingAll = transfers.isPending("cancelAll");
     const cancelAll = cancellable.length > 0 && (
         <button
+            type="button"
             className="text-button"
+            disabled={cancellingAll}
+            aria-busy={cancellingAll || undefined}
             onClick={() => setCancelKeys(cancellable.map((item) => item.key))}
         >
+            {cancellingAll && <Spinner />}
             Cancel All
         </button>
     );
     const CategoryHeading = expandedPage ? "h2" : "h3";
     const listHidden = collapsed && !expandedPage;
     const limitOf = (group: string) => rowLimits[group] ?? ROWS_PER_PAGE;
+    const cancelSelection = new Set(cancelKeys);
     const cancelCount = cancelKeys
         ? batches.filter((batch) =>
               batch.items.some(
                   (item) =>
-                      canCancelTransfer(item) && cancelKeys.includes(item.key),
+                      canCancelTransfer(item) && cancelSelection.has(item.key),
               ),
           ).length
         : 0;

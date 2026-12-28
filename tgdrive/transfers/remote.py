@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from email.message import Message
 from functools import partial as bind
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
-from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
+from typing import TYPE_CHECKING, Any, Protocol, cast
+from urllib.parse import SplitResult, unquote, urljoin, urlsplit, urlunsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
@@ -126,6 +126,8 @@ class RemoteDestinationExists(RemoteError):
 
 
 type ProgressCallback = Callable[[int, int | None], Awaitable[None] | None]
+# Receives the name under which the file will be saved, before its first byte.
+type NameCallback = Callable[[str], None]
 # Next attempt, delay in seconds, failure, and how many received bytes stay staged.
 type RetryCallback = Callable[[int, float, Exception, int], Awaitable[None] | None]
 
@@ -304,6 +306,13 @@ def staged_name(name: str) -> str:
     )
 
 
+def _literal_address(host: str) -> str | None:
+    try:
+        return str(ipaddress.ip_address(host.split("%", 1)[0]))
+    except ValueError:
+        return None
+
+
 def safe_filename(
     content_disposition: str | None,
     url: str,
@@ -322,7 +331,20 @@ def safe_filename(
 
     if not candidate:
         candidate = unquote(urlsplit(url).path.rsplit("/", 1)[-1])
-    candidate = unquote(candidate or "").replace("\\", "/").rsplit("/", 1)[-1]
+    return clean_filename(
+        unquote(candidate or ""), content_type, fallback=fallback, max_length=max_length
+    )
+
+
+def clean_filename(
+    name: str,
+    content_type: str | None = None,
+    *,
+    fallback: str = "download.bin",
+    max_length: int = 200,
+) -> str:
+    """Make a name safe on every platform. Its text is used as it is, not decoded."""
+    candidate = name.replace("\\", "/").rsplit("/", 1)[-1]
     candidate = _UNSAFE_FILENAME_CHARS.sub("_", candidate).strip().rstrip(". ")
 
     if candidate in ("", ".", ".."):
@@ -495,6 +517,7 @@ class RemoteClient:
         retry: RetryCallback | None = None,
         retry_not_before: float = 0,
         check_capacity: Callable[[int], Awaitable[None]] | None = None,
+        named: NameCallback | None = None,
     ) -> DownloadResult:
         """Retry temporary source failures within one shared operation budget.
 
@@ -534,6 +557,7 @@ class RemoteClient:
                                     max_bytes=self.max_bytes
                                     if max_bytes is None
                                     else max_bytes,
+                                    named=named,
                                 )
                             finally:
                                 self._download_ticket.reset(token)
@@ -649,6 +673,7 @@ class RemoteClient:
         cancel_event: asyncio.Event | None,
         progress: ProgressCallback | None,
         max_bytes: int,
+        named: NameCallback | None = None,
     ) -> DownloadResult:
         from tgdrive.transfers.remote_ranges import download_ranges
 
@@ -665,6 +690,7 @@ class RemoteClient:
                     cancel_event=cancel_event,
                     progress=progress,
                     max_bytes=max_bytes,
+                    named=named,
                 )
             else:
                 await self._report_progress(progress, partial.written, partial.size)
@@ -740,6 +766,7 @@ class RemoteClient:
         cancel_event: asyncio.Event | None,
         progress: ProgressCallback | None,
         max_bytes: int,
+        named: NameCallback | None = None,
     ) -> tuple[Any, Any, PartialFile]:
         """Start a full response, its readable body and its empty staged file."""
         from tgdrive.transfers.remote_encoding import GzipBody
@@ -763,8 +790,10 @@ class RemoteClient:
             name = (
                 self._source_name(headers, url, final_url)
                 if filename is None
-                else safe_filename(None, filename, content_type)
+                else clean_filename(filename, content_type)
             )
+            if named is not None:
+                named(name)
             size = self._declared_size(response.status, headers)
             # A labelled encoding makes it unclear which bytes a range counts.
             labelled = self._header(headers, "Content-Encoding") or "identity"
@@ -850,7 +879,8 @@ class RemoteClient:
 
         raise AssertionError("redirect loop exhausted unexpectedly")
 
-    async def _validate_url(self, url: str) -> str:
+    def check_url(self, url: str) -> SplitResult:
+        """Refuse a link that needs no name lookup to be known as unusable."""
         if not isinstance(url, str) or not url:
             raise UnsafeRemoteURL("remote URL must be a non-empty string")
         if any(ord(character) < 0x20 for character in url):
@@ -864,26 +894,28 @@ class RemoteClient:
         if not parsed.hostname:
             raise UnsafeRemoteURL("remote URL must include a hostname")
         try:
-            port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+            _ = parsed.port
         except ValueError as error:
             raise UnsafeRemoteURL("remote URL has an invalid port") from error
 
-        host = parsed.hostname
-        try:
-            literal = ipaddress.ip_address(host.split("%", 1)[0])
-        except ValueError:
+        if (literal := _literal_address(parsed.hostname)) is None:
             try:
-                host.encode("idna")
+                parsed.hostname.encode("idna")
             except UnicodeError as error:
                 raise UnsafeRemoteURL("remote hostname is invalid") from error
+        elif not self.allow_private and address_is_forbidden(literal):
+            raise UnsafeRemoteURL("remote URL uses a non-public IP address")
+        return parsed
+
+    async def _validate_url(self, url: str) -> str:
+        parsed = self.check_url(url)
+        host = cast(str, parsed.hostname)
+        if _literal_address(host) is None:
             resolver = self._resolver
             if resolver is None:
-                raise RuntimeError("remote resolver was not initialized") from None
+                raise RuntimeError("remote resolver was not initialized")
+            port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
             await resolver.resolve(host, port, socket.AF_UNSPEC)
-        else:
-            if not self.allow_private and address_is_forbidden(str(literal)):
-                raise UnsafeRemoteURL("remote URL uses a non-public IP address")
-
         return urlunsplit(
             (
                 parsed.scheme.lower(),

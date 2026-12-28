@@ -26,6 +26,7 @@ from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.workers import write_thread
 from tgdrive.observability.log_descriptions import BOT_CHECK_MY_FILES
 from tgdrive.observability.owner_logs import TRANSFER_AREAS, Outcome, OwnerLogs
+from tgdrive.observability.transfer_events import transfer_facts
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.transfers.history_store import TransferHistoryStore
 from tgdrive.transfers.lifecycle import (
@@ -88,7 +89,8 @@ _WORKSPACE_RESTART_GUIDANCE = {
     "extract": "Start a new extraction.",
     "pdf_password": _RESTART_PDF_HINT,
 }
-BOT_RESTART_GUIDANCE = "Send the attachment again in Telegram."
+BOT_RESTART_GUIDANCE = "Send the file again in Telegram."
+_BOT_REVIEW_FIRST = "Choose Review temporary copy first."
 BOT_INTAKE_CLEANUP_PENDING = "Temporary plaintext cleanup is pending; review Transfers."
 
 
@@ -233,13 +235,26 @@ def _retry_after_restart(error: Exception) -> bool:
 
 def _failure_diagnostic(error: Exception) -> tuple[str, str]:
     """Stable categories/actions without formatting private exception messages."""
+    from tgdrive.core.errors import NotFoundError, TrashedItemError
     from tgdrive.recovery.backup import BackupError, RecoveryConflict
+    from tgdrive.telegram.client_pool import ClientPoolError
     from tgdrive.telegram.connection_errors import connection_problem
+    from tgdrive.transfers.archives import ArchiveError
+    from tgdrive.transfers.manager import TransferEmptyFile, TransferTooLarge
+    from tgdrive.transfers.multipart_transfer import StagedFileChanged
     from tgdrive.transfers.remote import (
         RemoteHTTPError,
+        RemoteIncompleteResponse,
+        RemoteResolutionError,
         RemoteRetriesExhausted,
         RemoteTooLarge,
         UnsafeRemoteURL,
+    )
+    from tgdrive.transfers.staging import StorageUnavailable
+    from tgdrive.transfers.torrent import (
+        TorrentError,
+        TorrentMetadataTimeout,
+        TorrentStalled,
     )
 
     if isinstance(error, RecoveryConflict):
@@ -251,6 +266,8 @@ def _failure_diagnostic(error: Exception) -> tuple[str, str]:
         return "DATABASE_UNAVAILABLE", "restore MongoDB access and retry the transfer"
     if isinstance(error, OSError) and error.errno in {errno.ENOSPC, errno.EDQUOT}:
         return "STAGING_FULL", "free unrelated disk space; preserve unfinished uploads"
+    if isinstance(error, StorageUnavailable):
+        return "STAGING_FULL", "free unrelated disk space; preserve unfinished uploads"
     problem = connection_problem(error, "bot")
     if problem is not None and problem.code in {
         "TELEGRAM_CREDENTIALS_REVOKED",
@@ -258,6 +275,22 @@ def _failure_diagnostic(error: Exception) -> tuple[str, str]:
         "TELEGRAM_ACCOUNT_REMOVED",
     }:
         return problem.code, "repair the account or channel in Connections and retry"
+    if isinstance(error, ClientPoolError):
+        return "TELEGRAM_NOT_CONNECTED", "check Connections and retry the transfer"
+    if isinstance(error, TransferEmptyFile):
+        return "EMPTY_FILE", "choose a file that has content"
+    if isinstance(error, TransferTooLarge):
+        return "FILE_TOO_LARGE", "check the configured upload limit"
+    if isinstance(error, StagedFileChanged):
+        return "FILE_CHANGED", "upload the file again"
+    if isinstance(error, (NotFoundError, TrashedItemError)):
+        return "DESTINATION_MISSING", "choose another folder and start again"
+    if isinstance(error, (TorrentMetadataTimeout, TorrentStalled)):
+        return "TORRENT_NO_PEERS", "check that the torrent has seeders and retry"
+    if isinstance(error, TorrentError):
+        return "TORRENT_FAILED", "inspect the transfer error in Transfers"
+    if isinstance(error, ArchiveError):
+        return "ARCHIVE_FAILED", "check the archive and its password"
     if isinstance(error, RemoteHTTPError):
         code = (
             f"REMOTE_HTTP_{error.status}"
@@ -274,6 +307,10 @@ def _failure_diagnostic(error: Exception) -> tuple[str, str]:
         return "REMOTE_URL_BLOCKED", "check the source URL and outbound network policy"
     if isinstance(error, RemoteTooLarge):
         return "REMOTE_FILE_TOO_LARGE", "check the configured upload limit"
+    if isinstance(error, RemoteResolutionError):
+        return "REMOTE_ADDRESS", "check the source URL"
+    if isinstance(error, RemoteIncompleteResponse):
+        return "REMOTE_INCOMPLETE", "retry the import or use another link"
     if isinstance(error, BackupError):
         return "CHECKPOINT_FAILED", "check Backups before retrying"
     if _retry_after_restart(error):
@@ -303,6 +340,16 @@ _LOG_OUTCOMES: dict[TransferStatus, Outcome] = {
 }
 
 
+class BotAccess:
+    """What records cannot know about retrying, such as a removed sender.
+
+    Records share this rather than their registry, which they must not keep alive.
+    """
+
+    def __init__(self) -> None:
+        self.refusal: Callable[[TransferRecord], str | None] = lambda _record: None
+
+
 @dataclass(slots=True)
 class TransferRecord:
     id: str
@@ -328,6 +375,8 @@ class TransferRecord:
     staging_released: bool = field(default=False, repr=False)
     # Staged before a restart, and not yet compared with the saved checksum.
     resumed: bool = field(default=False, repr=False)
+    # The class of the last failure, for the owner's Logs. It is not saved.
+    error_type: str | None = field(default=None, repr=False)
     _lifecycle: TransferLifecycle | None = field(default=None, init=False, repr=False)
     _lifecycle_snapshot: dict[str, Any] | None = field(
         default=None, init=False, repr=False
@@ -347,6 +396,7 @@ class TransferRecord:
     _changed_at: int = field(default=0, repr=False)
     # Tries to save a result or to finish a Telegram cleanup after the task ended.
     _settle_tries: int = field(default=0, repr=False)
+    _bot_access: BotAccess | None = field(default=None, repr=False, compare=False)
 
     def _seed_lifecycle(self, value: TransferLifecycle) -> None:
         self._lifecycle = value
@@ -383,6 +433,7 @@ class TransferRecord:
                 ),
                 task=self.task,
                 cancel_event=self.cancel_event,
+                _bot_access=self._bot_access,
             )
             view._progress_samples = self._progress_samples
             self._committed = view
@@ -462,6 +513,45 @@ class TransferRecord:
         ):
             return BOT_CHECK_MY_FILES
         return BOT_RESTART_GUIDANCE
+
+    @property
+    def retry_refusal(self) -> str | None:
+        """Why retrying this Bot Import cannot work, or None when it can.
+
+        The bot chat, the website and the retry route all follow this answer.
+        """
+        lc = self.lifecycle
+        if not isinstance(lc, BotIntake):
+            return None
+        if self.requires_new_upload:
+            return self.bot_restart_guidance
+        if self._bot_intake_copy_uncertain(lc):
+            plan = lc.bot_intake
+            reviewed = isinstance(plan, dict) and plan.get("reviewed_at")
+            return BOT_RESTART_GUIDANCE if reviewed else _BOT_REVIEW_FIRST
+        if lc.bot_resend or self.phase == "bot_intake_reviewed":
+            return BOT_RESTART_GUIDANCE
+        if lc.bot_encrypt is False and not lc.metadata_committed:
+            if lc.bot_copy_deleted:
+                return BOT_RESTART_GUIDANCE
+            if lc.send_started and not lc.bot_copy_message_id:
+                return BOT_CHECK_MY_FILES
+        return self._bot_access.refusal(self) if self._bot_access else None
+
+    @property
+    def retryable(self) -> bool:
+        lc = self.lifecycle
+        if isinstance(lc, DeletionIntent) and self.status is TransferStatus.CANCELLED:
+            return True
+        return (
+            self.status in {TransferStatus.ERROR, TransferStatus.QUEUED}
+            and lc.interrupted_upload_recovery
+            not in {"start_again", "original_required", "restore_staging"}
+            and not (
+                self.status is TransferStatus.QUEUED and self.phase == "torrent_select"
+            )
+            and self.retry_refusal is None
+        )
 
     @property
     def workspace_job_kind(self) -> str | None:
@@ -647,26 +737,6 @@ class TransferRecord:
         ):
             wait_reason = "password_required"
 
-        recovery = lc.interrupted_upload_recovery
-        unretryable_upload = recovery in {
-            "start_again",
-            "original_required",
-            "restore_staging",
-        }
-        uncertain_bot = (
-            self._bot_intake_copy_uncertain(lc)
-            and isinstance(lc, BotIntake)
-            and not (isinstance(lc.bot_intake, dict) and "marker" in lc.bot_intake)
-        )
-        is_retryable = (
-            self.status in {TransferStatus.ERROR, TransferStatus.QUEUED}
-            and not unretryable_upload
-            and not uncertain_bot
-            and not (self.status is TransferStatus.QUEUED and phase == "torrent_select")
-        ) or (
-            isinstance(lc, DeletionIntent) and self.status is TransferStatus.CANCELLED
-        )
-
         return {
             "stage_kind": stage_kind,
             "stage_state": stage_state,
@@ -676,7 +746,7 @@ class TransferRecord:
             "is_waiting": stage_state in {"queued", "waiting", "cleanup_pending"},
             "is_byte_transfer": is_byte_transfer,
             "is_terminal": self.status in _TERMINAL,
-            "is_retryable": is_retryable,
+            "is_retryable": self.retryable,
         }
 
     def as_dict(self) -> dict[str, Any]:
@@ -773,6 +843,9 @@ class TransferRecord:
             "speed_bytes_per_second": speed,
             "eta_seconds": eta,
         }
+        if isinstance(lc, DeletionIntent) and phase == "deleting" and self.current:
+            # A large folder is removed in batches, counted in items.
+            result["percentage"] = min(100, 100 * self.current / max(1, self.total))
         result.update(
             self._structural_stage(
                 lc=lc,
@@ -786,6 +859,14 @@ class TransferRecord:
         )
         if is_terminal and cleanup_pending:
             result["bot_intake_cleanup_pending"] = True
+        if (
+            self.status is TransferStatus.ERROR
+            and not self.requires_new_upload
+            and not review_required
+            and (help_text := self.retry_refusal)
+            and help_text not in (error or "")
+        ):
+            result["retry_help"] = help_text
         recovery = lc.interrupted_upload_recovery
         workspace_kind = (
             lc.workspace_kind
@@ -887,11 +968,16 @@ class TransferRegistry:
         self._cancel_grace = cancel_grace_seconds
         self.demo_mode = demo_mode
         self.owner_logs = owner_logs
+        # The name of a folder by its ID, from memory only.
+        self.folder_name: Callable[[str], str | None] | None = None
         self._records: dict[str, TransferRecord] = {}
+        self.bot_access = BotAccess()
         self._interrupted_on_open: set[str] = set()
         self._uploads_on_open: set[str] = set()
         self._workspace_jobs_on_open: set[str] = set()
         self._bot_imports_on_open: set[str] = set()
+        # Bot Imports that the last stop interrupted, for the chats to report.
+        self.bot_imports_ended: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
         self._finalizers: set[asyncio.Task[None]] = set()
         # Retry saves and cleanups for jobs whose own task has already ended.
@@ -1054,6 +1140,7 @@ class TransferRegistry:
             )
         ):
             self._bot_imports_on_open.add(record.id)
+        record._bot_access = self.bot_access
         self._records[item_copy["id"]] = record
         durable_item = dict(item_copy)
         durable_item["lifecycle"] = lifecycle_to_dict(lifecycle)
@@ -1278,6 +1365,12 @@ class TransferRegistry:
         self._revision += 1
         record._changed_at = self._revision
 
+    def refresh_bot_retries(self) -> None:
+        """Report failed Bot Imports again after what allows a retry changed."""
+        for record in self._records.values():
+            if record.status is TransferStatus.ERROR and record.bot_import:
+                self._touch(record)
+
     def _note_removed(self, identity: str) -> None:
         self._revision += 1
         self._removed.append((self._revision, identity))
@@ -1351,7 +1444,7 @@ class TransferRegistry:
         )
 
     def _log_record(
-        self, record: TransferRecord, diagnostic: tuple[str, str] | None
+        self, record: TransferRecord, diagnostic: tuple[str, str | None] | None
     ) -> None:
         """Log committed lifecycle changes, never byte callbacks or poll snapshots."""
         current = self._log_snapshot(record)
@@ -1372,6 +1465,8 @@ class TransferRegistry:
                 or newly_interrupted_workspace
             )
             and not record.context.get("demo_read_only")
+            # The torrent or archive reports the files that it saved.
+            and (outcome == "Failed" or record.workspace_parent_id is None)
         ):
             scope = (
                 "telegram"
@@ -1398,8 +1493,14 @@ class TransferRegistry:
                     )
                 else:
                     diagnostic = ("UPLOAD_INTERRUPTED", "Start a new upload.")
-            elif outcome == "Failed" and diagnostic is None:
-                diagnostic = ("TRANSFER_FAILED", "Check the transfer in Transfers.")
+            elif outcome == "Failed":
+                # The owner reads the fixed text for the code.
+                diagnostic = (diagnostic or ("TRANSFER_FAILED",))[0], None
+            facts = transfer_facts(
+                record,
+                error_type=record.error_type if outcome == "Failed" else None,
+                folder_name=self.folder_name,
+            )
             self.owner_logs.record(
                 area=TRANSFER_AREAS.get(scope, "Transfers")
                 if isinstance(scope, str)
@@ -1407,6 +1508,8 @@ class TransferRegistry:
                 outcome=outcome,
                 name=record.context.get("name"),
                 diagnostic=diagnostic,
+                details=facts.details,
+                group=facts.group,
             )
         if previous is None:
             logger.debug("Transfer queued id=%s bytes=%s", record.id, record.total)
@@ -1783,8 +1886,8 @@ class TransferRegistry:
     @_journalled
     async def create_group(
         self, phase: str, jobs: list[tuple[str, int, dict[str, Any]]]
-    ) -> None:
-        """Create a workspace's next child jobs in one database transaction.
+    ) -> list[TransferRecord]:
+        """Create several jobs in one database transaction and return the new ones.
 
         Each job is ``(id, total, context)``. Known IDs are kept as they are. Jobs
         at the end of the list are left out while the registry has no room.
@@ -1794,7 +1897,7 @@ class TransferRegistry:
                 raise RuntimeError("Transfer registry is shutting down")
             jobs = [job for job in jobs if job[0] not in self._records]
             if not jobs:
-                return
+                return []
             room = await self._make_room(len(jobs))
             records = [
                 self._new_record(identity, phase, total, context)
@@ -1825,6 +1928,7 @@ class TransferRegistry:
                     ) from None
                 raise
         self._schedule_prune()
+        return records
 
     async def _make_room(self, wanted: int) -> int:
         """Move the oldest finished jobs to history; return how many new ones fit."""
@@ -1865,6 +1969,7 @@ class TransferRegistry:
 
     async def _insert(self, record: TransferRecord) -> None:
         record._accepted = False
+        record._bot_access = self.bot_access
         self._records[record.id] = record
         try:
             await self._persist(record)
@@ -2282,6 +2387,7 @@ class TransferRegistry:
         else:
             record.context.pop("restart_retryable", None)
             error = str(exc) or type(exc).__name__
+        record.error_type = type(exc).__name__
         await self.update(
             record.id,
             status=TransferStatus.ERROR,

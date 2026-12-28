@@ -8,6 +8,8 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -16,7 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from pymongo import InsertOne
+from pymongo import InsertOne, monitoring
 
 from tests.support.mongo_fixtures import new_store, store_from_payload
 from tgdrive.core.errors import (
@@ -1167,6 +1169,90 @@ def test_shared_file_lookup_revalidates_scope_password_and_expiry(
     assert backend.db.shares.count_documents({}) == 1
 
 
+@pytest.mark.parametrize("few", [0, 5000])
+def test_shared_search_stays_inside_the_share_across_folder_batches(
+    store, monkeypatch, few
+):
+    """It gives the same answer from the matching words and from the folders."""
+    listings = "tgdrive.storage.catalog_listings"
+    monkeypatch.setattr("tgdrive.storage.catalog_common.BATCH_SIZE", 2)
+    monkeypatch.setattr(f"{listings}._SHARED_FOLDER_BATCH", 2)
+    monkeypatch.setattr(f"{listings}._FEW_MATCHES", few)
+    store.add_file("/", "clip outside.mp4", 1, 1)
+    shared = path(store.create_folder("/", "Shared"))
+    for index in range(5):
+        season = path(store.create_folder(shared, f"Season {index}"))
+        extras = path(store.create_folder(season, "Extras"))
+        store.add_file(extras, f"clip {index}.mp4", index + 2, 1)
+        if index == 4:
+            store.set_trashed(season, True)
+    token = store.create_share(shared)
+    first = store.search_page("clip", limit=3, share_token=token)
+    rest = store.search_page("clip", limit=3, offset=3, share_token=token)
+    assert (first["total"], first["capped"]) == (4, False)
+    assert {
+        row["name"]: row["parent_names"] for row in first["items"] + rest["items"]
+    } == {
+        f"clip {index}.mp4": ["Shared", f"Season {index}", "Extras"]
+        for index in range(4)
+    }
+    assert store.search_page("clip 0", share_token=token)["total"] == 1
+    assert store.search_page("_", share_token=token)["total"] == 0
+    # Above the limit, the first names of all folders are among the results.
+    monkeypatch.setattr(f"{listings}.MAX_SEARCH_MATCHES", 2)
+    most = store.search_page("clip", sort="name", order="asc", share_token=token)
+    assert (most["total"], most["capped"]) == (2, True)
+    assert [row["name"] for row in most["items"]] == ["clip 0.mp4", "clip 1.mp4"]
+
+
+def test_shared_search_reads_only_the_shared_folder_or_the_few_matches(store):
+    """The size of the rest of the drive must not decide what a visitor costs."""
+    from tgdrive.storage.portable_catalog import PortableCatalog
+
+    db = store.backend.db
+    shared, private = (store.create_folder("/", name) for name in ("Shared", "Private"))
+
+    def add(parent, word, count):
+        db.nodes.insert_many(
+            PortableCatalog.node_document(
+                f"{word}-{parent['id']}-{index}",
+                parent["id"],
+                f"{word} {index}.jpg",
+                "file",
+                message_id=index + 1,
+                size=1,
+                upload_date=datetime(2020, 1, 1, tzinfo=UTC).isoformat(),
+            )
+            for index in range(count)
+        )
+
+    add(private, "scan", 20_000)
+    add(shared, "scan", 200)
+    add(shared, "other", 1_800)
+    add(shared, "unique", 1)
+    token = store.create_share(path(shared))
+
+    def documents_read(query):
+        """How many documents one search loads, and how many it finds."""
+        db.system.profile.drop()
+        db.command("profile", 2)
+        try:
+            found = store.search_page(query, limit=50, share_token=token)["total"]
+        finally:
+            db.command("profile", 0)
+        reads = db.system.profile.find({"ns": f"{db.name}.nodes"})
+        return sum(row.get("docsExamined", 0) for row in reads), found
+
+    read, found = documents_read("scan")
+    assert found == 200 and 200 <= read <= 2_500
+    read, found = documents_read("unique")
+    assert found == 1 and 1 <= read <= 50
+    read, found = documents_read("scan unique")
+    assert found == 0 and read <= 50
+    read, found = documents_read("absent")
+    assert found == 0 and read <= 50
+
+
 def test_share_opens_concurrently_deduplicate_and_restore_legacy_counts(store, backend):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1893,7 +1979,8 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
         else:
             assert completed.task is None
         assert completed.status is TransferStatus.COMPLETED
-        assert completed.current == completed.total == len(message_ids)
+        # Counted in items: the folder and three files were left to remove.
+        assert completed.current == completed.total == (4 if larger_subtree else 1)
         assert reopened.pending_deletions() == []
         assert reopened.statistics()["trashed_files"] == 0
         assert reopened.message_ids(untouched) == [999]
@@ -2240,3 +2327,188 @@ def test_startup_repairs_totals_and_opens_without_an_impossible_index(
         reopened.rename("/twin", "Three.txt")
     MongoStore(backend).close()
     assert "active_sibling_names" in backend.db.nodes.index_information()
+
+
+class SentReads(monitoring.CommandListener):
+    """Every read of the catalog items, so a test can ask MongoDB to explain it."""
+
+    PARTS = ("find", "filter", "projection", "sort", "skip", "limit")
+
+    def __init__(self):
+        self.sent = []
+
+    def started(self, event):
+        command = event.command
+        if event.command_name == "find" and command["find"] == "nodes":
+            self.sent.append({k: command[k] for k in self.PARTS if k in command})
+        elif event.command_name == "aggregate" and command["aggregate"] == "nodes":
+            pipeline = {"pipeline": command["pipeline"], "cursor": {}}
+            self.sent.append({"aggregate": "nodes"} | pipeline)
+
+    def succeeded(self, event):
+        pass
+
+    def failed(self, event):
+        pass
+
+
+def items_read(database, command) -> int:
+    """How many items MongoDB reads for a command, besides its indexes."""
+
+    def values(plan):
+        if isinstance(plan, dict):
+            for key, value in plan.items():
+                if key == "totalDocsExamined":
+                    yield value
+                else:
+                    yield from values(value)
+        elif isinstance(plan, list):
+            for value in plan:
+                yield from values(value)
+
+    plan = database.command("explain", command, verbosity="executionStats")
+    return sum(values(plan))
+
+
+def test_large_folders_and_common_words_are_answered_from_indexes(
+    tmp_path, monkeypatch
+):
+    from tgdrive.storage import catalog_listings, mongo
+    from tgdrive.storage.catalog_schema import recount_totals
+
+    reads = SentReads()
+    mongo_client = mongo.MongoClient
+    monkeypatch.setattr(
+        mongo,
+        "MongoClient",
+        lambda *args, **options: mongo_client(
+            *args, event_listeners=[reads], **options
+        ),
+    )
+    monkeypatch.setattr(catalog_listings, "MAX_SEARCH_MATCHES", 20)
+    with (
+        isolated_backend(tmp_path) as backend,
+        closing(MongoStore.create(backend)) as store,
+    ):
+        folder = path(store.create_folder("/", "Large"))
+        with store.metadata_batch():
+            for number in range(300):
+                kind = "jpg" if number % 3 else "txt"
+                store.add_file(folder, f"Rome photo {number}.{kind}", number + 1, 1)
+            for number in range(5):
+                store.create_folder(folder, f"Photos {number}")
+
+        def read_by(action):
+            reads.sent.clear()
+            result = action()
+            sent = reads.sent.copy()
+            assert sent
+            return result, [items_read(backend.db, command) for command in sent]
+
+        totals, read = read_by(lambda: recount_totals(backend))
+        assert totals == store.statistics() and read == [0, 0]
+        node = store._graph.get(folder[1:])
+        assert node is not None
+        counted, read = read_by(lambda: store._tree.totals([node], limit=1000))
+        assert counted == (300, 6, 300) and sum(read) == 0
+        for group, count in ((None, 305), ("media", 200)):
+            for sort in ("name", "size", "date", "type"):
+                if group and sort in {"size", "date"}:
+                    continue
+                whole = store.list_page(folder, limit=500, sort=sort, group=group)
+                page, read = read_by(
+                    lambda sort=sort, group=group, count=count: store.list_page(
+                        folder, offset=count - 4, limit=10, sort=sort, group=group
+                    )
+                )
+                assert page["items"] == whole["items"][-4:]
+                assert page["total"] == whole["total"] == count
+                # Only the four items of the page. There is no index for "type".
+                assert sum(read) == 4 or sort == "type", (sort, group, read)
+        page, read = read_by(lambda: store.search_page("photo", limit=25))
+        assert page["capped"] and page["total"] == 20
+        assert page["items"][0]["name"].startswith("Photos ")
+        assert max(read) <= 21, read
+
+
+def test_large_folder_totals_follow_while_other_changes_go_on(
+    store, backend, monkeypatch
+):
+    from tgdrive.storage import catalog_totals, catalog_tree
+    from tgdrive.storage.catalog_schema import recount_totals
+
+    monkeypatch.setattr(catalog_tree, "COUNTED_AT_ONCE", 5)
+    monkeypatch.setattr(catalog_totals, "_DELAY_SECONDS", 0.01)
+    large = path(store.create_folder("/", "Large"))
+    inner = path(store.create_folder(large, "Inner"))
+    with store.metadata_batch():
+        for number in range(40):
+            store.add_file(inner, f"{number}.txt", number + 1, 3)
+
+    def toggle():
+        for number in range(15):
+            store.set_trashed(large, number % 2 == 0)
+
+    def add():
+        for number in range(30):
+            item = path(store.add_file("/", f"New {number}.txt", 1000 + number, 5))
+            if number % 3 == 0:
+                store.set_trashed(item, True)
+
+    with ThreadPoolExecutor(2) as workers:
+        for work in [workers.submit(toggle), workers.submit(add)]:
+            work.result(60)
+    deadline = time.monotonic() + 30
+    while backend.db.catalog.find_one({"_id": "catalog"})["totals_pending"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert store.statistics() == recount_totals(backend)
+    assert store.statistics()["trashed_files"] == 40 + 10
+
+
+def test_a_large_deletion_is_hidden_at_once_and_valid_at_every_step(
+    store, backend, monkeypatch
+):
+    from tgdrive.storage import catalog_common, catalog_deletions, deletion_batches
+
+    monkeypatch.setattr(catalog_common, "BATCH_SIZE", 10)
+    monkeypatch.setattr(catalog_deletions, "LISTED_AT_ONCE", 5)
+    monkeypatch.setattr(catalog_deletions, "_MANIFEST_ROWS", 2)
+    monkeypatch.setattr(deletion_batches, "BUCKET_SIZE", 4)
+    large = path(store.create_folder("/", "Large"))
+    inner = path(store.create_folder(large, "Inner"))
+    with store.metadata_batch():
+        for number in range(40):
+            store.add_file(inner, f"{number}.txt", number + 1, 3)
+    moved = path(store.add_file(inner, "moved.txt", 900, 3))
+    store.move(moved, "/")
+    small = path(store.add_file("/", "small.txt", 901, 3))
+    store.set_trashed_many([large, small], True)
+    intent, other = store.begin_deletions([large, small])
+    assert intent["message_count"] == 0
+    states = []
+
+    def check(removed, items):
+        assert items <= 41 and not store.list_trash()
+        with pytest.raises(ValidationError, match="pending permanent deletion"):
+            store.set_trashed(large, False)
+        listed = {
+            row.get("intent_id", row["_id"]) for row in backend.db.deletions.find({})
+        }
+        states.append((removed, intent["id"] in listed))
+        waiting = backend.db.catalog.find_one({"_id": "catalog"})["deletion_requests"]
+        assert (intent["id"] in waiting) != (intent["id"] in listed)
+        # Checks the listed messages against the items that are left.
+        exported = {row["id"] for row in store.export()["deletions"]}
+        assert exported == listed and other["id"] in listed
+        store.add_file("/", f"during {len(states)}.txt", 2000 + len(states), 1)
+
+    messages = store.finish_deletion(intent["id"], report=check)
+    assert messages == list(range(1, 41))
+    assert states[0] == (0, False) and states[-1] == (41, True)
+    assert len(states) > 8
+    assert backend.db.nodes.count_documents({"kind": "folder"}) == 1
+    assert backend.db.deletions.count_documents({"intent_id": intent["id"]}) == 0
+    names = {row["name"] for row in store.list_page("/", limit=100)["items"]}
+    assert "moved.txt" in names and len(names) == 1 + len(states)
+    assert store.statistics()["trashed_files"] == 1

@@ -2,6 +2,35 @@
     container-type: inline-size;
     position: relative;
 }
+.shares-kinds {
+    display: flex;
+    gap: 1px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--line);
+}
+.shares-kinds button {
+    min-height: 44px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 8px 8px 0 0;
+    box-shadow: inset 0 -2px transparent;
+    color: var(--muted);
+    background: transparent;
+    font-size: 13px;
+    font-weight: 550;
+}
+.shares-kinds button:hover {
+    background: var(--hover);
+}
+.shares-kinds button[data-selected] {
+    color: var(--action);
+    box-shadow: inset 0 -2px var(--action);
+}
+.shares-kinds span {
+    margin-left: 4px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
 .shares-toolbar {
     display: flex;
     align-items: center;
@@ -258,6 +287,12 @@
             124px 216px;
         column-gap: 16px;
         padding-inline: 12px;
+    }
+    [data-kind="download"] :is(.share-columns, .share-row) {
+        grid-template-columns: 36px minmax(0, 1fr) minmax(140px, 190px) 216px;
+    }
+    [data-kind="download"] .share-row-actions {
+        grid-column: 4;
     }
     .share-columns {
         display: grid;

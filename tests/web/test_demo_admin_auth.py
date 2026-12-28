@@ -85,6 +85,29 @@ def test_demo_visitor_cannot_confirm_bot_intake_review(tmp_path, monkeypatch):
         review.assert_not_awaited()
 
 
+def test_only_the_demo_administrator_sees_and_manages_allowed_users(tmp_path):
+    url = "/api/v1/settings/bot-mode"
+    user = url + "/allowed-users/987654321"
+    with auth_client(tmp_path, TELEGRAM_ADMIN_IDS="123123123") as (client, _, _):
+        assert sign_in(client, ADMIN).status_code == 200
+        saved = client.put(user, json={"name": "Asha"}, headers=ORIGIN)
+        assert [row["id"] for row in saved.json()["allowed_users"]] == [
+            123123123,
+            987654321,
+        ]
+        client.cookies.clear()
+        assert sign_in(client, VISITOR).status_code == 200
+        response = client.get(url)
+        assert response.status_code == 200
+        assert response.json()["allowed_users"] is None
+        for private in ("123123123", "987654321", "Asha"):
+            assert private not in response.text
+        for method in ("PUT", "PATCH", "DELETE"):
+            refused = client.request(method, user, json={}, headers=ORIGIN)
+            assert refused.status_code == 403
+            assert "Asha" not in refused.text
+
+
 @pytest.mark.parametrize("password,privileged", [(VISITOR, False), (ADMIN, True)])
 def test_same_login_form_grants_only_the_passwords_signed_access(
     tmp_path, password, privileged, monkeypatch
@@ -129,6 +152,7 @@ def test_same_login_form_grants_only_the_passwords_signed_access(
             "demo_mode": True,
             "demo_admin": False,
             "demo_read_only": True,
+            "demo_open": False,
         }
         with pytest.raises(InvalidSession, match="revoked"):
             client.app.state.sessions.verify(token)

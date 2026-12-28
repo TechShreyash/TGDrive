@@ -26,6 +26,7 @@ from typing import Any, cast
 from urllib.parse import unquote, urlsplit
 
 from fastapi import Request, Response, UploadFile
+from pydantic import SecretStr
 from telethon import types
 from telethon.errors import (
     PasswordHashInvalidError,
@@ -40,13 +41,17 @@ from tgdrive.core.config import Settings
 from tgdrive.core.security import SESSION_COOKIE
 from tgdrive.media.port import MediaQueueFull
 from tgdrive.media.preloading import PreloadManager
+from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.settings.management import ConnectionManager
 from tgdrive.settings.premium_login import PremiumLoginService
 from tgdrive.storage import mongo as fixture_mongo
 from tgdrive.storage.mongo import MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.telegram.bot_mode import BotMode
 from tgdrive.telegram.client_pool import ClientEntry, ClientPool
 from tgdrive.telegram.clients import Client, TelegramMessage
+from tgdrive.telegram.connection_errors import TelegramConnectionError
+from tgdrive.telegram.main_bot import MainBot
 from tgdrive.transfers.manager import TransferCancelled, TransferEmptyFile
 from tgdrive.transfers.remote import RemoteFileInfo
 from tgdrive.transfers.tasks import TransferRecord, TransferRegistry, TransferStatus
@@ -685,6 +690,8 @@ async def fixture_verify_connection(
     if row.kind == "user":
         return "synthetic-premium-account"
     prefix = row.credential.get_secret_value().split(":", 1)[0]
+    if prefix == "777777":
+        raise SettingsProblem("No channel rights", code="CHANNEL_RIGHTS")
     if prefix == "123456":
         return FixtureClient.name
     runtime_name = "synthetic-bot-" + prefix
@@ -694,6 +701,40 @@ async def fixture_verify_connection(
         {"display_name": "Fixture Archive Bot", "username": "fixture_archive_bot"},
     )
     return runtime_name
+
+
+class FixtureBotMode:
+    """Stands in for the Main Bot's Telegram connection."""
+
+    def __init__(self) -> None:
+        self.client = SimpleNamespace(
+            connection_error=None,
+            is_connected=True,
+            display_name="Fixture Inbox Bot",
+            username="fixture_inbox_bot",
+            skip_missed_messages=self._skip_missed,
+        )
+        self.started = False
+        self.access_problem = None
+        self.active_imports = 0
+
+    async def start(self) -> None:
+        self.started = True
+
+    async def stop(self) -> None:
+        self.started = False
+
+    async def retire(self) -> None:
+        self.active_imports = 0
+
+    async def verify_access(self) -> None:
+        pass
+
+    async def renew_token(self, _token: str) -> None:
+        self.client.connection_error = None
+
+    async def _skip_missed(self) -> None:
+        pass
 
 
 class FixtureReplica:
@@ -767,6 +808,7 @@ class FixtureReplica:
                 else None,
             }.get(name, default)
         )
+        self.backup_bot_token = lambda: None
         self.journal.get_many = lambda defaults: {
             name: self.journal.get(name, default) for name, default in defaults.items()
         }
@@ -807,8 +849,6 @@ class FixtureReplica:
 
     def recovery_file(self):
         if not self.state["backup_file_available"]:
-            from tgdrive.settings.managed_settings import SettingsProblem
-
             raise SettingsProblem("Create and confirm a backup first.", status=404)
         return self._download_path
 
@@ -847,8 +887,6 @@ class FixtureReplica:
 
     async def before_mutation(self):
         if self.blocked:
-            from tgdrive.settings.managed_settings import SettingsProblem
-
             raise SettingsProblem("Recovery is in progress.", status=409)
 
     @property
@@ -1057,6 +1095,13 @@ class FixtureRuntime:
     preloads: PreloadManager
     reading_path: str
     connection_manager: ConnectionManager
+    settings: Settings
+    main_bot: MainBot
+    bot_mode: BotMode | None = None
+    telegram_ready = True
+
+    def retry_connections(self, *, now: bool = False) -> None:
+        pass
 
     def __init__(self) -> None:
         self.mongo = FixtureMongoBackend()
@@ -1198,6 +1243,15 @@ fixture_mongo._backends[
 runtime.connection_manager = ConnectionManager(
     settings, runtime, verifier=fixture_verify_connection
 )
+runtime.settings = settings
+runtime.main_bot = MainBot(
+    runtime,
+    lambda: (
+        cast(BotMode, FixtureBotMode())
+        if settings.main_bot_token_value and settings.managed_main_bot_enabled
+        else None
+    ),
+)
 app = create_app(settings, runtime=runtime)
 if os.environ.get("TGDRIVE_UI_SHOWCASE") == "1":
     from tests.support.showcase_data import install
@@ -1299,7 +1353,38 @@ async def seed_bot_intake_review(request: Request) -> dict[str, str]:
         phase="bot_intake_timeout",
         error="Telegram timed out. Try again.",
     )
+    gone = await registry.create(
+        "downloading",
+        total=16,
+        context={
+            "kind": "upload",
+            "source_kind": "telegram",
+            "destination": "/",
+            "name": "gone.bin",
+            "bot_resend": True,
+        },
+    )
+    await registry.update(
+        gone.id, status=TransferStatus.ERROR, phase="error", error="Import failed."
+    )
     return {"id": record.id, "timeout_id": timed_out.id}
+
+
+@app.post("/__test__/main-bot")
+async def set_main_bot(
+    request: Request, token: str = "", problem: str = "", imports: int = 0
+) -> dict[str, bool]:
+    """Configure the bot as the environment would, or break its connection."""
+    _control(request)
+    if token:
+        settings.main_bot_token = SecretStr(token)
+        await runtime.main_bot.apply()
+    mode = cast(Any, runtime.bot_mode)
+    mode.client.connection_error = (
+        TelegramConnectionError("Synthetic problem", problem) if problem else None
+    )
+    mode.active_imports = imports
+    return {"started": mode.started}
 
 
 @app.post("/__test__/finish/{transfer_id}")

@@ -435,11 +435,11 @@ def test_recovery_only_inspection_confirmation_resume_and_activation(
     if catalog_only:
         expect(database_only).to_be_checked()
         expect(
-            section.get_by_label("Replacement main bot token (optional)", exact=True)
+            section.get_by_label("Replacement Storage Bot token (optional)", exact=True)
         ).to_be_empty()
     else:
         section.get_by_label("New main channel ID", exact=True).fill(target)
-        section.get_by_label("New main bot token", exact=True).fill(MAIN_BOT)
+        section.get_by_label("New Storage Bot token", exact=True).fill(MAIN_BOT)
     confirmation = (
         section.locator("label").filter(has_text="to confirm").locator("input")
     )

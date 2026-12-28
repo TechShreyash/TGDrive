@@ -708,15 +708,14 @@ def test_root_mixed_cards_keep_compact_desktop_bounds(server, desktop, width, th
                 }
             ],
         )
-        first_folder = next(item for item in data["items"] if item["type"] == "folder")
+        folders = [item for item in data["items"] if item["type"] == "folder"]
+        if len(folders) < 2:  # Only the first page of a listing has the folders.
+            route.fulfill(response=response, json=data)
+            return
+        first_folder, short_folder = folders[:2]
         first_folder["name"] = folder_name
         first_folder["starred"] = True
         first_folder["read_only"] = width == 320
-        short_folder = next(
-            item
-            for item in data["items"]
-            if item["type"] == "folder" and item is not first_folder
-        )
         short_folder["name"] = "Short folder"
         short_folder["starred"] = True
         route.fulfill(response=response, json=data)

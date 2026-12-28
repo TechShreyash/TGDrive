@@ -70,7 +70,7 @@ async def test_completed_recovery_commit_survives_cleanup_failure_without_recopy
         replica = ChannelReplica(
             configured, replica.runtime, transport_factory=remote.factory
         )
-        replica.start = lambda: None
+        replica.start = lambda *, after=0.0: None
         await replica.action("retry")
         await replica._recover_copy(recovery)
         assert replica.journal.get("candidate") == completed

@@ -10,7 +10,7 @@ import pickle
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -34,17 +34,19 @@ from tgdrive.replication.replica_activation import (
     effective_settings,
     prepare_activation,
 )
-from tgdrive.replication.replica_settings import POLICIES
+from tgdrive.replication.replica_settings import BOTS_ROW, POLICIES
 from tgdrive.replication.replica_state import read_private
 from tgdrive.settings.managed_settings import (
     ManagedClient,
     ManagedDocument,
+    ManagedMainBot,
     SettingsProblem,
+    apply_document,
     credential_id,
     read_document,
     save_document,
 )
-from tgdrive.storage.mongo import DatabaseUnavailable, for_settings
+from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend, for_settings
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import SCHEMA_VERSION
 
@@ -342,6 +344,68 @@ def test_changed_catalog_and_foreign_nonempty_drive_are_never_overwritten(settin
         _apply(settings)
     assert installed(settings)["storage_channel_id"] == OLD
     assert not (settings.resolved_data_dir / "recovery-archive").exists()
+
+
+def test_this_servers_main_bot_stays_off_after_a_restore(settings):
+    settings.main_bot_token = SecretStr("33333:" + "m" * 24)  # The original drive's.
+    prepare_activation(settings, candidate(settings, catalog(settings)))
+    _apply(settings)
+    restored = effective_settings(settings)
+    assert restored.main_bot_token_value == "33333:" + "m" * 24
+    assert restored.managed_main_bot_enabled is False  # Until the owner turns it on.
+    # Later starts no longer read the recovery record, so the choice is saved.
+    current = read_document(settings.resolved_data_dir)
+    assert current is not None and current.main_bot is not None
+    apply_document(settings, current)
+    assert settings.main_bot_token_value == "33333:" + "m" * 24
+    assert settings.managed_main_bot_enabled is False
+    token = "44444:" + "n" * 24
+    save_document(
+        settings.resolved_data_dir,
+        current.model_copy(
+            update={
+                "revision": current.revision + 1,
+                "main_bot": ManagedMainBot(credential=SecretStr(token)),
+            }
+        ),
+        current.revision,
+    )
+    restored = effective_settings(settings)
+    assert restored.main_bot_token_value == token
+    assert restored.managed_main_bot_enabled is True
+
+
+def test_a_restored_main_bot_stays_off_until_the_owner_turns_it_on(settings):
+    token = "55555:" + "r" * 24
+    settings.main_bot_token = SecretStr("33333:" + "m" * 24)
+    catalog(settings)
+    backend = for_settings(settings)
+    backend.db.settings.insert_one(
+        {
+            "_id": BOTS_ROW,
+            "document": {
+                "avoid_temporary_copies": True,
+                "main_bot": {"credential": token, "enabled": True},
+                "allowed_users": [{"id": 42, "name": "Ann"}],
+            },
+        }
+    )
+    value = candidate(settings)
+    backend.db.settings.delete_one({"_id": BOTS_ROW})
+    prepare_activation(settings, value)
+    _apply(settings)
+    restored = effective_settings(settings)
+    assert restored.main_bot_token_value == token
+    assert restored.managed_main_bot_enabled is False
+    saved = backend.db.settings.find_one({"_id": "bot-preferences"})
+    assert saved is not None
+    assert saved["allowed_users"] == [{"id": 42, "name": "Ann"}]
+    assert saved["avoid_temporary_copies"] is True
+    assert backend.db.settings.find_one({"_id": BOTS_ROW}) is None
+    # An earlier version still opens the restored drive.
+    assert set(saved["document"]) == {"folder_path", "site_url", "encrypt"}
+    connections = backend.db.settings.find_one({"_id": "telegram"})
+    assert connections is not None and "main_bot" not in connections["document"]
 
 
 def test_applied_settings_keep_newer_connections_and_never_reinstall_catalog(settings):
@@ -2112,3 +2176,89 @@ def test_corrupt_dual_source_or_empty_candidates_are_not_misclassified_as_v1(
         with pytest.raises(ActivationError) as error:
             prepare_activation(settings, corrupt)
         assert error.value.code == "RECOVERY_ACTIVATION_FAILED"
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_a_restore_finishes_a_deletion_that_was_running_at_the_backup(
+    settings, monkeypatch, removed
+):
+    """A folder that is already half gone must not come back as an item in Trash."""
+    from tests.support.mongo_fixtures import FakeMongoBackend
+    from tgdrive.storage import catalog_common, catalog_deletions
+
+    monkeypatch.setattr(catalog_common, "BATCH_SIZE", 2)
+    monkeypatch.setattr(catalog_deletions, "LISTED_AT_ONCE", 2)
+    source = FakeMongoBackend()
+    for name, rows in cast(Backend, for_settings(settings)).data.items():
+        source.db[name].rows = copy.deepcopy(rows)
+    drive = MongoStore(cast(MongoBackend, source))
+    folder = "/" + drive.create_folder("/", "Large")["id"]
+    for number in range(200, 207):
+        drive.add_file(folder, f"{number}.txt", number, 1)
+    drive.set_trashed(folder, True)
+    intent = drive.begin_deletion(folder, channel_id=OLD)
+
+    class Stopped(Exception):
+        pass
+
+    def stop(gone, _items):
+        if gone:
+            raise Stopped
+
+    if removed:
+        with pytest.raises(Stopped):
+            drive.finish_deletion(intent["id"], report=stop)
+    items = drive.db.nodes.count_documents({})
+    assert items == (8 if removed else 10)
+    payload = drive.export()
+    database = database_snapshot(settings)
+    for name in ("catalog", "nodes", "shares", "operations", "deletions"):
+        database[name] = copy.deepcopy(source.db[name].rows)
+    drive.close()
+    value = candidate(settings, payload, database=database)
+    prepare_activation(settings, value)
+    assert _apply(effective_settings(settings))
+
+    restored = FakeMongoBackend()
+    for name, rows in cast(Backend, for_settings(settings)).data.items():
+        restored.db[name].rows = copy.deepcopy(rows)
+    store = MongoStore(cast(MongoBackend, restored))
+    assert store.list_trash() == {}
+    [waiting] = store.pending_deletions()
+    assert waiting["root_id"] == folder[1:] and waiting["channel_id"] == NEW
+    # The restored history can still hold a job with the old ID.
+    assert waiting["id"] != intent["id"]
+    assert store.db.nodes.count_documents({}) == items
+    store.export()
+    store.finish_deletion(waiting["id"])
+    assert store.db.nodes.count_documents({}) == 2
+    assert store.statistics() == {
+        "files": 1,
+        "folders": 0,
+        "total_bytes": 42,
+        "trashed_files": 0,
+        "trashed_bytes": 0,
+    }
+    store.close()
+
+
+def test_a_count_of_the_totals_does_not_stop_a_prepared_restore(settings, monkeypatch):
+    """The background count can finish after the owner has confirmed the restore."""
+    from tgdrive.storage import catalog_totals, catalog_tree
+
+    monkeypatch.setattr(catalog_totals.CatalogTotals, "recount_soon", lambda _self: 0)
+    monkeypatch.setattr(catalog_tree, "COUNTED_AT_ONCE", 1)
+    value = candidate(settings)
+    backend = for_settings(settings)
+    sessions = SimpleNamespace(start_session=lambda **_kwargs: nullcontext(object()))
+    monkeypatch.setattr(backend, "client", sessions, raising=False)
+    live = MongoStore(backend)
+    folder = "/" + live.create_folder("/", "Large")["id"]
+    live.add_file(folder, "1.txt", 200, 1)
+    live.set_trashed(folder, True)
+    prepare_activation(settings, value)
+    live._totals.recount()
+    assert live.statistics()["trashed_files"] == 1
+    live.close()
+    assert _apply(effective_settings(settings))
+    assert installed(settings)["storage_channel_id"] == NEW

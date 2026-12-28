@@ -3,6 +3,7 @@ import BrandLogo from "../shared/BrandLogo";
 import ThemeControl from "../shared/ThemeControl";
 import { ToastNotice as Toast, type ToastMessage } from "../shared/components";
 import type { View } from "../shared/types";
+import OwnerSignIn from "./OwnerSignIn";
 import SidebarLogout from "./SidebarLogout";
 
 export interface RecoveryShellProps {
@@ -14,6 +15,7 @@ export interface RecoveryShellProps {
     recoveryContent: ReactNode;
     toast: ToastMessage | null;
     onCloseToast: () => void;
+    onOwnerSignIn?: () => void;
     onLoggedOut: () => void;
 }
 
@@ -26,6 +28,7 @@ export default function RecoveryShell({
     recoveryContent,
     toast,
     onCloseToast,
+    onOwnerSignIn,
     onLoggedOut,
 }: RecoveryShellProps) {
     return (
@@ -44,7 +47,11 @@ export default function RecoveryShell({
                         </a>
                     )}
                     <ThemeControl />
-                    <SidebarLogout onLoggedOut={onLoggedOut} />
+                    {onOwnerSignIn ? (
+                        <OwnerSignIn onOpen={onOwnerSignIn} />
+                    ) : (
+                        <SidebarLogout onLoggedOut={onLoggedOut} />
+                    )}
                 </div>
             </header>
             <main id="main-content" className="channel-recovery-main">

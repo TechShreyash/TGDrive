@@ -77,6 +77,16 @@ export default function ServerResourcesTab({
         stagingCapacity.effective.available
             ? measuredNumber(stagingCapacity.effective.free_bytes)
             : null;
+    // Without a configured backing check, the filesystem reading is the limit
+    // TGDrive enforces, so show its headroom and say what it measures.
+    const stagingHeadroom =
+        stagingFree !== null || stagingCapacity?.backing.configured === false
+            ? measuredNumber(stagingCapacity?.effective.headroom_bytes)
+            : null;
+    const visibleHeadroom =
+        diskCapacity?.backing.configured === false
+            ? measuredNumber(diskCapacity.effective.headroom_bytes)
+            : null;
     let stagingFreeDetail = "No upload disk reading available.";
     if (stagingFree !== null) {
         stagingFreeDetail = "Space before the free-space reserve";
@@ -101,6 +111,14 @@ export default function ServerResourcesTab({
                 </div>
                 <div className="performance-resource-summary">
                     <div className="performance-cache-meter-grid">
+                        {!database && snapshotCurrent && (
+                            <UsageMeter
+                                label="MongoDB catalog storage"
+                                used={NaN}
+                                total={NaN}
+                                detail="MongoDB did not report its size"
+                            />
+                        )}
                         {database && (
                             <UsageMeter
                                 label="MongoDB catalog storage"
@@ -197,6 +215,9 @@ export default function ServerResourcesTab({
                                     </strong>
                                 </div>
                                 <small>
+                                    {visibleHeadroom !== null &&
+                                        formatBytes(visibleHeadroom) +
+                                            " available after reserve. "}
                                     Reported by the container or operating
                                     system.
                                 </small>
@@ -298,16 +319,14 @@ export default function ServerResourcesTab({
                         <div>
                             <dt>Available after reserve</dt>
                             <dd>
-                                {stagingFree === null ||
-                                stagingCapacity?.effective.headroom_bytes ==
-                                    null
+                                {stagingHeadroom === null
                                     ? "Unavailable"
-                                    : formatBytes(
-                                          stagingCapacity.effective
-                                              .headroom_bytes,
-                                      )}
+                                    : formatBytes(stagingHeadroom)}
                             </dd>
                             <dd>
+                                {stagingHeadroom !== null &&
+                                    stagingFree === null &&
+                                    "On the filesystem visible to TGDrive. "}
                                 Outstanding upload reservations are separate
                             </dd>
                         </div>

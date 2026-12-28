@@ -62,6 +62,21 @@ it("names the keys that work on a row", () => {
     expect(keys(row({ isPublic: true }))).toBe("Shift+F10");
 });
 
+it("starts a visitor's search location at the shared folder", () => {
+    const location = (isPublic: boolean, parent_names?: string[]) =>
+        /class="search-result-location"[^>]*>([^<]*)/.exec(
+            row({
+                item: { ...makeItem("a", "a.jpg"), parent_names },
+                showLocation: true,
+                isPublic,
+            }),
+        )?.[1];
+    expect(location(false, ["Trips", "Rome"])).toBe("My Files / Trips / Rome");
+    expect(location(true, ["Trips", "Rome"])).toBe("Trips / Rome");
+    // A link to the whole drive has no folder name to show.
+    expect(location(true, [])).toBe("Shared Files");
+});
+
 it("shows the selection and what a row is shared through", () => {
     const html = row({
         selected: true,

@@ -25,6 +25,7 @@ PRELOAD = re.compile(r"^Preload during playback")
 @pytest.fixture
 def demo_server(monkeypatch, request):
     monkeypatch.setenv("DEMO_MODE", "true")
+    monkeypatch.setenv("DEMO_OPEN", "false")
     return request.getfixturevalue("server")
 
 
@@ -92,7 +93,7 @@ def test_demo_pages_lock_changes_keep_navigation_and_file_features(
     assert page.request.get(demo_server.url + "/api/config").json()["demo_mode"]
 
     def navigate(label):
-        if label in {"Transfer limits", "Timezone"}:
+        if label in {"Transfer limits", "Bot imports", "Timezone"}:
             page.get_by_role("navigation", name="Settings sections").get_by_role(
                 "link", name=label, exact=True
             ).click()
@@ -118,9 +119,14 @@ def test_demo_pages_lock_changes_keep_navigation_and_file_features(
         expect(
             page.get_by_role("button", name=f"{step} File split size (MiB)", exact=True)
         ).to_be_disabled()
+
+    navigate("Bot imports")
     expect(
         page.get_by_role("button", name="Change folder", exact=True)
     ).to_be_disabled()
+    users = page.get_by_role("region", name="Allowed users", exact=True)
+    expect(users).to_contain_text("hidden in the public demo")
+    expect(users.get_by_role("button")).to_have_count(0)
 
     navigate("Timezone")
     expect(page.get_by_label("Timezone", exact=True)).to_be_disabled()

@@ -295,10 +295,15 @@ the record to force startup or assume that it can replace the missing archive.
 1. Sign in and confirm the expected channel, restore point, and representative
    files and folders. Check **Connections** and sign in again to Telegram user
    accounts if requested.
-2. Download a representative original. Include a split file if the drive has
+2. In **Connections → Main Bot**, turn on **Receive files in Telegram** when this
+   drive should accept files from your bot. A backup restores the bot's token and
+   your allowed users, but the bot stays off, even if `MAIN_BOT_TOKEN` is set.
+   Turn it off on the original drive first if that still runs, so that both do
+   not import the same files.
+3. Download a representative original. Include a split file if the drive has
    one. Compare the download with a known copy using the
    [first download check](setup.md#5-open-your-drive).
-3. Open a share you expect to survive from a signed-out browser. Check
+4. Open a share you expect to survive from a signed-out browser. Check
    **Backups** and [confirm a fresh restore point](#how-backups-work) before
    retiring old resources.
 
@@ -333,8 +338,8 @@ again. The files in it are used again instead of being copied a second time.
 1. On **Storage recovery**, or in **Backups → Restore backup** if the catalog
    opens, expand **Main channel lost: restore from the backup channel**. Enter **Surviving backup channel ID** and **Surviving backup bot
    token**, then **Find backup**.
-2. Create an empty private main channel. Add the backup bot and a separate main
-   bot as administrators. Enter the new channel ID and main bot token, confirm,
+2. Create an empty private main channel. Add the backup bot and a separate
+   Storage Bot as administrators. Enter the new channel ID and Storage Bot token, confirm,
    then **Copy to new main channel**.
 3. Wait for **Recovered drive verified**, type the channel ID and choose
    **Activate recovered drive**. Restart when asked.
@@ -441,6 +446,11 @@ An earlier 2.3 version opens a complete backup made by this one. It refuses
 a backup that lists files without a copy, with `RECOVERY_FILE_INVALID` and
 "Authenticated recovery metadata is invalid; nothing changed." It never restores
 such a drive as if it were complete. Use this version to restore that file.
+
+An earlier 2.3 version can't back up a drive that has a **Download Link** you
+renamed, or read a backup of it. The same goes for a **Share Link** to a file that
+you named exactly `Download link`. Before you go back, open **Shared Links**, choose
+**All** in both tabs, and revoke these links. Your other links keep working.
 
 Let a restore finish before you change the version. If an earlier version opened
 the drive after a restore was interrupted, its files are kept, and this version

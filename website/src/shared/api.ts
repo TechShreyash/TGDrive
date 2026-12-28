@@ -6,6 +6,7 @@ import type {
     FolderTreeRequest,
     FolderTreeResponse,
     Job,
+    MainBotStatus,
     ManagementSettings,
     ManagementUpdate,
     PublicConfig,
@@ -19,6 +20,7 @@ import type {
     FolderUploadMetadata,
     TransferLocation,
     CancelledTransfer,
+    LinkImportResult,
     JobChanges,
 } from "./types";
 export class ApiError extends Error {
@@ -160,9 +162,17 @@ export interface BotUploadSettings {
     resolved_path: string | null;
     folder_label: string;
     available: boolean;
-    enabled: boolean;
+    main_bot: MainBotStatus;
     encrypt: boolean;
+    avoid_temporary_copies: boolean;
+    /** Hidden from public demo visitors. */
+    allowed_users: AllowedUser[] | null;
+    allowed_users_saved: boolean;
     settings_url: string | null;
+}
+export interface AllowedUser {
+    id: number;
+    name: string | null;
 }
 function nodeParams(query: Partial<NodeQuery> & { auth?: string; q?: string }) {
     return new URLSearchParams(
@@ -170,6 +180,20 @@ function nodeParams(query: Partial<NodeQuery> & { auth?: string; q?: string }) {
             value === undefined ? [] : [[key, String(value)]],
         ),
     );
+}
+function searchParams(
+    query: string,
+    offset: number,
+    sort: "name" | "date" | "size",
+    order?: "asc" | "desc",
+) {
+    return new URLSearchParams({
+        q: query,
+        offset: String(offset),
+        limit: "100",
+        sort,
+        ...(order ? { order } : {}),
+    });
 }
 export interface TransferHistoryContext {
     exclude_folders?: string[];
@@ -331,12 +355,27 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
             path: string,
             singleThreaded: boolean,
             client_request_id: string,
+            filename?: string,
         ) =>
             send<{ id: string; data?: Job }>("/api/v1/transfers/url", {
                 url,
                 path,
                 singleThreaded,
                 client_request_id,
+                ...(filename ? { filename } : {}),
+            }),
+        importLinks: (
+            kind: "url" | "torrent",
+            links: { url: string; client_request_id: string }[],
+            path: string,
+            singleThreaded: boolean,
+        ) =>
+            send<{ results: LinkImportResult[] }>("/api/v1/transfers/links", {
+                kind,
+                path,
+                links,
+                singleThreaded,
+                select_files: kind === "torrent",
             }),
         torrent: (url: string, path: string, client_request_id: string) =>
             send<{ id: string; data?: Job }>("/api/v1/transfers/torrent", {
@@ -399,15 +438,37 @@ export const api = {
         request<BotUploadSettings>("/api/v1/settings/bot-mode", undefined, {
             signal,
         }),
-    saveBotUploadSettings: (folder_path: string | null, encrypt?: boolean) =>
+    saveBotUploadSettings: (
+        change: Partial<
+            Pick<
+                BotUploadSettings,
+                "folder_path" | "encrypt" | "avoid_temporary_copies"
+            >
+        >,
+    ) =>
         request<BotUploadSettings>(
             "/api/v1/settings/bot-mode",
-            {
-                folder_path,
-                site_url: window.location.origin,
-                ...(encrypt === undefined ? {} : { encrypt }),
-            },
+            { ...change, site_url: window.location.origin },
             { method: "PATCH" },
+        ),
+    saveAllowedUser: ({ id, name }: AllowedUser) =>
+        request<BotUploadSettings>(
+            `/api/v1/settings/bot-mode/allowed-users/${id}`,
+            { name },
+            { method: "PUT" },
+        ),
+    /** Unlike saving, this never adds someone who was removed elsewhere. */
+    renameAllowedUser: ({ id, name }: AllowedUser) =>
+        request<BotUploadSettings>(
+            `/api/v1/settings/bot-mode/allowed-users/${id}`,
+            { name },
+            { method: "PATCH" },
+        ),
+    removeAllowedUser: (id: number) =>
+        request<BotUploadSettings>(
+            `/api/v1/settings/bot-mode/allowed-users/${id}`,
+            undefined,
+            { method: "DELETE" },
         ),
     markedPage: (
         view: MarkedView,
@@ -455,7 +516,18 @@ export const api = {
             authenticated: boolean;
             demo_read_only?: boolean;
             demo_admin?: boolean;
+            demo_open?: boolean;
         }>("/api/v1/session", undefined, { cache: "no-store", signal }),
+    /** Start or extend a visit to an open demo; `renew_after` is in seconds. */
+    startDemoVisit: async (signal?: AbortSignal) => {
+        const result = await request<{ renew_after: number }>(
+            "/api/demo/session",
+            {},
+            { signal, notifySessionExpiry: false },
+        );
+        sessionGeneration++;
+        return result;
+    },
     login: async (password: string) => {
         for (let attempt = 1; ; attempt++) {
             try {
@@ -538,16 +610,26 @@ export const api = {
         signal?: AbortSignal,
         order?: "asc" | "desc",
     ) => {
-        const params = new URLSearchParams({
-            q: query,
-            offset: String(offset),
-            limit: "100",
-            sort,
-            ...(order ? { order } : {}),
-        });
+        const params = searchParams(query, offset, sort, order);
         return request<SearchResults>("/api/v1/search?" + params, undefined, {
             signal,
         });
+    },
+    sharedSearch: (
+        query: string,
+        offset: number,
+        sort: "name" | "date" | "size",
+        auth: string,
+        signal?: AbortSignal,
+        order?: "asc" | "desc",
+    ) => {
+        const params = searchParams(query, offset, sort, order);
+        params.set("auth", auth);
+        return request<SearchResults>(
+            "/api/v1/shared/search?" + params,
+            undefined,
+            { signal, notifySessionExpiry: false },
+        );
     },
     folder: (path: string, name: string) =>
         request<CreatedFolder>("/api/v1/folders", { path, name }),
@@ -569,6 +651,19 @@ export const api = {
                 allow_public_exposure,
             }),
         ),
+    /** How many active links moving these items to Trash would revoke. */
+    activeLinks: async (paths: string[]) => {
+        let active_links = 0;
+        await inParts(paths, async (part) => {
+            const found = await request<{ active_links: number }>(
+                "/api/v1/nodes/active-links",
+                { paths: part },
+            );
+            active_links += found.active_links;
+            return {};
+        });
+        return { active_links };
+    },
     move: (
         paths: string[],
         destination: string,
@@ -598,6 +693,22 @@ export const api = {
         } while (cursor);
         return { shares };
     },
+    /** The active Download Link of a file that lasts longest. */
+    downloadLink: (path: string, signal?: AbortSignal) =>
+        request<{ link: Share | null; password_link: boolean }>(
+            "/api/v1/download-links?" + new URLSearchParams({ path }),
+            undefined,
+            { signal },
+        ),
+    createDownloadLink: (
+        path: string,
+        expires_in_days: number | null,
+        expires_at?: string,
+    ) =>
+        request<{ id: string; url: string; expires_at: string | null }>(
+            "/api/v1/download-links",
+            { path, expires_in_days, expires_at, new: true },
+        ),
     shareLink: (path: string, share_id?: string) =>
         request<{
             auth: string;

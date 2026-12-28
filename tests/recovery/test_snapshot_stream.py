@@ -17,7 +17,8 @@ from tgdrive.recovery import recovery_file, snapshot_stream
 from tgdrive.recovery.backup import BackupError
 from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.recovery.staged_snapshot import stage_snapshot, validate_snapshot
-from tgdrive.replication.replica_settings import credentials_from_snapshot
+from tgdrive.replication.replica_settings import bots_row, credentials_from_snapshot
+from tgdrive.storage import catalog_deletions
 from tgdrive.storage.mongo import MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
 
@@ -73,6 +74,7 @@ def test_streaming_export_matches_existing_decoder(source, tmp_path):
     settings, backend, store, session = source
     path = tmp_path / "snapshot.tgdrive"
     expected = recovery_file.capture_database(backend)
+    expected["settings"].append(bots_row(settings, expected["settings"]))
     reads = []
     for name in COLLECTIONS:
         collection = backend.db[name]
@@ -109,6 +111,61 @@ def staged_source(source, tmp_path):
     )
     snapshot_stream.decrypt_snapshot(encrypted, plaintext, KEY, settings)
     return stage_snapshot(plaintext, tmp_path / "captured.sqlite")
+
+
+def test_a_backup_holds_a_large_deletion_only_once_its_messages_are_listed(
+    source, tmp_path, monkeypatch
+):
+    """Restored too early, the whole item is in Trash; it is never half a deletion."""
+    _settings, backend, store, _session = source
+    monkeypatch.setattr(catalog_deletions, "LISTED_AT_ONCE", 2)
+    monkeypatch.setattr(catalog_deletions, "_MANIFEST_ROWS", 1)
+    monkeypatch.setattr(store._graph, "_batch_size", 2)
+    folder = "/" + store.create_folder("/", "Large")["id"]
+    for number in (100, 700, 1300, 1900):
+        store.add_file(folder, f"{number}.txt", number, 1)
+    [other] = [store.add_file("/", "Other.txt", 42, 1)["id"]]
+    store.set_trashed_many([folder, "/" + other], True)
+    large, small = store.begin_deletions([folder, "/" + other])
+
+    class Stopped(Exception):
+        pass
+
+    def copied(name):
+        directory = tmp_path / name
+        directory.mkdir()
+        staged = staged_source(source, directory)
+        return staged.counters, list(staged.records("deletions"))
+
+    def stop_when(reached):
+        def report(removed, _items):
+            if reached(removed):
+                raise Stopped
+
+        with pytest.raises(Stopped):
+            store.finish_deletion(large["id"], report=report)
+
+    files = {"files": 1, "folders": 0, "total_bytes": 3}
+    whole = files | {"trashed_files": 5, "trashed_bytes": 5}
+    counters, deletions = copied("accepted")
+    assert counters == whole
+    assert [row["_id"] for row in deletions] == [small["id"]]
+
+    batches = backend.db.deletions
+    stop_when(lambda _removed: batches.count_documents({"bucket": {"$gt": 0}}) == 2)
+    counters, deletions = copied("listing")
+    assert counters == whole
+    assert [row["_id"] for row in deletions] == [small["id"]]
+
+    stop_when(lambda removed: removed)
+    counters, deletions = copied("removing")
+    assert counters == files | {"trashed_files": 3, "trashed_bytes": 3}
+    listed = [row for row in deletions if row.get("intent_id") == large["id"]]
+    assert len(listed) == 2
+    assert {row["_id"] for row in deletions if "state" in row} == {
+        large["id"],
+        small["id"],
+    }
 
 
 def test_staged_export_retains_existing_v2_mapping_contract(source, tmp_path):
@@ -157,6 +214,33 @@ def test_derived_snapshot_rebases_catalog_and_clears_mutation_receipts(
     )
     for name in ("operations", "deletions", "preparations", "receipts", "sessions"):
         assert list(derived.records(name)) == []
+
+
+def test_a_copy_for_another_channel_goes_on_with_running_deletions(source, tmp_path):
+    """The records hold message numbers of the old channel; the item does not."""
+    settings, backend, store, _session = source
+    [node] = [row for row in backend.db.nodes.rows if row["kind"] == "file"]
+    path = "/" + node["_id"]
+    store.set_trashed(path, True)
+    intent = store.begin_deletion(path, channel_id=settings.storage_channel)
+    staged = staged_source(source, tmp_path)
+    target = -1002234567890
+    for round_, channel in enumerate((target, target - 1)):
+        # A second copy of the copy keeps it as well.
+        rebased = tmp_path / f"rebased-{round_}.json"
+        snapshot_stream.write_staged_json(
+            staged,
+            rebased,
+            settings,
+            target_channel=channel,
+            mapping=lambda message: message + 100,
+        )
+        staged = stage_snapshot(rebased, tmp_path / f"rebased-{round_}.sqlite")
+        assert list(staged.records("deletions")) == []
+        [waiting] = staged.catalog["deletion_requests"].values()
+        assert waiting["root_id"] == node["_id"] and waiting["path"] == path
+        assert waiting["channel_id"] == channel and waiting["id"] != intent["id"]
+        assert waiting["message_ids"] == []
 
 
 def test_invalid_staged_mapping_preserves_previous_confirmed_ciphertext(

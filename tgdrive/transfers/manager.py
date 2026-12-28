@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import secrets
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import nullcontext, suppress
@@ -20,7 +21,12 @@ import aiofiles
 from fastapi import UploadFile
 
 from tgdrive.core import sizing
-from tgdrive.core.concurrency import ResizableSemaphore, journalled, owned_worker
+from tgdrive.core.concurrency import (
+    ResizableSemaphore,
+    await_owned,
+    journalled,
+    owned_worker,
+)
 from tgdrive.core.config import Settings
 from tgdrive.core.errors import (
     DriveError,
@@ -52,6 +58,7 @@ from tgdrive.transfers.tasks import (
 )
 
 if TYPE_CHECKING:
+    from tgdrive.transfers.link_imports import LinkKind
     from tgdrive.transfers.uploads import ResumableUploads
 
 logger = logging.getLogger(__name__)
@@ -94,6 +101,10 @@ class TransferEmptyFile(TransferError):
 
 class TransferCancelled(TransferError):
     pass
+
+
+class DeletionStopped(Exception):
+    """TGDrive is stopping while a large folder is being removed."""
 
 
 class BackupPending(ValueError):
@@ -188,6 +199,7 @@ class TransferManager:
         self._torrent_slots = ResizableSemaphore(slots)
         self._archive_slots = ResizableSemaphore(sizing.archive_slots(settings))
         self._hash_slots = ResizableSemaphore(sizing.current().checksums)
+        self._large_deletion = asyncio.Lock()
         self._pending_staging: dict[str, int] = {}
         # When remaining_staging must measure again, and what it last measured.
         self._staging_reading: tuple[float, int] | None = None
@@ -206,6 +218,7 @@ class TransferManager:
         # Startup settlement can now also ask the catalog what was saved.
         self.registry._recovery = self._recovery
         self.registry.resume_cleanup = self._resume
+        self.registry.folder_name = getattr(store, "recent_folder_name", None)
 
     def background_slot(self):
         background = getattr(self.pool, "background", None)
@@ -574,6 +587,31 @@ class TransferManager:
             single_threaded=single_threaded,
         )
 
+    def check_link(self, kind: LinkKind, source: str) -> None:
+        from tgdrive.transfers.link_imports import check_link
+
+        check_link(self, kind, source)
+
+    async def start_links(
+        self,
+        kind: LinkKind,
+        sources: list[str],
+        destination: str,
+        *,
+        single_threaded: bool = False,
+        select_files: bool = False,
+    ) -> list[TransferRecord]:
+        from tgdrive.transfers.link_imports import start_links
+
+        return await start_links(
+            self,
+            kind,
+            sources,
+            destination,
+            single_threaded=single_threaded,
+            select_files=select_files,
+        )
+
     async def _remote_pipeline(
         self,
         record: TransferRecord,
@@ -896,6 +934,8 @@ class TransferManager:
             return record
         if record.requires_new_upload:
             raise ValueError(record.error or "Start a new transfer.")
+        if refusal := record.retry_refusal:
+            raise ValueError(refusal)
         guidance = await self._refresh_interrupted_upload_recovery(record)
         if guidance == "original_required":
             raise ValueError(
@@ -941,7 +981,18 @@ class TransferManager:
             intake = getattr(self, "_bot_intake", None)
             if intake is not None:
                 intake.wake()
-            return
+                return
+            if context.get("kind") != "upload":
+                if context.get("cancel_requested") and not record.terminal:
+                    # Only its bot could remove what was sent, and it is off.
+                    await self.registry.update(
+                        record.id,
+                        status=TransferStatus.ERROR,
+                        error="Cancelling could not be confirmed. "
+                        "Check your drive before sending the file again.",
+                    )
+                return
+            # A received file uploads through the storage clients, without its bot.
         if context.get("source_kind") in {"archive", "extract", "pdf_password"}:
             from tgdrive.transfers.archives import spawn_archive
 
@@ -988,13 +1039,15 @@ class TransferManager:
                 ),
             )
         elif context.get("kind") == "remote":
+            from tgdrive.transfers.remote_pipeline import chosen_name
+
             self.registry.spawn(
                 record.id,
                 lambda item: self._remote_pipeline(
                     item,
                     url=context["url"],
                     destination=context["destination"],
-                    filename=context.get("name"),
+                    filename=chosen_name(context),
                 ),
             )
         else:
@@ -1297,8 +1350,10 @@ class TransferManager:
             await self._verify_lineage(record)
             record.context["deletion_cleanup_started"] = True
             await self.registry.update(record.id, phase="deleting")
-            options = {"return_messages": False} if "message_count" in intent else {}
-            await _worker(self.store.finish_deletion, intent["id"], **options)
+            # Large folders go one after another; the others hold no worker thread.
+            large = "message_count" in intent
+            async with self._large_deletion if large else nullcontext():
+                await self._remove_deleted(record, intent["id"])
         except Exception as exc:
             if (
                 intent is not None
@@ -1314,6 +1369,32 @@ class TransferManager:
                 await self.registry.update(record.id, phase="deletion_retry_pending")
             raise
         await self.registry.acknowledge_deletion(record.id)
+
+    async def _remove_deleted(self, record: TransferRecord, intent_id: str) -> None:
+        loop = asyncio.get_running_loop()
+        stopping = threading.Event()
+
+        def report(removed: int, items: int) -> None:
+            if stopping.is_set():
+                # What is left stays hidden, and the next start goes on with it.
+                raise DeletionStopped
+            progress = self.registry.update(
+                record.id, current=removed, total=items, save=False
+            )
+            asyncio.run_coroutine_threadsafe(progress, loop)
+
+        await await_owned(
+            asyncio.create_task(
+                asyncio.to_thread(
+                    self.store.finish_deletion,
+                    intent_id,
+                    return_messages=False,
+                    report=report,
+                )
+            ),
+            on_cancel=stopping.set,
+            cancel_on_exception=True,
+        )
 
     async def close(self) -> None:
         uploads = getattr(self, "uploads", None)

@@ -62,6 +62,11 @@ the upload uses a test transfer, and the sharing dialog was captured before crea
 | [Upload from URL](guides/url-import.jpg) | [Import a direct link](../guides/import.md#import-from-a-url) |
 | [Torrent file picker](guides/torrent-files.jpg) | [Choose files to import](../guides/import.md#import-a-torrent-or-magnet-link) |
 | [Share link](guides/share-link.jpg) | [Share a file or folder](../guides/share.md#share-and-revoke) |
+| [Main Bot card](guides/main-bot.jpg) | [Telegram bot access](../configuration.md#telegram-bot-access) |
+| [Bot imports page](guides/bot-imports.jpg) | [Telegram bot access](../configuration.md#telegram-bot-access) |
+
+The two bot screenshots show a synthetic bot and made-up user IDs. They were
+captured with the change that added them, not at `f095631`.
 
 Recheck the screenshots against the release candidate.
 

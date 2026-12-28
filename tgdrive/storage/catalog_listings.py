@@ -9,7 +9,9 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable
 from contextlib import closing
-from itertools import batched
+from functools import partial
+from itertools import batched, dropwhile, islice
+from operator import itemgetter
 from typing import Any, Literal, TypedDict
 
 from pymongo import ASCENDING, DESCENDING, UpdateOne
@@ -56,6 +58,36 @@ MAX_SEARCH_MATCHES = 1000
 # Matches inside trashed folders do not count. Skipping them stops after this
 # many queries, so one search stays bounded however much is in Trash.
 _SEARCH_ROUNDS = 10
+# A visitor's search asks for the contents of this many shared folders at once.
+_SHARED_FOLDER_BATCH = 5000
+_SEARCH_FIELDS = dict.fromkeys(
+    (
+        "name",
+        "name_key",
+        "kind",
+        "size",
+        "upload_date",
+        "parent_id",
+        "trashed",
+        "starred",
+        "part_count",
+        "tokens",
+        "natural_name",
+    ),
+    1,
+)
+# A visitor's search starts from the matching words when the whole drive has at most
+# this many matches, and from the shared folder otherwise. MongoDB is told which
+# index to use: on its own it may read the entire drive to find a few shared files.
+_FEW_MATCHES = 5000
+_WORD_INDEX = [("tokens", 1)]
+_FOLDER_INDEX = [
+    ("parent_id", 1),
+    ("trashed", 1),
+    ("kind", 1),
+    ("name_key", 1),
+    ("_id", 1),
+]
 # Files inside trashed folders are skipped in batches of this size.
 _RECENT_BATCH = 1000
 
@@ -209,35 +241,90 @@ class CatalogListingsDomain:
 
         return self._read(read, shared=share_token is not None)
 
-    def _read[T](self, read: Callable[[], T], *, shared: bool) -> T:
+    def _read[T](
+        self, read: Callable[[], T], *, shared: bool, snapshot: bool = False
+    ) -> T:
         if shared:
             return self._session.consistent(read)
-        with self._session.transaction():
+        with self._session.transaction(snapshot=snapshot):
             return read()
+
+    @staticmethod
+    def _count_stages(query: dict[str, Any]) -> list[dict[str, Any]]:
+        """Number of folders and files; an index alone can answer both forms."""
+        # Each type is of one kind, and only folders have the type "folder".
+        kind = "$group" if "group" in query else "$kind"
+        return [{"$match": query}, {"$group": {"_id": kind, "n": {"$sum": 1}}}]
+
+    @staticmethod
+    def _indexed(query: dict[str, Any], kind: str, field: str) -> dict[str, Any]:
+        """The folders or files of a listing, by fields that share one index."""
+        implied = "folder" if query.get("group") == "folder" else "file"
+        if "group" in query and kind == implied and field in {"name_key", "_id"}:
+            # The index for a type filter has no kind, but the type implies it.
+            return query.copy()
+        return query | {"kind": kind}
+
+    def _rows_at(
+        self,
+        query: dict[str, Any],
+        ordering: list[tuple[str, int]],
+        offset: int,
+        limit: int,
+        folders: int,
+        total: int,
+    ) -> list[dict[str, Any]]:
+        """The rows from ``offset`` on; the items before them are never read.
+
+        MongoDB skips over index entries, starting from the nearer end.
+        """
+        indexed = {"_id": 1} | {field: 1 for field, _ in ordering}
+        identities: list[str] = []
+        for kind, count in (("folder", folders), ("file", total - folders)):
+            skip, offset = offset, max(0, offset - count)
+            size = min(limit - len(identities), count - skip)
+            if size <= 0:
+                continue
+            wanted = self._indexed(query, kind, ordering[0][0])
+            behind = count - skip - size
+            order = ordering
+            if behind < skip:
+                order = [(field, -direction) for field, direction in ordering]
+            found = [
+                row["_id"]
+                for row in self._session.find("nodes", wanted, indexed)
+                .sort(order)
+                .skip(min(skip, behind))
+                .limit(size)
+            ]
+            identities += found if order is ordering else reversed(found)
+        rows = {
+            row["_id"]: row
+            for row in self._session.find(
+                "nodes", {"_id": {"$in": identities}}, LIGHT_NODE_PROJECTION
+            )
+        }
+        return [rows[identity] for identity in identities if identity in rows]
 
     def _page_rows(
         self,
-        selections: list[tuple[dict[str, Any], int]],
+        selections: list[dict[str, Any]],
         ordering: list[tuple[str, int]],
         limit: int,
         count: dict[str, Any] | None,
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-        """Rows of each ``(query, skip)`` in page order, and counts, in one trip."""
-
-        def rows(query: dict[str, Any], skip: int) -> list[dict[str, Any]]:
-            return [
+        """Rows of each query in page order, and counts, in one trip."""
+        parts = [
+            [
                 {"$match": query},
                 {"$sort": dict(ordering)},
-                *([{"$skip": skip}] if skip else []),
                 {"$limit": limit},
                 {"$project": LIGHT_NODE_PROJECTION},
             ]
-
-        parts = [rows(query, skip) for query, skip in selections]
+            for query in selections
+        ]
         if count is not None:
-            parts.append(
-                [{"$match": count}, {"$group": {"_id": "$kind", "n": {"$sum": 1}}}]
-            )
+            parts.append(self._count_stages(count))
         first, *others = parts
         found, counts = [], {}
         for row in self._session.db.nodes.aggregate(
@@ -309,6 +396,8 @@ class CatalogListingsDomain:
                 around=around,
             ),
             shared=share_token is not None,
+            # A jump counts first, and the page must fit that count.
+            snapshot=offset > 0,
         )
 
     def _list_page(
@@ -343,7 +432,7 @@ class CatalogListingsDomain:
             """Rows after (or ``earlier``: before) a position in page order."""
             operator = "$gt" if (direction == ASCENDING) != earlier else "$lt"
             id_operator = operator + "e" if inclusive else operator
-            rest = dict(query, kind=kind)
+            rest = self._indexed(query, kind, field)
             if field == "_id":
                 rest["_id"] = {id_operator: identity}
             else:
@@ -366,28 +455,29 @@ class CatalogListingsDomain:
                 beyond(*start, earlier=True), session=self._session.session
             )
 
-        files = dict(query, kind="file")
-        if start is not None:
-            # ``around`` starts at the target itself, a cursor after it.
-            selections = [(beyond(*start, inclusive=around is not None), 0)]
-            if start[0] == "folder":
-                selections.append((files, 0))
-        elif offset == 0:
-            selections = [(dict(query, kind="folder"), 0), (files, 0)]
+        if offset:
+            counts = {
+                row["_id"]: row["n"]
+                for row in self._session.db.nodes.aggregate(
+                    self._count_stages(query), session=self._session.session
+                )
+            }
+            folders, total = counts.get("folder", 0), sum(counts.values())
+            rows = self._rows_at(query, ordering, offset, limit + 1, folders, total)
         else:
-            # Folders come first, so their number decides where the files start.
-            folders = self._session.db.nodes.count_documents(
-                dict(query, kind="folder"), session=self._session.session
+            files = dict(query, kind="file")
+            if start is None:
+                selections = [dict(query, kind="folder"), files]
+            else:
+                # ``around`` starts at the target itself, a cursor after it.
+                selections = [beyond(*start, inclusive=around is not None)]
+                if start[0] == "folder":
+                    selections.append(files)
+            # The first page counts the folder and its cursor carries the result.
+            rows, counts = self._page_rows(
+                selections, ordering, limit + 1, query if totals is None else None
             )
-            selections = [(files, max(0, offset - folders))]
-            if offset < folders:
-                selections.insert(0, (dict(query, kind="folder"), offset))
-
-        # The first page counts the folder and its cursor carries the result.
-        rows, counts = self._page_rows(
-            selections, ordering, limit + 1, query if totals is None else None
-        )
-        folders, total = totals or (counts.get("folder", 0), sum(counts.values()))
+            folders, total = totals or (counts.get("folder", 0), sum(counts.values()))
         more = len(rows) > limit
         del rows[limit:]
         following = None
@@ -791,6 +881,37 @@ class CatalogListingsDomain:
             "next_cursor": following,
         }
 
+    def _shared_folder(self, share_token: str, share_unlock) -> list[dict[str, Any]]:
+        """Chain of the folder a link shares, if the link may be used right now."""
+        share = self._shares.active_share(share_token)
+        if share is None:
+            raise ShareDenied("Invalid share link")
+        chain = self._graph.ancestors(share["node_id"])
+        if is_hidden(chain) or chain[-1]["kind"] != "folder":
+            raise ShareDenied("Invalid share link")
+        self._shares.check_share_scope(chain, share, share_unlock)
+        return chain
+
+    def _folders_inside(self, home: str) -> list[str]:
+        """This folder and every visible one below it, one request per level."""
+        found, level = [home], [home]
+        while level:
+            level = sorted(
+                row["_id"]
+                for batch in batched(level, _SHARED_FOLDER_BATCH, strict=False)
+                for row in self._session.find(
+                    "nodes",
+                    {
+                        "parent_id": {"$in": list(batch)},
+                        "trashed": False,
+                        "kind": "folder",
+                    },
+                    {"_id": 1},
+                )
+            )
+            found += level
+        return found
+
     def search_page(
         self,
         query: str,
@@ -800,7 +921,10 @@ class CatalogListingsDomain:
         sort: str = "name",
         order: str | None = None,
         include_trashed: bool = False,
+        share_token: str | None = None,
+        share_unlock=None,
     ) -> dict[str, Any]:
+        """Matches in the whole drive or, with a link, inside its shared folder."""
         if not isinstance(query, str):
             raise ValidationError("Search query must be a string")
         query = unicodedata.normalize("NFC", query).strip()
@@ -830,7 +954,8 @@ class CatalogListingsDomain:
             # Only punctuation (for example "%"): a literal match on the name.
             # No letters to fold, so a case-insensitive name match is exact.
             clauses.append({"name": {"$regex": re.escape(query), "$options": "i"}})
-        for word in dict.fromkeys(words):
+        different = list(dict.fromkeys(words))
+        for word in different:
             # Words match the start of a word in the name; numbers also match
             # without leading zeros, so "3" finds "- 03" and "1080" finds "1080p".
             number = _number(word)
@@ -842,6 +967,8 @@ class CatalogListingsDomain:
                 clauses.append({"$or": options})
             else:
                 clauses.append({"tokens": number})
+        # The longest word usually has the fewest matches.
+        longest = clauses[different.index(max(different, key=len))] if words else None
         order_patterns = (
             [
                 re.compile(
@@ -856,21 +983,34 @@ class CatalogListingsDomain:
         )
         direction = order or ("asc" if sort == "name" else "desc")
         with self._session.transaction(snapshot=True):
-            matching: dict[str, Any] = {"$and": clauses, "_id": {"$ne": ROOT_ID}}
-            if not include_trashed:
-                matching["trashed"] = False
-            candidates, chains, capped = self._search_matches(
-                matching, include_trashed=include_trashed
+            home_chain = (
+                None
+                if share_token is None
+                else self._shared_folder(share_token, share_unlock)
             )
+            home = home_chain[-1]["_id"] if home_chain else ROOT_ID
+            matching: dict[str, Any] = {"$and": clauses}
+            if not include_trashed or home_chain is not None:
+                matching["trashed"] = False
+            if home == ROOT_ID:
+                # A link to the whole drive covers what the owner's search does.
+                search = partial(self._search_matches, include_trashed=include_trashed)
+            else:
+                search = partial(
+                    self._shared_matches,
+                    self._folders_inside(home),
+                    few=longest is not None and self._few_matches(longest),
+                )
+            candidates, chains, capped = search(matching)
             if capped:
                 # Matches arrive in no useful order, so the best one may be among
-                # those left out. Names that start with the query go first.
-                best, best_chains, _ = self._search_matches(
+                # those left out. Names that start with the query go first; in the
+                # whole drive they have an index of their own.
+                best, best_chains, _ = search(
                     matching
                     | {
                         "natural_name": {"$regex": "^" + re.escape(natural_name(query))}
                     },
-                    include_trashed=include_trashed,
                     by_name=True,
                 )
                 chains |= best_chains
@@ -922,13 +1062,26 @@ class CatalogListingsDomain:
                 found.sort(key=lambda item: item[2], reverse=True)
             found.sort(key=lambda item: item[0])  # Folders first.
             items = []
-            for *_, node in found[offset : offset + limit]:
+            page = [node for *_, node in found[offset : offset + limit]]
+            chains |= self._graph.chains(
+                {node["parent_id"] for node in page} - chains.keys()
+            )
+            for node in page:
                 chain = chains[node["parent_id"]]
-                row = node_record(node, _join_path(chain_path(chain), node["_id"]))
-                row["parent_names"] = [item["name"] for item in chain[1:]]
+                row = self._listing_item(
+                    node,
+                    _join_path(chain_path(chain), node["_id"]),
+                    shared=home_chain is not None,
+                )
+                row["parent_names"] = [
+                    item["name"]
+                    # Folders above the shared one stay private.
+                    for item in dropwhile(lambda item: item["_id"] != home, chain)
+                    if item["_id"] != ROOT_ID
+                ]
                 items.append(row)
             more = len(found) > offset + limit
-            return {
+            result: dict[str, Any] = {
                 "items": items,
                 "query": query,
                 "has_more": more,
@@ -936,6 +1089,9 @@ class CatalogListingsDomain:
                 "total": len(found),
                 "capped": capped,
             }
+            if home_chain is not None:
+                result["share_home"] = chain_path(home_chain)
+            return result
 
     def _search_matches(
         self,
@@ -944,52 +1100,86 @@ class CatalogListingsDomain:
         include_trashed: bool,
         by_name: bool = False,
     ) -> tuple[list[dict[str, Any]], dict[str, Chain], bool]:
-        """Up to 1,000 visible matches, their folders, and whether more exist."""
-        fields = (
-            "name name_key kind size upload_date parent_id trashed starred "
-            "part_count tokens natural_name"
-        )
-        projection = dict.fromkeys(fields.split(), 1)
+        """Up to 1,000 visible matches, their folders, and whether more exist.
+
+        They come in the order of the index that finds them. Any other order would
+        make MongoDB read every match of a common word first.
+        """
         size = MAX_SEARCH_MATCHES + 1
-        found: list[dict[str, Any]] = []
         chains: dict[str, Chain] = {}
-        hidden: set[str] = set()
+        left_out: set[str] = set()
+        batch: list[dict[str, Any]] = []
+        found: list[dict[str, Any]] = []
         query = dict(matching)
         for _ in range(_SEARCH_ROUNDS):
-            batch = list(
-                self._session.find("nodes", query, projection)
-                .sort([*([("natural_name", 1)] if by_name else []), ("_id", 1)])
-                .limit(size)
-                .batch_size(size)
-            )
-            # One query for every parent folder chain, however many folders match.
-            parents = {node["parent_id"] for node in batch}
-            chains |= self._graph.chains(parents - chains.keys())
-            if not include_trashed:
-                hidden |= {
-                    parent
-                    for parent in parents
-                    if parent in chains and is_hidden(chains[parent])
-                }
-            found += [
-                node
-                for node in batch
-                if node["parent_id"] in chains and node["parent_id"] not in hidden
-            ]
-            if len(found) >= size or len(batch) < size:
-                break
-            last = batch[-1]
+            cursor = self._session.find("nodes", query, _SEARCH_FIELDS)
             if by_name:
-                query["$or"] = [
-                    {"natural_name": {"$gt": last["natural_name"]}},
-                    {
-                        "natural_name": last["natural_name"],
-                        "_id": {"$gt": last["_id"]},
-                    },
-                ]
-            else:
-                query["_id"] = {"$gt": last["_id"], "$ne": ROOT_ID}
-            query["parent_id"] = {"$nin": sorted(hidden)}
+                cursor = cursor.sort("natural_name", ASCENDING)
+            batch = list(cursor.limit(size).batch_size(size))
+            # One query for every parent folder chain, however many folders match.
+            parents = {node["parent_id"] for node in batch if node["_id"] != ROOT_ID}
+            chains |= self._graph.chains(parents - chains.keys())
+            left_out |= {
+                parent
+                for parent in parents
+                if parent not in chains
+                or (not include_trashed and is_hidden(chains[parent]))
+            }
+            shown = parents - left_out
+            found = [node for node in batch if node["parent_id"] in shown]
+            if len(batch) < size or len(found) == size:
+                break
+            # Trashed folders took places of visible items, so ask without them.
+            query["parent_id"] = {"$nin": list(left_out)}
+        return found[:MAX_SEARCH_MATCHES], chains, len(batch) == size
+
+    def _few_matches(self, clause: dict[str, Any]) -> bool:
+        """Whether the whole drive has only a few items with this word."""
+        count = self._session.db.nodes.count_documents(
+            clause,
+            limit=_FEW_MATCHES + 1,
+            hint=_WORD_INDEX,
+            session=self._session.session,
+        )
+        return count <= _FEW_MATCHES
+
+    def _shared_matches(
+        self,
+        folders: list[str],
+        matching: dict[str, Any],
+        *,
+        few: bool,
+        by_name: bool = False,
+    ) -> tuple[list[dict[str, Any]], dict[str, Chain], bool]:
+        """``_search_matches`` inside these folders only; the caller finds paths.
+
+        It reads at most these folders or, with ``few``, the few matches. Matches
+        elsewhere in the drive neither push out a shared one nor change how often
+        it asks.
+        """
+        size = MAX_SEARCH_MATCHES + 1
+        order = [("natural_name", 1), ("_id", 1)]
+        index = _WORD_INDEX if few else _FOLDER_INDEX
+
+        def read(query: dict[str, Any]):
+            rows = self._session.find("nodes", query, _SEARCH_FIELDS, hint=index)
+            return rows.sort(order) if by_name else rows
+
+        found: list[dict[str, Any]] = []
+        if few and len(folders) > _SHARED_FOLDER_BATCH:
+            # One pass over the few matches is cheaper than one for each batch.
+            inside = set(folders)
+            with closing(read(matching)) as rows:
+                shared = (row for row in rows if row["parent_id"] in inside)
+                found += islice(shared, size)
         else:
-            return found[:MAX_SEARCH_MATCHES], chains, True
-        return found[:MAX_SEARCH_MATCHES], chains, len(found) >= size
+            for batch in batched(folders, _SHARED_FOLDER_BATCH, strict=False):
+                where = {"parent_id": {"$in": list(batch)}}
+                found += read(matching | where).limit(size).batch_size(size)
+                if by_name:
+                    # The first names overall may be in any of the folders.
+                    found.sort(key=itemgetter(*(field for field, _ in order)))
+                    del found[size:]
+                elif len(found) >= size:
+                    break
+        return found[:MAX_SEARCH_MATCHES], {}, len(found) >= size

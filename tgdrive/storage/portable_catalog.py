@@ -28,6 +28,7 @@ from tgdrive.storage.store import (
     _normalize_name,
     _parse_node,
     _parse_one,
+    _share_kind,
     _share_label,
     _strict_int,
     _tokens,
@@ -532,6 +533,7 @@ class PortableCatalog:
     @staticmethod
     def validate_share_record(share: object) -> dict[str, Any]:
         if not isinstance(share, dict) or set(share) - {
+            "kind",
             "label",
             "password_hash",
             "open_count",
@@ -547,6 +549,8 @@ class PortableCatalog:
         _validate_id(share["id"])
         _validate_id(share["node_id"], allow_root=True)
         _validate_share_hashes([share["token_hash"]])
+        if "kind" in share:
+            _share_kind(share["kind"])
         if "password_hash" in share:
             validate_share_password_hash(share["password_hash"])
         if "open_count" in share:

@@ -68,6 +68,7 @@ ENDED_LEASE_SECONDS = 20
 SINGLE_DOCUMENT_COLLECTIONS = frozenset(
     {
         "backups",
+        "bot_chats",
         "jobs",
         "receipts",
         "replica_copies",
@@ -738,6 +739,7 @@ def bootstrap_values(settings: Any) -> dict[str, Any]:
             "DATA_DIR",
             "CACHE_DIR",
             "DEMO_MODE",
+            "DEMO_OPEN",
             "DEMO_ADMIN_PASSWORD",
             "DEMO_ADMIN_PASSWORD_HASH",
             "ADMIN_PASSWORD",

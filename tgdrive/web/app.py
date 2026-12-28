@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import secrets
+import time
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -13,7 +14,12 @@ from typing import Annotated, Any, cast
 from argon2 import PasswordHasher
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError as SettingsValidationError
 
@@ -43,6 +49,7 @@ from tgdrive.core.security import (
     client_group,
     credential_session_key,
     demo_admin_session_key,
+    demo_visitor_session_key,
     verify_password,
 )
 from tgdrive.core.workers import (
@@ -55,7 +62,13 @@ from tgdrive.media.port import MediaQueueFull
 from tgdrive.media.posters import load_poster, load_storyboard
 from tgdrive.media.previews import describe_media, describe_preview
 from tgdrive.media.thumbnails import ThumbnailCache, load_thumbnail
+from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.recovery.backup import RecoveryConflict
+from tgdrive.speedcheck.api import (
+    close_speed_check,
+    register_speed_check_routes,
+    resume_speed_check_cleanup,
+)
 from tgdrive.storage.demo_files import request_policy
 from tgdrive.storage.file_parts import MAX_POSTER_BYTES, MAX_STORYBOARD_BYTES
 from tgdrive.storage.mongo import DatabaseUnavailable
@@ -78,7 +91,7 @@ from tgdrive.web.compression import (
     JsonCompressionMiddleware,
 )
 from tgdrive.web.context import AppWebContext
-from tgdrive.web.demo_access import session_access
+from tgdrive.web.demo_access import build_demo_router, session_access
 from tgdrive.web.file_delivery import (
     RECENT_WRITE_SECONDS,
     FileDeliveryHooks,
@@ -93,6 +106,7 @@ from tgdrive.web.http_guard import (
     SameOriginMiddleware,
     SecurityHeadersMiddleware,
     UploadGuardMiddleware,
+    security_headers,
 )
 from tgdrive.web.legacy_api import build_legacy_router
 from tgdrive.web.media_streaming import queue_full_response, stream_telegram_file
@@ -113,6 +127,8 @@ __all__ = ["RECENT_WRITE_SECONDS", "create_app", "require_admin"]
 logger = logging.getLogger(__name__)
 # How long, and how many at once, sign-ins wait for the one password check.
 LOGIN_WAIT_SECONDS = 2.0
+# Refused sign-ins of the same six hours are one event in the owner's Logs.
+SIGN_IN_GROUP_SECONDS = 6 * 3600
 LOGIN_QUEUE = 8
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 WEBSITE_DIR = PROJECT_DIR / "website"
@@ -261,6 +277,11 @@ def create_app(
             if demo_credential
             else None
         ),
+        demo_visitor_key=(
+            demo_visitor_session_key(settings.session_key, owner_credential)
+            if settings.open_demo
+            else None
+        ),
     )
     password_hash = (
         settings.admin_password_hash.get_secret_value()
@@ -293,6 +314,7 @@ def create_app(
                 if runtime_logs is None:
                     cleanup.push_async_callback(logs.close)
                 cleanup.push_async_callback(app_runtime.stop)
+                cleanup.push_async_callback(close_speed_check, _app)
                 cleanup.push_async_callback(_app.state.storyboards.close)
                 cleanup.push_async_callback(_app.state.posters.close)
                 cleanup.push_async_callback(_app.state.thumbnails.close)
@@ -347,6 +369,7 @@ def create_app(
                     name="tgdrive-performance-sampler",
                 )
                 _app.state.event_loop.start()
+                await resume_speed_check_cleanup(_app)
                 yield
             finally:
                 _app.state.event_loop.stop()
@@ -549,6 +572,22 @@ def create_app(
         message = "; ".join(error["msg"] for error in exc.errors())
         return _json_error(message or "Invalid request", 422)
 
+    error_headers = {
+        name.decode(): value.decode()
+        for name, value in security_headers(
+            secure=settings.cookie_secure, embeddable=False
+        )
+    }
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(_request: Request, _error: Exception) -> Response:
+        # Starlette sends this outside the middleware that adds these headers.
+        return PlainTextResponse(
+            "Internal Server Error",
+            500,
+            headers=error_headers | {"Cache-Control": "no-store"},
+        )
+
     index_page = InterfacePage(WEBSITE_DIR / "dist" / "index.html")
 
     @app.get("/embed")
@@ -631,6 +670,7 @@ def create_app(
             "demo_mode": settings.demo_mode,
             "demo_read_only": access["demo_read_only"],
             "demo_admin": access["demo_admin"],
+            "demo_open": access["demo_open"],
             "recovery_only": drive_admission(
                 _runtime(request), check_replica=False
             ).recovery_only,
@@ -695,6 +735,11 @@ def create_app(
         if not valid:
             # No address: proxies make it meaningless and it is personal data.
             logger.warning("Owner login failed: wrong password")
+            logs.record_system(
+                SystemOperation.OWNER_SIGN_IN,
+                "Warning",
+                group=f"refused-{int(time.time() // SIGN_IN_GROUP_SECONDS)}",
+            )
             return _json_error("Invalid password", 401)
         limiter.success(client_key)
         logger.info("Owner signed in%s", " (demo administrator)" if demo_admin else "")
@@ -730,6 +775,8 @@ def create_app(
             path="/",
         )
         return response
+
+    add_router(app, build_demo_router(settings, sessions))
 
     base_context = AppWebContext(
         settings=settings,
@@ -771,6 +818,7 @@ def create_app(
 
     register_replica_routes(app, settings, require_admin, _runtime)
     register_routes_with_context(app, context)
+    register_speed_check_routes(app, require_admin=require_admin)
     register_transfer_routes(
         app,
         require_admin=require_admin,

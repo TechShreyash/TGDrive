@@ -36,7 +36,8 @@ from tgdrive.storage.catalog_listings import (
 )
 from tgdrive.storage.catalog_progress import CatalogProgressDomain
 from tgdrive.storage.catalog_session import CatalogSession
-from tgdrive.storage.catalog_shares import CatalogShareDomain
+from tgdrive.storage.catalog_shares import CatalogShareDomain, DownloadLinkState
+from tgdrive.storage.catalog_totals import CatalogTotals
 from tgdrive.storage.catalog_tree import _UNSET as _PREVIEW_UNSET
 from tgdrive.storage.catalog_tree import CatalogTreeDomain
 from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend
@@ -50,6 +51,7 @@ from tgdrive.storage.store import (
     MAX_NAME_LENGTH,
     ROOT_ID,
     SCHEMA_VERSION,
+    ShareKind,
     _strict_int,
     _validate_channel_id,
     _validate_id,
@@ -78,6 +80,10 @@ class MongoStore:
         self._deletions = CatalogDeletionDomain(
             self._catalog_session, self._graph, self._tree
         )
+        self._totals = CatalogTotals(self._catalog_session)
+        self._catalog_session.totals_incomplete = self._totals.recount_soon
+        if metadata.get("totals_pending"):
+            self._totals.recount_soon()
 
     @staticmethod
     def _open_catalog(backend: MongoBackend) -> dict[str, Any]:
@@ -109,6 +115,7 @@ class MongoStore:
         if metadata.get("node_fields_version", 0) < 2:
             catalog_schema.backfill_natural_names(backend)
         catalog_schema.ensure_indexes(backend)
+        catalog_schema.drop_stale_requests(backend, metadata)
         if metadata.get("totals_version", 0) < catalog_schema.TOTALS_VERSION:
             catalog_schema.repair_totals(backend)
         return backend.db.catalog.find_one({"_id": "catalog"}) or metadata
@@ -151,6 +158,7 @@ class MongoStore:
         except DatabaseUnavailable:
             logger.warning("Could not save the last shared link opens")
         finally:
+            self._totals.close()
             self._catalog_session.close()
 
     # --------------------------------------------------------- transactions
@@ -365,6 +373,9 @@ class MongoStore:
     def transfer_locations(self, requests):
         return self._tree.transfer_locations(requests)
 
+    def recent_folder_name(self, identity: str) -> str | None:
+        return self._tree.recent_folder_name(identity)
+
     def upload_destination(self, path, *, directory_id=None):
         return self._tree.upload_destination(path, directory_id=directory_id)
 
@@ -544,6 +555,8 @@ class MongoStore:
         sort="name",
         order=None,
         include_trashed=False,
+        share_token=None,
+        share_unlock=None,
     ):
         return self._listings.search_page(
             query,
@@ -552,6 +565,8 @@ class MongoStore:
             sort=sort,
             order=order,
             include_trashed=include_trashed,
+            share_token=share_token,
+            share_unlock=share_unlock,
         )
 
     # ------------------------------------------------------ messages/delete
@@ -579,6 +594,7 @@ class MongoStore:
         label="",
         replace_existing=False,
         password_hash=None,
+        kind: ShareKind = "share",
     ):
         return self.create_share_record(
             path,
@@ -587,6 +603,7 @@ class MongoStore:
             label=label,
             replace_existing=replace_existing,
             password_hash=password_hash,
+            kind=kind,
         )[0]
 
     def create_share_record(self, path, **options) -> tuple[str, dict[str, Any]]:
@@ -600,6 +617,18 @@ class MongoStore:
     def is_public(self, *paths: str) -> bool:
         """Whether an active link covers any of these folders."""
         return self._shares.is_public(*paths)
+
+    def move_adds_access(self, paths: list[str], destination: str) -> bool:
+        """Whether an active link would cover an item it did not cover before."""
+        return self._shares.move_adds_access(paths, destination)
+
+    def count_active_links(self, paths: list[str]) -> int:
+        """Active links to these items or anything inside them."""
+        return self._shares.count_active_links(paths)
+
+    def download_link(self, path, *, token_factory) -> DownloadLinkState:
+        """The file's Download Link that lasts longest, and its password notice."""
+        return self._shares.download_link(path, token_factory=token_factory)
 
     def mark_shared(self, items):
         """Add ``shared`` to the listed items that an active link covers."""
@@ -696,11 +725,9 @@ class MongoStore:
     def fail_deletion(self, intent_id, error):
         return self._deletions.fail_deletion(intent_id, error)
 
-    def finish_deletion(self, intent_id, *, return_messages=True):
+    def finish_deletion(self, intent_id, **options):
         """Forget a trashed subtree while retaining its Telegram documents."""
-        return self._deletions.finish_deletion(
-            intent_id, return_messages=return_messages
-        )
+        return self._deletions.finish_deletion(intent_id, **options)
 
     # ------------------------------------------------------ export / stats
 
@@ -721,6 +748,7 @@ class MongoStore:
         return self.backend.transaction(read)
 
     def statistics(self):
+        """Drive totals; after a very large change they follow within seconds."""
         metadata = (
             self._catalog_session.find_one("catalog", {"_id": "catalog"})
             if self._session is not None
@@ -728,7 +756,8 @@ class MongoStore:
         )
         if metadata is None:
             raise CorruptStoreError("MongoDB catalog metadata is missing")
-        return {name: metadata.get(name, 0) for name in COUNTER_FIELDS}
+        # Part of an uncounted folder can already be gone from Trash.
+        return {name: max(0, metadata.get(name, 0)) for name in COUNTER_FIELDS}
 
     def add_file(
         self,

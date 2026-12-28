@@ -237,6 +237,27 @@ def test_invalid_snapshot_is_refused_before_rows_are_exposed(
     assert not (tmp_path / "snapshot.sqlite").exists()
 
 
+@pytest.mark.parametrize("kind", [None, "share", "download", "upload", 1])
+def test_a_backup_carries_known_link_kinds_only(tmp_path, snapshot, kind):
+    node = file_node(snapshot)
+    link = {
+        "_id": "link",
+        "id": "link",
+        "node_id": node["_id"],
+        "token_hash": "a" * 64,
+        "created_at": snapshot["created_at"],
+        "expires_at": None,
+    }
+    if kind is not None:
+        link["kind"] = kind
+    snapshot["database"]["shares"] = [link]
+    if kind in (None, "share", "download"):
+        assert list(stage(tmp_path, snapshot).records("shares")) == [link]
+    else:
+        with pytest.raises(ValueError):
+            stage(tmp_path, snapshot)
+
+
 def test_records_beyond_old_catalog_ceiling_are_accepted(tmp_path, snapshot):
     snapshot["database"]["jobs"] = [{"_id": f"job-{index}"} for index in range(10_001)]
     result = stage(tmp_path, snapshot)

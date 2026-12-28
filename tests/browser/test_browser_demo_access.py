@@ -20,13 +20,24 @@ FULL_PASSWORD = "synthetic full demo password"
 SAMPLE_CONTENT = b"Welcome to the public TGDrive demo.\n"
 
 
-@pytest.fixture
-def full_demo_server(monkeypatch, request):
+def demo_server(monkeypatch, request, *, opened):
     # Resolve the server only after its child process can inherit this policy.
     monkeypatch.setenv("DEMO_MODE", "true")
+    monkeypatch.setenv("DEMO_OPEN", str(opened).lower())
     monkeypatch.setenv("DEMO_ADMIN_PASSWORD", FULL_PASSWORD)
     monkeypatch.delenv("DEMO_ADMIN_PASSWORD_HASH", raising=False)
     return request.getfixturevalue("server")
+
+
+@pytest.fixture
+def open_demo_server(monkeypatch, request):
+    return demo_server(monkeypatch, request, opened=True)
+
+
+@pytest.fixture
+def full_demo_server(monkeypatch, request):
+    """The same demo with its login form for visitors."""
+    return demo_server(monkeypatch, request, opened=False)
 
 
 def navigate(page, label):
@@ -58,6 +69,100 @@ def logout(page):
     expect(page.locator("#login-dialog")).to_be_visible()
 
 
+@pytest.mark.parametrize(
+    ("width", "theme"), [(1536, "light"), (390, "dark"), (1536, "dark")]
+)
+def test_a_visitor_lands_in_the_open_demo_and_its_owner_can_sign_in(
+    open_demo_server, browser, width, theme
+):
+    url = open_demo_server.url
+    mobile = width < 721
+    context = browser.new_context(
+        viewport={"width": width, "height": 844 if mobile else 695},
+        color_scheme=theme,
+        has_touch=mobile,
+        is_mobile=mobile,
+    )
+    page = context.new_page()
+    visits = []
+    page.on(
+        "request",
+        lambda request: (
+            visits.append(request.url)
+            if request.url.endswith("/api/demo/session")
+            else None
+        ),
+    )
+    try:
+        page.goto(url)
+        expect(
+            page.get_by_role("button", name="Demo Files", exact=True)
+        ).to_be_visible()
+        expect(page.locator("#login-dialog")).to_have_count(0)
+        assert len(visits) == 1
+        notice = page.get_by_role("complementary", name="Public demo")
+        expect(notice).to_contain_text("Every visitor can open, change and delete")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=ARTIFACTS / f"open-demo-{width}-{theme}.png")
+        notice.get_by_role("button", name="Dismiss demo notice").click()
+        page.reload()
+        expect(
+            page.get_by_role("button", name="Demo Files", exact=True)
+        ).to_be_visible()
+        expect(notice).to_have_count(0)
+        assert len(visits) == 1, "A reload keeps the visit"
+        config = page.request.get(url + "/api/config").json()
+        assert config["demo_read_only"] and not config["demo_admin"]
+
+        scenarios.open_admin(page)
+        expect(page.get_by_role("button", name="Log Out", exact=True)).to_have_count(0)
+        page.get_by_role("link", name="Owner sign-in", exact=True).click()
+        assert page.url == url + "/?signin=1"
+        form = page.locator("#login-dialog")
+        expect(form.get_by_role("heading", name="Owner sign-in")).to_be_visible()
+        page.screenshot(path=ARTIFACTS / f"open-demo-sign-in-{width}-{theme}.png")
+        form.get_by_role("link", name="Back to the demo", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Demo Files", exact=True)
+        ).to_be_visible()
+
+        page.goto(url + "/?signin=1")
+        page.get_by_label("Password", exact=True).fill(FULL_PASSWORD)
+        page.get_by_role("button", name="Log in", exact=True).click()
+        expect(form).to_have_count(0)
+        assert page.url == url + "/"
+        expect(notice).to_have_count(0)
+        assert page.request.get(url + "/api/config").json()["demo_admin"]
+
+        # Signing out returns to a visit without showing the form.
+        scenarios.open_admin(page)
+        page.get_by_role("button", name="Log Out", exact=True).click()
+        expect(
+            page.get_by_role("button", name="Demo Files", exact=True)
+        ).to_be_visible()
+        expect(form).to_have_count(0)
+        config = page.request.get(url + "/api/config").json()
+        assert config["demo_read_only"] and not config["demo_admin"]
+    finally:
+        context.close()
+
+
+def test_a_browser_without_cookies_gets_the_form_instead_of_endless_visits(
+    open_demo_server, desktop
+):
+    _, page = desktop
+    visits = []
+
+    def without_cookie(route):
+        visits.append(route.request.url)
+        route.fulfill(json={"status": "ok", "renew_after": 10800})
+
+    page.route("**/api/demo/session", without_cookie)
+    page.goto(open_demo_server.url)
+    expect(page.locator("#login-dialog")).to_be_visible()
+    assert len(visits) == 1
+
+
 @pytest.mark.parametrize("width", [1440, 390])
 def test_demo_passwords_switch_permissions_and_preserve_readable_samples(
     full_demo_server, desktop, width
@@ -81,6 +186,10 @@ def test_demo_passwords_switch_permissions_and_preserve_readable_samples(
     expect(
         page.get_by_label("Temporary upload storage mode", exact=True)
     ).to_be_disabled()
+
+    navigate(page, "Performance")
+    expect(page.get_by_role("tab", name="Overview")).to_be_visible()
+    expect(page.get_by_role("heading", name="Speed check")).to_have_count(0)
 
     navigate(page, "My Files")
     demo_row = page.locator(".file-row").filter(

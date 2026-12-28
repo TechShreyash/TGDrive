@@ -430,11 +430,12 @@ class CatalogGraph:
 
     def children(self, parent_ids: list[str], projection=None):
         for start in range(0, len(parent_ids), self.batch_size):
+            # Small replies, for a caller that stops at some number of items.
             yield from self._session.find(
                 "nodes",
                 {"parent_id": {"$in": parent_ids[start : start + self.batch_size]}},
                 projection or {"_id": 1, "kind": 1},
-            )
+            ).batch_size(BATCH_SIZE)
 
     def walk(
         self,
@@ -475,7 +476,9 @@ class CatalogGraph:
             known = cache.deletions(version=self._state())
             if known is not None:
                 return known
-        states = {
+        # Requests first: one that is listed meanwhile is then found twice.
+        requests = self._session.deletion_requests.values()
+        states = {row["root_id"]: row["state"] for row in requests} | {
             row["root_id"]: row["state"]
             for row in self._session.find(
                 "deletions",

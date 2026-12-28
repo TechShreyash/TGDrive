@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StrictBool, model_validator
 
 from tgdrive.storage.catalog_common import MAX_CURSOR_LENGTH
+from tgdrive.transfers.link_imports import MAX_LINKS
 
 
 class RequestModel(BaseModel):
@@ -86,6 +87,30 @@ class TorrentStartRequest(RequestModel):
     client_request_id: str | None = Field(
         default=None, min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
     )
+
+
+class LinkImport(RequestModel):
+    # Checked on its own, so one bad link does not refuse the others.
+    url: str = Field(max_length=16384)
+    client_request_id: str = Field(
+        min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+
+
+class LinkImportsRequest(RequestModel):
+    """Several links for one destination, with one result for each."""
+
+    kind: Literal["url", "torrent"]
+    path: str = Field(min_length=1)
+    links: list[LinkImport] = Field(min_length=1, max_length=MAX_LINKS)
+    single_threaded: bool = Field(default=False, alias="singleThreaded")
+    select_files: StrictBool = False
+
+    @model_validator(mode="after")
+    def require_own_ids(self) -> LinkImportsRequest:
+        if len({link.client_request_id for link in self.links}) != len(self.links):
+            raise ValueError("Each link needs its own client_request_id")
+        return self
 
 
 class FolderTreeRequest(BaseModel):

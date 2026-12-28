@@ -43,9 +43,12 @@ class ApiBodyGuardMiddleware:
         {
             "/api/checkPassword",
             "/api/logout",
+            "/api/demo/session",
             "/api/getDirectory",
             "/api/v1/shared/unlock",
             "/api/v1/shared/opens",
+            # The route checks a token that only the server's own user can have.
+            "/api/v1/speedcheck/local",
         }
     )
 
@@ -81,16 +84,22 @@ class ApiBodyGuardMiddleware:
         body_limit = self.body_limit
         if path in {
             "/api/v1/folders/tree",
+            "/api/v1/nodes/active-links",
             "/api/v1/nodes/bulk",
             "/api/v1/nodes/move",
             "/api/v1/archives",
+            "/api/v1/speedcheck/browser",
         }:
-            # Lists of paths and folder components need more room than controls.
+            # Lists of paths and folder components need more room than controls. The
+            # speed check counts test bytes and keeps none of them.
             body_limit = max(body_limit, 4 * 1024**2)
         elif path == "/api/v1/shared/opens":
             body_limit = 4096
         elif path in {"/api/v1/transfers/history/tasks", "/api/v1/jobs/cancel"}:
             body_limit = max(body_limit, 256 * 1024)
+        elif path == "/api/v1/transfers/links":
+            # A magnet link with many trackers can use 16 KiB.
+            body_limit = max(body_limit, 2 * 1024**2)
         lengths = [
             value
             for key, value in scope.get("headers", [])
@@ -321,12 +330,16 @@ class UploadGuardMiddleware:
                     raise
 
 
-def _security_headers(
+def security_headers(
     *, secure: bool, embeddable: bool
 ) -> tuple[tuple[bytes, bytes], ...]:
     """Headers for every answer that does not set its own."""
     frame_ancestors = "*" if embeddable else "'none'"
     headers = {
+        # A personal drive stays out of search results even when someone posts a
+        # link publicly. A crawler must be able to read this, so robots.txt does
+        # not turn it away.
+        "x-robots-tag": "noindex",
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
         "permissions-policy": (
@@ -360,8 +373,8 @@ class SecurityHeadersMiddleware:
 
     def __init__(self, app: ASGIApp, *, secure: bool) -> None:
         self.app = app
-        self._defaults = _security_headers(secure=secure, embeddable=False)
-        self._embed_defaults = _security_headers(secure=secure, embeddable=True)
+        self._defaults = security_headers(secure=secure, embeddable=False)
+        self._embed_defaults = security_headers(secure=secure, embeddable=True)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":

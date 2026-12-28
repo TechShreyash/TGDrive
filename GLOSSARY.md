@@ -63,6 +63,28 @@ _Avoid_: Task, background worker, transfer item
 A **Durable Job** (such as archive extraction, torrent download, or PDF password update) that owns a staged local working directory and zero or more child upload jobs.
 _Avoid_: Parent task, staging job
 
+## Sharing
+
+**Share Link**:
+A secret link that gives anyone who has it read-only access to one file or folder until it expires or is revoked.
+_Avoid_: Public link, share URL, auth token
+
+**Download Link**:
+A secret link, separate from any **Share Link**, that downloads one file directly without a viewer or password.
+_Avoid_: Direct link, attachment link
+
+**Embed Link**:
+The address of a **Share Link** used to show its file or folder inside another website. It has the same access, password and expiry as the **Share Link**.
+_Avoid_: Iframe link, widget link
+
+**Unlock**:
+One browser's temporary access to a password-protected **Share Link** after its password is entered.
+_Avoid_: Guest login, share session
+
+**Link Open**:
+One displayed visit to the item behind a **Share Link**. Downloads are not Link Opens.
+_Avoid_: View, hit, click
+
 ## Telegram bots
 
 **Main Bot**:

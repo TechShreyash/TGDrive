@@ -3,7 +3,14 @@ import BrandLogo from "../shared/BrandLogo";
 import { api, errorMessage } from "../shared/api";
 import { ErrorNotice, Spinner } from "../shared/components";
 
-export default function Login({ onSuccess }: { onSuccess: () => void }) {
+export default function Login({
+    onSuccess,
+    openDemo = false,
+}: {
+    onSuccess: () => void;
+    /** Visitors need no password here, so this form is for the owner. */
+    openDemo?: boolean;
+}) {
     const [password, setPassword] = useState("");
     const [shown, setShown] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -35,9 +42,13 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
                 className="login-form"
                 aria-labelledby="login-title"
             >
-                <h1 id="login-title">Log in to TGDrive</h1>
+                <h1 id="login-title">
+                    {openDemo ? "Owner sign-in" : "Log in to TGDrive"}
+                </h1>
                 <p className="login-intro">
-                    Use the owner password for this drive.
+                    {openDemo
+                        ? "Use the demo administrator password to manage this public demo."
+                        : "Use the owner password for this drive."}
                 </p>
                 <form onSubmit={(event) => void submit(event)}>
                     <label htmlFor="owner-password">Password</label>
@@ -91,6 +102,11 @@ export default function Login({ onSuccess }: { onSuccess: () => void }) {
                         )}
                     </button>
                 </form>
+                {openDemo && (
+                    <a className="login-back" href="/">
+                        Back to the demo
+                    </a>
+                )}
             </section>
         </main>
     );

@@ -9,8 +9,9 @@ import re
 import secrets
 from collections import defaultdict
 from collections.abc import Collection, Sequence
+from contextlib import suppress
 from datetime import UTC, datetime
-from itertools import batched, chain
+from itertools import batched, chain, islice
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +68,11 @@ from tgdrive.storage.store import (
 )
 
 _UNSET: Any = object()
+_FOLDER_NAMES = 256
+
+# A change looks at this many items below a folder while other changes wait.
+# With more, the totals follow later and links are found from their own list.
+COUNTED_AT_ONCE = 5_000
 
 
 class CatalogTreeDomain:
@@ -75,6 +81,24 @@ class CatalogTreeDomain:
     def __init__(self, session: CatalogSession, graph: CatalogGraph):
         self._session = session
         self._graph = graph
+        # Lets diagnostics name a destination without asking the database.
+        self._folder_names: dict[str, str] = {}
+
+    def recent_folder_name(self, identity: str) -> str | None:
+        """The name of a folder that was used as a destination a short time ago."""
+        return (
+            "My Files"
+            if identity in {"", ROOT_ID}
+            else self._folder_names.get(identity)
+        )
+
+    def _remember_folder(self, identity: str, name: str) -> None:
+        self._folder_names.pop(identity, None)
+        self._folder_names[identity] = name
+        # Another thread can change the names at the same time.
+        with suppress(KeyError, RuntimeError):
+            while len(self._folder_names) > _FOLDER_NAMES:
+                del self._folder_names[next(iter(self._folder_names))]
 
     def unique_name(self, parent: str, name: str, exclude: str = "") -> bool:
         query: dict[str, Any] = {
@@ -172,15 +196,18 @@ class CatalogTreeDomain:
         node = self._graph.get(identity)
         if node is None:
             raise NotFoundError("Catalog item is unavailable")
-        return self.totals([node])
+        counted = self.totals([node])
+        assert counted is not None
+        return counted
 
     def totals(
-        self, nodes: Collection[dict[str, Any]], *, skip=None
-    ) -> tuple[int, int, int]:
+        self, nodes: Collection[dict[str, Any]], *, skip=None, limit: int | None = None
+    ) -> tuple[int, int, int] | None:
         """Files, folders and bytes in these separate subtrees together.
 
         Totals count each item once, so a change to a visible folder must
         ``skip`` what was put in Trash separately: it was moved over then.
+        The answer is None if there are more than ``limit`` items.
         """
         files = folders = size = 0
         below = self._graph.walk(
@@ -189,6 +216,8 @@ class CatalogTreeDomain:
             skip=skip,
         )
         for row in chain(nodes, below):
+            if files + folders == limit:
+                return None
             if row["kind"] == "file":
                 files += 1
                 size += row["size"]
@@ -199,7 +228,7 @@ class CatalogTreeDomain:
     def revoke_under(self, nodes: Collection[dict[str, Any]]) -> list[tuple]:
         """Statements that revoke every link to these items and their contents.
 
-        Links to a very large subtree are revoked right away, in batches.
+        More links than fit one statement are revoked right away, in batches.
         """
         session, batch_size = self._session, self._graph.batch_size
         identities = [node["_id"] for node in nodes]
@@ -211,22 +240,32 @@ class CatalogTreeDomain:
         if not folders:
             return [revoke({"node_id": {"$in": identities}})]
         # Usually there are few links, so ask where they are, not what is below.
-        shares = list(session.find("shares", {}, {"node_id": 1}).limit(batch_size + 1))
-        if len(shares) <= batch_size:
-            selected = set(identities)
-            chains = self._graph.chains({row["node_id"] for row in shares})
-            removed = [
+        links = list(session.find("shares", {}, {"node_id": 1}).limit(batch_size + 1))
+        if len(links) > batch_size:
+            below = (row["_id"] for row in self._graph.walk(folders))
+            found = list(islice(chain(identities, below), COUNTED_AT_ONCE + 1))
+            if len(found) <= COUNTED_AT_ONCE:
+                for batch in batched(found, batch_size, strict=False):
+                    query = {"node_id": {"$in": list(batch)}}
+                    session.change("shares", "delete_many", query)
+                return []
+            links = session.find("shares", {}, {"node_id": 1})
+        selected = set(identities)
+        removed: list[str] = []
+        for batch in batched(links, batch_size, strict=False):
+            chains = self._graph.chains({row["node_id"] for row in batch})
+            removed += [
                 row["_id"]
-                for row in shares
+                for row in batch
                 if any(
                     ancestor["_id"] in selected
                     for ancestor in chains.get(row["node_id"], ())
                 )
             ]
+        if len(removed) <= batch_size:
             return [revoke({"_id": {"$in": removed}})] if removed else []
-        below = (row["_id"] for row in self._graph.walk(folders))
-        for batch in batched(chain(identities, below), batch_size, strict=False):
-            session.change("shares", "delete_many", {"node_id": {"$in": list(batch)}})
+        for batch in batched(removed, batch_size, strict=False):
+            session.change("shares", "delete_many", {"_id": {"$in": list(batch)}})
         return []
 
     def ensure_demo_files(self) -> dict[str, Any]:
@@ -377,6 +416,7 @@ class CatalogTreeDomain:
                 raise NotDirectoryError("Upload destination must be a folder")
             ensure_visible(chain_nodes)
             self._graph.ensure_mutable(chain_nodes)
+            self._remember_folder(node["_id"], node["name"])
             return {"id": node["_id"], "path": resolved_path}
 
     def add_file(
@@ -867,8 +907,18 @@ class CatalogTreeDomain:
             # Trashed on its own, so it was and stays in Trash either way.
             return row["trashed"] and row["_id"] not in identities
 
-        files, folders, size = self.totals(tops.values(), skip=separate)
+        counted = self.totals(tops.values(), skip=separate, limit=COUNTED_AT_ONCE)
         sign = 1 if trashed else -1
+        counters = {"totals_pending": 1}
+        if counted is not None:
+            files, folders, size = counted
+            counters = {
+                "files": -sign * files,
+                "total_bytes": -sign * size,
+                "folders": -sign * folders,
+                "trashed_files": sign * files,
+                "trashed_bytes": sign * size,
+            }
         # Restoring an older catalog item must not revive any stale links.
         revoked = self.revoke_under(changed)
         names: Sequence[str | None] = (
@@ -882,12 +932,9 @@ class CatalogTreeDomain:
         self._session.apply(
             [*self._place(changed, names, {"trashed": trashed}), *revoked],
             nodes=identities,
+            listed=True,
             revisions=len(changed),
-            files=-sign * files,
-            total_bytes=-sign * size,
-            folders=-sign * folders,
-            trashed_files=sign * files,
-            trashed_bytes=sign * size,
+            **counters,
         )
 
     def _place(

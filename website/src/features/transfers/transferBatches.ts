@@ -1,6 +1,10 @@
 import type { Transfer } from "./transfers";
 import { currentRate, transferDetails, transferProgress } from "./progress";
-import { deviceUploadProgress, needsDeviceUpload } from "./deviceUploadStatus";
+import {
+    deviceUploadProgress,
+    handedOffFiles,
+    needsDeviceUpload,
+} from "./deviceUploadStatus";
 import type { BatchProgressMeters } from "./batchProgress";
 import {
     botCleanupPending,
@@ -10,19 +14,11 @@ import {
     transferStatus,
 } from "./transferTasks";
 
-export interface TransferBatch {
+export interface TransferBatch extends StateCounts {
     id: string;
     name: string;
     folder: boolean;
     items: Transfer[];
-    count: number;
-    completed: number;
-    cancelled: number;
-    failed: number;
-    awaiting: number;
-    cleanup: number;
-    active: number;
-    queued: number;
     pending: boolean;
     unfinished: number;
     device: ReturnType<typeof deviceUploadProgress>;
@@ -60,11 +56,6 @@ function priority(item: Transfer): number {
     if (item.state === "awaiting_file") return 1;
     if (!finished(item)) return transferStatus(item) === "queued" ? 3 : 2;
     return item.state === "completed" ? 4 : 5;
-}
-function timestamps(items: Transfer[]): number[] {
-    return items
-        .flatMap((item) => [item.batchCreatedAt, item.createdAt])
-        .filter(positive);
 }
 function elapsed(items: Transfer[], now: number): number | undefined {
     const starts = items.map((item) => item.startedAt).filter(positive);
@@ -104,6 +95,38 @@ function progress(
         return;
     return Math.min(0.99, uploadedBytes / total);
 }
+interface StateCounts {
+    count: number;
+    completed: number;
+    cancelled: number;
+    failed: number;
+    awaiting: number;
+    cleanup: number;
+    active: number;
+    queued: number;
+}
+function countStates(items: Transfer[]): StateCounts {
+    const counts = {
+        count: items.length,
+        completed: 0,
+        cancelled: 0,
+        failed: 0,
+        awaiting: 0,
+        cleanup: 0,
+        active: 0,
+        queued: 0,
+    };
+    for (const item of items) {
+        if (item.state === "completed") counts.completed++;
+        else if (item.state === "cancelled") counts.cancelled++;
+        else if (item.state === "error") counts.failed++;
+        else if (item.state === "awaiting_file") counts.awaiting++;
+        else if (transferStatus(item) === "queued") counts.queued++;
+        else counts.active++;
+        if (finished(item) && botCleanupPending(item)) counts.cleanup++;
+    }
+    return counts;
+}
 function summarize(
     id: string,
     source: Transfer[],
@@ -137,20 +160,7 @@ function summarize(
         )
             telegramRate += rate;
     }
-    const completed = items.filter((item) => item.state === "completed").length;
-    const cancelled = items.filter((item) => item.state === "cancelled").length;
-    const failed = items.filter((item) => item.state === "error").length;
-    const awaiting = items.filter(
-        (item) => item.state === "awaiting_file",
-    ).length;
-    const cleanup = items.filter(
-        (item) => botCleanupPending(item) && finished(item),
-    ).length;
-    const queued = items.filter(
-        (item) => transferStatus(item) === "queued",
-    ).length;
-    const active =
-        items.length - completed - cancelled - failed - awaiting - queued;
+    const counts = countStates(items);
     const remaining = items.filter((item) => !finished(item));
     const device = deviceUploadProgress(items);
     const deviceRemaining =
@@ -240,14 +250,7 @@ function summarize(
             "Transfer",
         folder: source.some(isFolderTransfer),
         items,
-        count: items.length,
-        completed,
-        cancelled,
-        failed,
-        awaiting,
-        cleanup,
-        active,
-        queued,
+        ...counts,
         pending: items.some(
             (item) => botCleanupPending(item) || !finished(item),
         ),
@@ -277,9 +280,15 @@ function summarize(
     };
 }
 
+/** The time of the selection. A job's own time comes from the server's clock,
+ * so it counts only for rows without one and never moves a known row. */
 function batchCreatedAt(batch: TransferBatch): number {
-    const starts = timestamps(batch.items);
-    return starts.length ? Math.min(...starts) : 0;
+    let first = 0;
+    for (const item of batch.items) {
+        const time = item.batchCreatedAt || item.createdAt;
+        if (positive(time) && (!first || time < first)) first = time;
+    }
+    return first;
 }
 
 /** Active batches come first, oldest first. Finished ones follow, newest first. */
@@ -306,33 +315,73 @@ export function sortBatches(batches: TransferBatch[]): TransferBatch[] {
         .map(({ batch }) => batch);
 }
 
+function groupByTask(items: Transfer[]): Map<string, Transfer[]> {
+    const groups = new Map<string, Transfer[]>();
+    for (const item of items) {
+        const id = transferTaskId(item);
+        const group = groups.get(id);
+        if (group) group.push(item);
+        else groups.set(id, [item]);
+    }
+    return groups;
+}
+
 /** Pure aggregation: no browser storage, timers, mutations, or provider requests. */
 export function summarizeBatches(
     items: Transfer[],
     now: number,
     meters?: BatchProgressMeters,
 ): TransferBatch[] {
-    const groups = new Map<string, Transfer[]>();
-    for (const item of items) {
-        const id = transferTaskId(item);
-        const group = groups.get(id) || [];
-        group.push(item);
-        groups.set(id, group);
-    }
     return sortBatches(
-        [...groups].map(([id, group]) => summarize(id, group, now, meters)),
+        [...groupByTask(items)].map(([id, group]) =>
+            summarize(id, group, now, meters),
+        ),
     );
 }
 
+/** The transfers whose speed can be measured, without a summary of the rest. */
+export function summarizeRunning(
+    items: Transfer[],
+    now: number,
+): TransferBatch[] {
+    return [...groupByTask(items)]
+        .filter(([, group]) => taskCategory(group) === "running")
+        .map(([id, group]) => summarize(id, group, now));
+}
+
+/**
+ * Keeps the files of the transfers that match. This runs with every progress
+ * update over the whole list, so it counts states and builds no summaries.
+ */
+export function filterByTask(
+    items: Transfer[],
+    matches: (category: BatchCategory, items: Transfer[]) => boolean,
+): Transfer[] {
+    const groups = groupByTask(items);
+    for (const [id, group] of groups)
+        if (!matches(taskCategory(group), group)) groups.delete(id);
+    return items.filter((item) => groups.has(transferTaskId(item)));
+}
+
+export type BatchCategory =
+    "running" | "queued" | "error" | "completed" | "cancelled";
+
+function taskCategory(items: Transfer[]): BatchCategory {
+    const counts = countStates(items);
+    return categoryOf(counts, () => handedOffFiles(items) > 0);
+}
+
 /** A batch belongs to one category; child file states never split its identity. */
-export function batchCategory(
-    batch: TransferBatch,
-): "running" | "queued" | "error" | "completed" | "cancelled" {
-    if (batch.active > 0) return "running";
-    if (batch.queued > 0)
-        return batch.completed > 0 || batch.device.received > 0
-            ? "running"
-            : "queued";
-    if (batch.failed + batch.awaiting > 0) return "error";
-    return batch.completed === batch.count ? "completed" : "cancelled";
+export function batchCategory(batch: TransferBatch): BatchCategory {
+    return categoryOf(batch, () => batch.device.handedOff > 0);
+}
+function categoryOf(
+    task: StateCounts,
+    receivedFiles: () => boolean,
+): BatchCategory {
+    if (task.active > 0) return "running";
+    if (task.queued > 0)
+        return task.completed > 0 || receivedFiles() ? "running" : "queued";
+    if (task.failed + task.awaiting > 0) return "error";
+    return task.completed === task.count ? "completed" : "cancelled";
 }

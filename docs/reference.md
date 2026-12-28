@@ -79,7 +79,8 @@ override permits localhost HTTP. [Docker environment details](https://docs.docke
 
 | Deployment flag | Default | Behavior |
 | --- | --- | --- |
-| `DEMO_MODE` | false | Give the usual password restricted visitor access; protect Demo Files and lock management writes/backup downloads. A separately configured demo administrator can bypass those restrictions. Requires container recreation/redeploy. See [public demo mode](configuration.md#public-demo-mode). |
+| `DEMO_MODE` | false | Give everyone who opens the website restricted visitor access; protect Demo Files and lock management writes/backup downloads. A separately configured demo administrator can bypass those restrictions. Requires container recreation/redeploy. See [public demo mode](configuration.md#public-demo-mode). |
+| `DEMO_OPEN` | false | Only with `DEMO_MODE=true`: visitors need no password. By default they see the login screen and need `ADMIN_PASSWORD`. Has no effect on a private drive. |
 
 > [!IMPORTANT]
 > Keep real credentials private. Example placeholders are not working credentials.
@@ -106,7 +107,7 @@ Optional does not always mean that a blank value is accepted:
 - STRING_SESSIONS= disables optional Premium sessions. Legacy storage-only
   setups can omit MAIN_BOT_TOKEN. Blank/omitted bot-interface credentials can
   reuse values saved in MongoDB, so blanks do not disable a configured interface.
-  A main bot token requires TELEGRAM_ADMIN_IDS; storage still needs a working bot.
+  Storage still needs a working bot.
 - With standard Compose auto-secrets enabled, a blank SESSION_SECRET reuses the
   saved value, or is generated for a new drive. ENCRYPTION_KEY is never generated.
 
@@ -125,23 +126,22 @@ do not make a configuration file safe to publish.
 | --- | --- | --- |
 | `API_ID` | Required unless supplied by saved settings | Positive integer Telegram application ID; the web editor bounds it to 1–2147483647. |
 | `API_HASH` | Required unless supplied by saved settings, secret | Exactly 32 hexadecimal characters; surrounding whitespace is removed. |
-| `MAIN_BOT_TOKEN` | Required by the new-drive setup, secret | One bot token for the Telegram chat interface; requires TELEGRAM_ADMIN_IDS. On initial setup, it also supplies the first storage bot when no legacy BOT_TOKENS list is provided. Tokens must match the expected numeric-ID and secret format; Telegram verifies actual validity on connection. |
-| `BOT_TOKENS` | Legacy bootstrap, secret | Existing comma-separated storage bot lists remain supported; duplicates are rejected. An explicit list is preserved rather than replaced by MAIN_BOT_TOKEN. For new deployments, use MAIN_BOT_TOKEN and add further storage bots through Connections. |
+| `MAIN_BOT_TOKEN` | Required by the new-drive setup, secret | One bot token for the Main Bot, the Telegram chat interface. Used until a Main Bot token is first saved in **Connections**; then only the saved token applies. The bot needs the same channel permissions as a Storage Bot. On initial setup, it also supplies the first Storage Bot when no legacy BOT_TOKENS list is provided. Tokens must match the expected numeric-ID and secret format; Telegram verifies actual validity on connection. |
+| `BOT_TOKENS` | Legacy bootstrap, secret | Existing comma-separated Storage Bot lists remain supported; duplicates are rejected. An explicit list is preserved rather than replaced by MAIN_BOT_TOKEN. For new deployments, use MAIN_BOT_TOKEN and add further Storage Bots through Connections. |
 | `STORAGE_CHANNEL` | Required | Negative integer private channel ID. Confirmed catalogs bind to this channel; changing it is not relocation and can trigger RECOVERY_REQUIRED. Use the membership/permissions from [Telegram setup](setup.md#2-prepare-telegram). |
 | `STRING_SESSIONS` | Empty by default, secret | Comma-separated Telethon StringSession credentials for optional Premium users; duplicates are rejected. Sessions must already be authorized and identify Premium user accounts. |
-| `PUBLIC_URL` | Omitted/empty by default | Optional HTTP(S) website origin for the bot's `/set_folder` link and **Open in TGDrive** button. Otherwise the website address is remembered when saving its bot upload folder. |
-| `TELEGRAM_ADMIN_IDS` | Required with MAIN_BOT_TOKEN | Comma-separated positive numeric Telegram user IDs allowed to use the bot in private chat; usernames are not accepted. [Find your ID](setup.md#find-your-telegram-user-id). |
+| `PUBLIC_URL` | Omitted/empty by default | Optional HTTP(S) website origin for the bot's `/set_folder` link and **Open in TGDrive** button. Otherwise the website address is remembered when saving the bot import folder or encryption. |
+| `TELEGRAM_ADMIN_IDS` | Omitted/empty by default | Comma-separated positive numeric Telegram user IDs allowed to use the bot in private chat; usernames are not accepted. Used until the list in **Settings → Bot imports** is first saved; then only the saved list applies. [Telegram bot access](configuration.md#telegram-bot-access). |
 
 After initialization, saved **Connections** are authoritative for storage
-accounts. Changing MAIN_BOT_TOKEN does not replace their saved credentials; it
-changes the chat interface's token. If one bot serves both roles and its token
-changes, update both places. Existing BOT_TOKENS deployments can continue without
-enabling the chat interface.
+accounts, and for the Main Bot once its token is saved there. If one bot serves
+both roles, a new token saved for either updates both. Existing BOT_TOKENS
+deployments can continue without a Main Bot.
 For legacy Compose setup, keep BOT_TOKENS in the private `.env` file; a shell
 export alone is not passed to the container.
 
-Storage bots are the required baseline. The running pool can remain ready with
-a healthy storage bot when additional bots or Premium sessions fail.
+Storage Bots are the required baseline. The running pool can remain ready with
+a healthy Storage Bot when additional bots or Premium sessions fail.
 Premium capability is checked from healthy, started clients with confirmed
 connectivity, not merely a nonempty STRING_SESSIONS value. See
 [Telegram behavior](setup.md#additional-bots-and-premium-accounts) for account selection and recovery limits.
@@ -287,7 +287,9 @@ preserves sessions across restarts. Share links are separate credentials. See
 Each successful login creates an independent session. Different devices and
 browser profiles may use the same owner credentials concurrently; a later login
 does not replace earlier sessions. Logout revokes only the presented session.
-Tabs sharing a browser cookie jar share that session. Demo mode adds a signed
+Tabs sharing a browser cookie jar share that session. An open demo gives visitors
+a signed session without a password. It has its own key, lasts up to 6 hours, is not
+stored, and only grants visitor access. Demo mode adds a signed
 `demo_admin` capability only for the separate full-access password. Legacy and
 ordinary-password cookies remain restricted in demo mode; clients cannot add
 this capability to their cookies. Its signature derives from a separate key
@@ -521,6 +523,18 @@ that prevent startup are explained in container logs. See
   restore preserves scope/expiry and revokes owner sessions. Previously delivered
   bytes cannot be withdrawn. Compatibility single-item mutations lack v1's public
   exposure confirmation; direct callers must check sharing themselves.
+- **Visitor search:** covers only the shared folder and checks the link, its expiry
+  and its password each time. Four searches can run at a time across all links, two
+  of them for one visitor. A visitor is one IP address, or one /64 network for IPv6,
+  and can search 120 times a minute. More get `429` and `Retry-After`. TGDrive gives
+  up a search after 10 seconds. The owner's own search has no such limits.
+- **Search engines:** every response carries `X-Robots-Tag: noindex`, including
+  files, shared links, errors and the public demo. The pages repeat it in a `robots`
+  meta tag. Major search engines follow it. It does not stop someone who has a link,
+  and other crawlers may ignore it. TGDrive serves no `robots.txt`, because a
+  blocked crawler could not read the instruction. Keep the header at your proxy and
+  don't block crawlers there. Link previews in chat apps show a general TGDrive card
+  without the item's name.
 - **Browser:** local scripts/fonts/assets use CSP, nosniff, frame and referrer
   restrictions. Only successful `/embed` shell responses permit cross-origin
   framing (`frame-ancestors *`, no `X-Frame-Options`); other routes retain
@@ -564,9 +578,9 @@ not scan for malware. See
 | --- | --- |
 | Uploaded parts, Thumbnails, Posters, Storyboards | AES-256-CTR with `ENCRYPTION_KEY` and a random 128-bit nonce per document, saved in the catalog part record. Sizes are unchanged, so range reads and seeking work. |
 | Telegram metadata | Random `<hex>.bin` name, `application/octet-stream`, no caption and no Telegram thumbnail. Preview images are separate encrypted documents, cached locally by TGDrive. |
-| Bot mode, encryption on (default) | The server downloads the forwarded file to `CACHE_DIR/bot-imports`, then uploads it encrypted through the normal upload queue. Slower; uses server bandwidth and disk. |
-| Bot mode, encryption off | Telegram copies the message without server download/re-upload; that file remains plaintext. Set in **Settings → Transfer limits → Bot uploads**. |
-| Unencrypted parts | Legacy files uploaded by 2.2 and bot-mode copies made with encryption off have no nonce and are read as plain bytes. Upgrading does not re-encrypt them. |
+| Bot imports, encryption on (default) | The server downloads the forwarded file to `CACHE_DIR/bot-imports`, then uploads it encrypted through the normal upload queue. Slower; uses server bandwidth and disk. With two or more healthy accounts, a file of 20 MiB or more can first get a [temporary plaintext copy](guides/import.md#pooled-bot-imports-and-temporary-copies) in the storage channel, unless **Keep unencrypted copies out of the storage channel** is on. |
+| Bot imports, encryption off | Telegram copies the message without server download/re-upload; that file remains plaintext. Set in **Settings → Bot imports**. |
+| Unencrypted parts | Legacy files uploaded by 2.2 and Bot Imports copied with encryption off have no nonce and are read as plain bytes. Upgrading does not re-encrypt them. |
 | Key check | MongoDB `settings._id = "encryption"` holds an HMAC fingerprint, never the key. New drives and the schema-4 upgrader write it; a different key or a missing record after upgrade stops startup. |
 | Integrity | Complete-part reads verify a stored plaintext SHA-256 when available; partial reads check document identity/size but have no authenticated block tag. AES-CTR does not authenticate ranges. |
 

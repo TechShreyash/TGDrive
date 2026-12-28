@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -56,6 +56,61 @@ def test_every_page_size_lists_each_item_once_folders_first(store, sort, order):
                 offset : offset + limit
             ]
             assert page["total"] == 12
+
+
+@pytest.mark.parametrize("order", ["asc", "desc"])
+@pytest.mark.parametrize("sort", ["name", "size", "date", "type"])
+def test_a_jump_reads_only_its_own_page(store, monkeypatch, sort, order):
+    """The last page of a large folder once read every item before it."""
+    for index in range(5):
+        store.create_folder("/", f"folder {index}")
+    for index in range(30):
+        name = f"file {index}." + ("mp4" if index % 3 else "txt")
+        store.add_file("/", name, 10 + index, index % 7)
+    options = {"sort": sort, "order": order}
+    nodes, skipped = store.db.nodes, []
+    find = nodes.find
+
+    def observed(query, projection=None, **kwargs):
+        cursor = find(query, projection, **kwargs)
+        if "parent_id" in query:
+            # Only fields of one index, so MongoDB does not read the items.
+            assert projection
+            assert projection.keys() <= {"_id", "name_key", "size", "upload_date"}
+            assert ("kind" in query) != ("group" in query and sort in {"name", "type"})
+            skip = cursor.skip
+
+            def skipping(count):
+                skipped.append(count)
+                return skip(count)
+
+            cursor.skip = skipping
+        return cursor
+
+    for group, count in ((None, 35), ("media", 20), ("folder", 5)):
+        whole = store.list_page("/", limit=50, group=group, **options)
+        expected = [row["id"] for row in whole["items"]]
+        assert whole["total"] == len(expected) == count
+        with monkeypatch.context() as patched:
+            patched.setattr(nodes, "find", observed)
+            for offset in range(1, count + 2):
+                page = store.list_page(
+                    "/", limit=4, offset=offset, group=group, **options
+                )
+                found = [row["id"] for row in page["items"]]
+                assert found == expected[offset : offset + 4]
+                assert (page["total"], page["offset"]) == (count, offset)
+                following = page["next_cursor"]
+                assert (following is not None) == (offset + 4 < count)
+                if following:
+                    rest = store.list_page(
+                        "/", limit=50, after=following, group=group, **options
+                    )
+                    assert [row["id"] for row in rest["items"]] == expected[
+                        offset + 4 :
+                    ]
+    # From the nearer end, so never over more than half of the 30 files.
+    assert skipped and max(skipped) <= 15
 
 
 def test_only_the_first_page_counts_the_folder(store, monkeypatch):
@@ -119,6 +174,53 @@ def test_search_ranks_the_exact_name_first_even_when_it_is_capped(store, monkeyp
     page = store.search_page("photo", limit=25)
     assert page["capped"] and page["total"] == 20
     assert page["items"][0]["id"] == exact
+
+
+def test_a_common_word_is_not_read_to_its_last_match(store, monkeypatch):
+    """Sorting made MongoDB read every match before the first page."""
+    monkeypatch.setattr(catalog_listings, "MAX_SEARCH_MATCHES", 20)
+    folder = "/" + store.create_folder("/", "Photos of Rome")["id"]
+    for index in range(60):
+        store.add_file(folder, f"Rome photo {index}.jpg", 1000 + index, 1)
+    nodes, reads = store.db.nodes, []
+    find = nodes.find
+
+    def observed(query, projection=None, **options):
+        cursor = find(query, projection, **options)
+        if "$and" in query:
+            read: dict[str, Any] = {"sort": None, "limit": None}
+            reads.append(read)
+            for name in read:
+                original = getattr(cursor, name)
+
+                def call(*args, _name=name, _original=original):
+                    read[_name] = args
+                    result = _original(*args)
+                    if _name == "sort":
+                        return cursor
+                    return result
+
+                setattr(cursor, name, call)
+        return cursor
+
+    monkeypatch.setattr(nodes, "find", observed)
+    page = store.search_page("photo", limit=25)
+    assert page["capped"] and page["items"][0]["id"] == folder[1:]
+    # Any match will do, then the names in the order of their own index.
+    assert reads == [
+        {"sort": None, "limit": (21,)},
+        {"sort": ("natural_name", 1), "limit": (21,)},
+    ]
+    assert "natural_name_1" in nodes.index_information()
+    # The rest of a capped search comes from the same matches.
+    rest = store.search_page("photo", limit=25, offset=5)
+    assert rest["items"] == page["items"][5:]
+
+
+def test_a_search_for_a_slash_does_not_find_the_drive_itself(store):
+    store.create_folder("/", "Plus + minus")
+    assert store.search_page("/")["items"] == []
+    assert [row["name"] for row in store.search_page("+")["items"]] == ["Plus + minus"]
 
 
 def test_matches_in_a_trashed_folder_do_not_push_out_visible_ones(store, monkeypatch):

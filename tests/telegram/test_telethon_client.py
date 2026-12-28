@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import struct
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
@@ -349,6 +350,23 @@ def test_session_file_is_saved_without_waiting_for_the_disk(tmp_path):
         assert opened.auth_key == AuthKey(b"k" * 256)
         opened.close()
     assert not path.with_name(path.name + "-wal").exists()
+
+
+def test_forgetting_updates_keeps_the_sign_in(tmp_path):
+    path = str(tmp_path / "bot-mode.session")
+    earlier = SessionFile(path)
+    earlier.set_dc(4, "149.154.167.92", 443)
+    earlier.auth_key = AuthKey(b"k" * 256)
+    now = datetime.now(UTC)
+    earlier.set_update_state(0, types.updates.State(90, 0, now, 7, 0))
+    earlier.save()
+    earlier.close()
+
+    session = SessionFile(path)
+    session.forget_updates()
+    assert list(session.get_update_states()) == []
+    assert session.auth_key == AuthKey(b"k" * 256) and session.dc_id == 4
+    session.close()
 
 
 def test_session_file_works_where_a_write_ahead_log_does_not(tmp_path, monkeypatch):

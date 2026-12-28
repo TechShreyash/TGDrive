@@ -33,6 +33,7 @@ _DEFAULT_BOT_LIMIT = 2000 * 1024**2
 _DEPLOYMENT_ONLY_SETTINGS = frozenset(
     {
         "DEMO_MODE",
+        "DEMO_OPEN",
         "DEMO_ADMIN_PASSWORD",
         "DEMO_ADMIN_PASSWORD_HASH",
         "DATA_BACKING_CAPACITY_DIR",
@@ -110,7 +111,7 @@ def _mongodb_uri_from_file(configured: Mapping[str, object]) -> str | None:
 _MISSING_SETTINGS = {
     "ENCRYPTION_KEY": "Use the original key of an existing drive. For a new drive, "
     "generate one with: openssl rand -hex 32",
-    "SESSION_SECRET": "Use the saved one, or generate one with: openssl rand -hex 32. "
+    "SESSION_SECRET": "Use the saved one, or generate one with: openssl rand -hex 32. "  # nosec B105 - a hint
     "TGDRIVE_AUTO_SECRETS=true lets TGDrive do that for a new drive",
 }
 
@@ -253,6 +254,9 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = Field(default=86400, alias="SESSION_TTL_SECONDS", ge=300)
     cookie_secure: bool = Field(default=True, alias="COOKIE_SECURE")
     demo_mode: bool = Field(default=False, alias="DEMO_MODE")
+    # Visitors of a demo need no password. Ignored while DEMO_MODE is off. An update
+    # must not open a demo that asked for one, so the owner turns this on.
+    demo_open: bool = Field(default=False, alias="DEMO_OPEN")
     allow_private_remote_urls: bool = Field(
         default=False, alias="ALLOW_PRIVATE_REMOTE_URLS"
     )
@@ -352,6 +356,8 @@ class Settings(BaseSettings):
     managed_revision: int = Field(default=0, exclude=True, ge=0)
     managed_client_ids: tuple[str, ...] = Field(default=(), exclude=True)
     managed_client_labels: tuple[str, ...] = Field(default=(), exclude=True)
+    # An off Main Bot keeps its token, so Connections can turn it on again.
+    managed_main_bot_enabled: bool = Field(default=True, exclude=True)
 
     @classmethod
     def settings_customise_sources(
@@ -441,8 +447,17 @@ class Settings(BaseSettings):
                 for row in document.clients
                 if row.kind == kind and row.enabled
             ]
+            main_bot = (
+                {
+                    "MAIN_BOT_TOKEN": document.main_bot.credential,
+                    "managed_main_bot_enabled": document.main_bot.enabled,
+                }
+                if document.main_bot is not None
+                else {}
+            )
             return {
                 **bootstrap,
+                **main_bot,
                 "API_ID": document.api_id,
                 "API_HASH": document.api_hash,
                 "BOT_TOKENS": ",".join(
@@ -586,10 +601,6 @@ class Settings(BaseSettings):
         if token:
             if not _BOT_TOKEN_RE.fullmatch(token):
                 raise ValueError("MAIN_BOT_TOKEN is not a valid Telegram bot token")
-            if not self.telegram_admin_ids:
-                raise ValueError(
-                    "TELEGRAM_ADMIN_IDS is required when MAIN_BOT_TOKEN is set"
-                )
             # Seed new installations without reviving a saved, removed connection.
             if not self.bot_tokens and not self.managed_revision:
                 self.bot_tokens_csv = SecretStr(token)
@@ -639,6 +650,11 @@ class Settings(BaseSettings):
             self.staging_budget_bytes,
             self.max_file_size or self.staging_budget_bytes,
         )
+
+    @property
+    def open_demo(self) -> bool:
+        """Whether anyone who opens the website gets restricted visitor access."""
+        return self.demo_mode and self.demo_open
 
     @property
     def session_key(self) -> bytes:

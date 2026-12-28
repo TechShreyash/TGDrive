@@ -1,8 +1,10 @@
 """Only public embed pages may be framed; file metadata always needs a capability."""
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from tests.support.app_fixtures import app_client as app_client
 from tests.support.app_fixtures import login
@@ -175,3 +177,49 @@ def test_legacy_and_paged_shared_folder_visibility_tracks_catalog_changes(app_cl
     store.set_trashed("/" + report["id"], True)
     store.set_trashed("/" + report["id"], False)
     assert client.get("/api/v1/embed", params=file_params).status_code == 403
+
+
+def test_every_response_asks_search_engines_not_to_index_it(app_client, monkeypatch):
+    client, store, _, _ = app_client
+    file = store.add_file("/", "report.pdf", 11, 10)
+    path = "/" + file["id"]
+    auth = store.create_share(path)
+    for method, url in (
+        ("GET", "/"),
+        ("GET", f"/?path=/share_{file['id']}&auth={auth}"),
+        ("GET", f"/embed?path={path}&auth={auth}"),
+        ("GET", "/stream"),
+        ("GET", "/static/brand/social-preview.png"),
+        ("GET", "/healthz"),
+        ("GET", "/api/config"),
+        ("GET", f"/api/v1/embed?path={path}&auth={auth}"),
+        ("GET", f"/file?path={path}&auth=wrong"),
+        ("GET", "/robots.txt"),
+        ("GET", "/missing-page"),
+        ("POST", "/api/v1/shares"),
+    ):
+        response = client.request(method, url)
+        assert response.headers["x-robots-tag"] == "noindex", (method, url)
+    # A robots.txt block would hide the instruction from the crawler.
+    assert client.get("/robots.txt").status_code == 404
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("private detail")
+
+    # An unexpected failure is answered outside the usual middleware.
+    monkeypatch.setattr(store, "list_page", broken)
+    guest = TestClient(
+        client.app, base_url="https://testserver", raise_server_exceptions=False
+    )
+    failed = guest.get("/api/v1/shared/nodes", params={"auth": auth})
+    assert (failed.status_code, failed.text) == (500, "Internal Server Error")
+    assert failed.headers["x-robots-tag"] == "noindex"
+
+
+@pytest.mark.parametrize("page", ["index.html", "public/VideoPlayer.html"])
+def test_pages_stay_out_of_search_results_but_keep_their_link_preview(page):
+    """The page repeats the instruction for a proxy that drops unknown headers."""
+    content = (Path(__file__).parents[2] / "website" / page).read_text()
+    assert '<meta name="robots" content="noindex" />' in content
+    assert '<meta property="og:title"' in content
+    assert '<meta property="og:image" content="/static/brand/social-' in content

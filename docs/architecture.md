@@ -94,7 +94,7 @@ modules from their owning package; package initializers do not load services.
 | `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), worker threads (`workers.py`), volume check (`container_storage.py`), security, errors and deployment policy |
 | `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`), direct lookup of fixed paths (`routing.py`) and compression (`compression.py`) |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
-| `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity and bot commands/mode |
+| `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity, Main Bot lifecycle (`main_bot.py`), bot commands/mode and best-effort chat progress (`bot_chat.py`) |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
 | `media/` | `TelegramMediaPort` (`port.py`), `BlockCache`, 1..N range delivery, shared cache, scheduling, previews, readers and thumbnails |
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
@@ -140,18 +140,29 @@ files-per-tier estimate ([MongoDB setup](setup.md#1-prepare-mongodb)).
 
 | Query | How MongoDB answers it |
 | --- | --- |
-| Folder page | Index on parent, trash state and the sort field |
+| Folder page | Index on parent, trash state and the sort field. A jump skips over index entries from the nearer end and reads only the items of its page; with a type filter sorted by size or date it also reads the items it skips |
 | Sorted Starred or Trash page | Partial index on the listing flag, item kind and selected sort. The first page and continuation use the same order. |
 | Duplicate name | Unique index on parent and case-folded name |
 | Location, breadcrumbs, share scope, Trash state | One `$graphLookup` up the parent chain |
-| Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 deterministic candidates ranked |
-| Drive totals | Counters updated inside each write transaction. The first start of a version that counts differently counts them once again |
+| Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 matches ranked. They are the first ones in the index, so a common word costs no more than a rare one. If there are more, names that start with the query are added from an index on names |
+| Drive totals | Counters updated inside each write transaction; after trashing or restoring more than 5,000 items at once they follow within seconds. The first start of a version that counts differently counts them once again |
 | Old deletions, folder preparations, expired links | TTL indexes remove them after 7 or 30 days |
 
 Trashing or restoring a folder updates that one document; items inside are
-hidden through it. Trashing also revokes links in the subtree. MongoDB uses
-the linked-node index in batches when the drive has many share links.
-Permanent deletion walks the subtree in batches. A selection is checked, named and
+hidden through it. Trashing also revokes links in the subtree, found from the list
+of links or, for a drive with many links and a small folder, from the folder.
+
+The time this takes does not depend on the folder's size. The transaction counts at
+most 5,000 items for the totals. With more it only raises `totals_pending` in the
+catalog document. A background thread (`storage/catalog_totals.py`) then counts the
+drive from the indexes in one snapshot and adds what is missing. Changes counted in
+the meantime are steps too, so the totals end exact; another large change repeats
+the count. The mark survives a restart. An older version ignores it, and its totals
+lack that folder until this version counts again. Only the owner's statistics use
+the totals.
+
+Permanent deletion is [accepted at once and removes the subtree in
+batches](#permanent-deletion-intents). A selection is checked, named and
 saved as one set, so its size does not change the number of database requests.
 
 The process remembers folders, recently used file records and the list of pending
@@ -243,9 +254,16 @@ players ask for the rest from the next process. Ownership is released as soon as
 the last writer has stopped.
 Recovery of unfinished uploads still requires their local staged bytes.
 The reconnect loop retries Telegram startup when the storage connection or main
-bot is unavailable. A main bot lifecycle failure leaves the drive ready when
-storage is already available. Bot retries reuse the bot instance and registered
-handlers. A failed reconnect attempt waits 30 seconds before the next attempt.
+bot is unavailable. A Main Bot lifecycle failure leaves the drive ready when
+storage is already available. `MainBot` (`telegram/main_bot.py`) owns that
+lifecycle. It starts the bot, checks its storage channel permissions before it
+listens, follows a token saved in Connections, and reports the status shown there.
+A new token for the same bot keeps the instance and its pending imports. Before a
+different bot replaces it, or it is turned off, `BotMode.retire()` stops intake,
+cancels its imports and removes its temporary copies while it is still connected.
+The change is saved first, so a failed save cancels nothing. Retries reuse the bot instance and registered handlers.
+A failed attempt waits 30 seconds, or longer when Telegram asks for it; the
+bot's first one waits a second.
 Automatic initialization runs only under the ownership lock and refuses saved
 drive records or recovery state. The catalog, channel binding and initial
 connection settings commit in one transaction. The first catalog open checks the
@@ -348,11 +366,19 @@ authorizations are revoked.
 
 ## Demo access boundaries
 
-Demo mode keeps one shared drive with two session capabilities. The usual
-password grants visitor access; an optional separate demo administrator password
-grants full access. Its session signature uses a separate credential-bound key,
-so clients cannot promote a visitor cookie and credential rotation revokes the
-corresponding access. Deployment-only demo administrator credentials are
+Demo mode keeps one shared drive with two session capabilities. Everyone who opens
+the website gets visitor access; an optional separate demo administrator password
+grants full access. Each kind of session is signed with its own credential-bound
+key, so clients cannot promote a visitor cookie and credential rotation revokes the
+corresponding access.
+
+The page asks for a visitor session with `POST /api/demo/session` when it has no
+session. That route is the only one that creates one, so crawlers, API clients, share
+links and embeds stay without a session. A visitor session is proven by its signature
+and expiry alone. TGDrive stores nothing for it, so a flood of visitors costs one
+signature each and is limited per address. The key exists only while `DEMO_MODE` and
+`DEMO_OPEN` are on, so visitor cookies end when the demo closes. With
+`DEMO_OPEN` off, the default, visitors sign in with the usual password. Deployment-only demo administrator credentials are
 excluded from saved bootstrap settings. See [authentication](reference.md#owner-authentication).
 
 At startup, demo mode creates a catalog folder with reserved identity
@@ -652,10 +678,15 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Cancel after adding to the catalog was tried | Keep the Telegram messages. A restore point may list them. |
 | Database persistence fails | Retain staged bytes and remote identities, then try again |
 | URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
-| Bot-mode ingestion | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
+| Bot import | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
 
-Bot intake persists source account/chat/message identity, destination ID and
-encryption mode before acknowledging the queue. The resource governor adjusts
+Bot intake persists source account/chat/message identity, destination ID,
+encryption mode and the temporary-copy choice before acknowledging the queue.
+Allowed Users live in the `bot-preferences` settings record, which backups carry.
+The bot reads that record before it listens, then checks every message and every
+import that has not started against the current list. A never-saved list falls
+back to `TELEGRAM_ADMIN_IDS`; see
+[ADR 0006](adr/0006-saved-main-bot-settings-override-environment.md). The resource governor adjusts
 shared background admission from measured CPU use and capacity, memory
 headroom, disk reserve, Telegram lanes and preview contention. One slot starts
 available. A sustained queue with headroom increases capacity incrementally.
@@ -666,9 +697,32 @@ use it, so they never wait behind an upload to Telegram. Checksums have their ow
 limit of one for each CPU core, up to 16. Per-operation limits and staging
 reservations still apply. Waiting bot jobs reserve staging only at admission.
 
+Chat feedback never runs inside an import. `ImportChats` reads the saved import
+records and gives each chat one progress message, then one summary. Its Telegram
+calls, rate limits and retries are separate for each chat, so a refused or slow
+message cannot change an import's state, timing or account cooldown. Edits are 5
+seconds apart at first and 30 seconds in long batches; each rate limit doubles the
+time. Every message has a fixed request identity, so sending it again after a lost
+reply returns the same message. Its buttons
+act only on that chat's imports. `TransferRecord.retry_refusal` decides whether a
+bot import can be retried, for the chat, the retry route and `is_retryable`; the
+Main Bot supplies the part a record cannot know, such as a removed sender. Receiving
+and uploading each count for half of an encrypted import; the shown size is
+derived from the same value. The current message ID, batch start and archived
+counts are kept in the `bot_chats` collection, which backups leave out. After a
+restart, the settled records and that state produce the summary of files to send
+again.
+
+The bot also receives messages sent while TGDrive was not running. The client holds
+them until the account and its storage channel permissions are verified. Turning the
+bot on, or switching to it, starts with new messages instead. Telegram can deliver a
+message twice after a crash; its import keeps the same identity, so nothing is saved
+or reported again.
+
 With multiple healthy storage accounts, an encrypted import of **20 MiB** or more
-can use a tagged temporary plaintext copy in the existing private storage channel.
-Smaller files are read through the main bot alone. TGDrive
+can use a tagged temporary plaintext copy in the existing private storage channel,
+unless the owner turned those copies off before the file was sent. Smaller files are
+read through the Main Bot alone. TGDrive
 journals dispatch, exact channel/message identity and the cleanup obligation.
 Pooled data uses the ordinary adaptive block window at background priority
 and skips both memory and disk media caches. The normal upload path publishes
@@ -677,7 +731,7 @@ deletion. Confirmed copies retry independently of the main queue. After
 restart only a previously successful import can retry deletion of its temporary
 copy. Unverified copies and leftover copies from unsuccessful imports stay in
 place for owner review. Unresolved copies cause later imports to read from the
-main bot's private source until cleanup succeeds or the owner acknowledges review.
+Main Bot's private source until cleanup succeeds or the owner acknowledges review.
 Legacy journaled copies use their saved channel.
 
 Preview intent applies to origin metadata and read admission and to configured
@@ -818,24 +872,45 @@ canonical contract.
 ### Permanent deletion intents
 
 Permanent deletion forgets the selected Trash subtree and retains its original
-Telegram documents. Small and older intents keep their
-inline message lists. Larger intents use companion rows covering up to 512
-distinct IDs each, including multipart pieces and posters. Preparing those rows
-and publishing the intent are one fenced transaction. A retry resumes the
-committed intent. Partial confirmations can update individual companion rows
-without replacing the full manifest.
+Telegram documents. One short transaction accepts it: it saves the intent and
+revokes the links. From then on the item is hidden and cannot be restored, moved or
+changed.
 
-Recovery snapshots validate companion rows against their parent intent and the
-retained subtree. Same-channel and independent restore continue to discard
-source deletion intents before replacing the destination catalog. Small subtrees
-are removed in a single transaction with the completion marker. For larger
-subtrees, a disposable local plan orders descendants before their parents. Each
-MongoDB transaction removes a bounded batch, expires its linked upload records,
-and updates the trash totals and remaining manifest together. A document leaves
-the manifest when its last reference in the subtree is removed. The pending root
-stays hidden while batches commit, and every committed state remains valid for
-backup. After interruption, retry rebuilds the plan from the remaining catalog.
-The final transaction removes the root and marks the intent complete.
+A selection with at most 1,000 items below its folders also lists its Telegram
+messages in that transaction and saves the intent in `deletions`. Lists of more than
+512 messages use companion rows covering up to 512 distinct IDs each. A subtree of at
+most 1,000 items is removed in a single transaction with the completion marker.
+
+With more items the intent first waits in `deletion_requests` in the catalog document,
+with `message_count: 0`, and its job lists the messages. (With 1,000 requests waiting,
+all messages are listed at once again, so that document stays small.) The job does
+this:
+
+1. It writes a disposable local plan of the subtree. The pending intent keeps the
+   subtree as it is.
+2. One transaction moves the intent to `deletions` together with its whole message
+   list, about 2,000 rows for a million messages. Nothing is removed before that.
+3. Each transaction removes up to 1,000 items, descendants before their parents,
+   expires their upload records and updates the trash totals and the list together.
+   A document leaves the list when its last reference in the subtree is removed.
+   Between batches, other changes get their turn.
+4. The last transaction removes the root and marks the intent complete.
+
+The job can stop between any two transactions. Shutdown waits for the current one
+only. A restart or retry makes a new plan from what is left. As soon as a part is
+gone, the intent says so, and neither a failed job nor a lost job record can show
+the item again. Large folders are removed one after another.
+
+Every saved state is valid for a backup and is checked against the retained subtree.
+An older version opens the drive in each of them. It continues a removal that is
+listed. It does not know requests: for it the whole item is in Trash and can be
+restored or deleted again. `deletion_requests_revision` rises together with the
+catalog revision. If the two differ at startup, an older version has changed
+something, so the requests are dropped and the items stay in Trash.
+
+A restore does not keep deletion records, because its channel can number the messages
+differently. It turns each pending deletion of the backup into a request, and the
+restored drive finishes it. A failed deletion is an ordinary item in Trash again.
 
 ### Finished history
 
@@ -1304,7 +1379,28 @@ is closed after completion or cancellation.
 See the [operator guide](backup-recovery.md#interruptions) for retry,
 credential replacement and key custody.
 
-### Shared-link identity and re-copying
+### Link kinds, identity and re-copying
+
+Every link is a **Share Link** or a **Download Link**. Records from before v2.3
+have no kind, so TGDrive sorts them when it reads them: a link to a file, labelled
+exactly `Download link` and without a password, is a Download Link. Every other
+link is a Share Link. New Download Links get that label too, and listings leave it
+out. A link that this rule would sort wrongly stores its `kind`, when it is created
+or when an edit changes its label or password. Renaming a link therefore never
+changes its kind. No migration runs, and both kinds open at both
+addresses, so links already sent keep working.
+
+A link with a password is always a Share Link. The kind only decides where the
+owner finds a link and which address TGDrive copies. Access checks don't look at
+it: scope, expiry, password and revocation work the same for both.
+
+A visitor's search first reads the link, the shared folder's location and every
+visible folder below it, one request per level. It then looks for matches only in
+those folders. If the whole drive has more than 5,000 matches for the longest word,
+it reads the shared folders; otherwise it reads those few matches. So a search never
+reads much more than the smaller of the two. Everything comes from one MongoDB snapshot, so a move or Trash that
+happens meanwhile can't mix two states. Matches elsewhere in the drive neither use
+up the 1,000-match limit nor change how many requests a search needs.
 
 Shares resolve stable item IDs and current scope, so explicit links survive
 moves/renames. Owner listings include expired links; access and exposure warnings
@@ -1321,12 +1417,21 @@ secret with domain-separated HMAC-SHA256, then verifies against the stored hash.
 
 ## Diagnostic history
 
-Owner Logs retains transfer outcomes and selected owner actions in a private
-file on the data volume. Transfer events can include a screened filename.
-System events use fixed operation codes and retain their outcome with a
-suggested action. Support copies use allowlisted descriptions and suggestions.
-TGDrive prunes the file while running and filters out expired events when
-reading the timeline. See [reading logs](guides/transfers.md#read-logs).
+Owner Logs retains transfer outcomes, selected owner actions, and the state of the
+server in a private file on the data volume. Transfer events can include screened
+names of the file, folder, and account. System events use fixed operation codes. The
+texts belong to the codes, so older events also show the current wording. Support
+copies use allowlisted descriptions, codes, and measurements.
+
+The file holds at most 256 KiB and 30 days. When it is full, the oldest finished
+transfers leave first, so many uploads do not remove the event that explains a
+failure. A worker thread writes at most one time in two seconds, and progress never
+writes. TGDrive prunes the file while running and filters out expired events when
+reading the timeline.
+
+Every 15 seconds, `event_watch.py` compares the state of MongoDB, the Telegram
+accounts, the storage channel, and the backups with its last look. It reads only
+values in memory, so it adds no request and works during an outage. See [reading logs](guides/transfers.md#read-logs).
 
 MongoDB retains 31 days of performance history: minute rows for 3 days, merged
 into hourly rows after that; lifetime traffic checkpoints

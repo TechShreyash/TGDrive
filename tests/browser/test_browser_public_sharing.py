@@ -68,7 +68,7 @@ def test_public_share_stays_readonly_across_move_and_revocation(
         page.get_by_role("button", name="Revoke Link for 資料", exact=True).click()
         page.get_by_role("button", name="Revoke Link", exact=True).click()
         expect(
-            page.get_by_role("heading", name="No Active Shared Links")
+            page.get_by_role("heading", name="No Active Share Links")
         ).to_be_visible()
         public.reload()
         expect(
@@ -338,7 +338,7 @@ def test_history_and_shares_failed_loads_have_retry_without_false_empty_state(
     failing["shares"] = False
     page.get_by_role("button", name="Try Again", exact=True).click()
     expect(
-        page.get_by_role("heading", name="No Active Shared Links", exact=True)
+        page.get_by_role("heading", name="No Active Share Links", exact=True)
     ).to_be_visible()
 
 

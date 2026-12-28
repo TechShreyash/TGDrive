@@ -10,9 +10,11 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, Mock, call
 
 import pytest
+from telethon.errors import FloodWaitError
 
 import tgdrive.core.runtime as runtime_module
 from tests.support.mongo_fixtures import Collection, new_store
+from tgdrive import __version__
 from tgdrive.core.config import Settings
 from tgdrive.core.runtime import Runtime
 from tgdrive.recovery.mongo_backup import MongoProtection
@@ -701,7 +703,8 @@ async def test_bot_reconnect_retries_failed_start_without_registering_twice(
     pool.pace_send = AsyncMock()
     pool.defer_channel = AsyncMock()
     client = Mock(
-        start=AsyncMock(side_effect=[ConnectionError("temporary outage"), None])
+        start=AsyncMock(side_effect=[ConnectionError("temporary outage"), None]),
+        storage_channel_problem=AsyncMock(return_value=None),
     )
     factory = Mock(return_value=client)
     runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, pool))
@@ -746,7 +749,11 @@ async def test_initial_bot_failure_keeps_drive_ready_and_retries_bot_only(
         retry_entered.set()
         await release.wait()
 
-    client = Mock(start=AsyncMock(side_effect=connect_bot), stop=AsyncMock())
+    client = Mock(
+        start=AsyncMock(side_effect=connect_bot),
+        stop=AsyncMock(),
+        storage_channel_problem=AsyncMock(return_value=None),
+    )
     factory = Mock(return_value=client)
     runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, pool))
     backup = FakeBackup(store)
@@ -768,6 +775,50 @@ async def test_initial_bot_failure_keeps_drive_ready_and_retries_bot_only(
     finally:
         release.set()
         await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_retry_skips_the_wait_but_never_interrupts_storage_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool()))
+    waits: list[float] = []
+    waiting = asyncio.Event()
+
+    async def wait(delay: float) -> None:
+        waits.append(delay)
+        waiting.set()
+        await asyncio.Event().wait()
+
+    limited = FloodWaitError(request=None, capture=900)
+    runtime.main_bot = Mock(start=AsyncMock(side_effect=limited))
+    monkeypatch.setattr(runtime_module, "asyncio", Mock(wraps=asyncio, sleep=wait))
+    runtime.retry_connections()
+    assert runtime._reconnector is None  # Startup has not finished.
+    runtime.store = Mock()
+    runtime.ready = runtime.telegram_ready = True
+    try:
+        runtime.retry_connections()
+        first = runtime._reconnector
+        await asyncio.wait_for(waiting.wait(), 2)
+        assert waits == [900]  # Telegram's own limit wins over the usual pause.
+        runtime.retry_connections()
+        assert runtime._reconnector is first
+        runtime.telegram_ready = False
+        runtime.retry_connections(now=True)
+        assert runtime._reconnector is first
+        runtime.telegram_ready = True
+        waiting.clear()
+        runtime.retry_connections(now=True)
+        await asyncio.wait_for(waiting.wait(), 2)
+        assert first is not None and first.cancelled()
+        assert runtime.main_bot.start.await_count == 2
+    finally:
+        assert runtime._reconnector is not None
+        runtime._reconnector.cancel()
+        await asyncio.gather(runtime._reconnector, return_exceptions=True)
+        await runtime.remote.close()
+        runtime.registry.close()
 
 
 @pytest.mark.asyncio
@@ -1082,7 +1133,16 @@ async def test_startup_logs_fresh_submission_guidance_for_interrupted_transfers(
     try:
         await runtime.start()
         await runtime.owner_logs.flush()
-        events = runtime.owner_logs.read()["events"]
+        recorded = runtime.owner_logs.read()["events"]
+        events = [event for event in recorded if event.area != "System"]
+        started, tuned = [
+            event
+            for event in reversed(recorded)
+            if event.code in {"APP_START", "AUTOMATIC_TUNING"}
+        ]
+        assert started.describe() == (f"TGDrive {__version__} started.", None)
+        assert started.details is not None and started.details.seconds is not None
+        assert tuned.details is not None and tuned.details.uploads
         assert len(events) == len(jobs)
         assert all(event.outcome == "Failed" for event in events)
         assert {
@@ -1117,6 +1177,35 @@ async def test_startup_logs_fresh_submission_guidance_for_interrupted_transfers(
         assert "private.zip" not in support_details
     finally:
         await runtime.stop()
+    assert runtime.owner_logs.read()["events"][0].code == "APP_STOP"
+
+
+async def test_logs_count_failed_starts_and_name_a_new_owner(tmp_path, monkeypatch):
+    runtimes = [
+        Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool())) for _ in range(2)
+    ]
+    for runtime in runtimes:
+        monkeypatch.setattr(
+            runtime.mongo, "ping", Mock(side_effect=ValueError("private address"))
+        )
+        with pytest.raises(ValueError, match="private address"):
+            await runtime.start()
+    runtime = runtimes[-1]
+    [event] = runtime.owner_logs.read()["events"]
+    assert event.describe()[0] == f"TGDrive {__version__} could not start 2 times."
+    assert event.details is not None and event.details.error == "ValueError"
+    assert "private address" not in runtime.owner_logs.path.read_text()
+
+    # MongoBackend reports the new owner from one of its own threads.
+    runtime._loop = asyncio.get_running_loop()
+    runtime.stop_process = Mock()
+    await asyncio.to_thread(runtime.ownership_lost)
+    await asyncio.sleep(0)
+    await runtime.owner_logs.flush()
+    runtime.stop_process.assert_called_once_with()
+    assert runtime.owner_logs.read()["events"][0].describe()[0] == (
+        "Another TGDrive took over the database, so this one stopped."
+    )
 
 
 @pytest.mark.parametrize("failed_start", [False, True])
@@ -1318,7 +1407,11 @@ async def test_main_bot_start_never_holds_up_the_drive(tmp_path, monkeypatch, an
         entered.set()
         await release.wait()
 
-    client = Mock(start=AsyncMock(side_effect=connect), stop=AsyncMock())
+    client = Mock(
+        start=AsyncMock(side_effect=connect),
+        stop=AsyncMock(),
+        storage_channel_problem=AsyncMock(return_value=None),
+    )
     client.is_connected = False
     runtime = Runtime(settings(tmp_path), pool=cast(ClientPool, pool))
     runtime.backup = cast(MongoProtection, FakeBackup(new_store(tmp_path / "drive")))

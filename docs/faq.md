@@ -6,9 +6,9 @@
 
 ### Can I try TGDrive before installing it?
 
-Yes. [Open the demo](https://tgdrive.nexgenbots.us/), sign in with
-`password12345`, and browse **Demo Files**. Try uploads in **My Files** outside
-that collection. Use disposable samples because other visitors can change or
+Yes. [Open the demo](https://tgdrive.nexgenbots.us/) and browse **Demo Files**.
+You need no password or account. Try uploads in **My Files** outside that
+collection. Use disposable samples because other visitors can open, change or
 delete unprotected files.
 
 ### What do I need to run TGDrive?

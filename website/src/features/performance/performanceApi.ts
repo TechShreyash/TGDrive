@@ -164,11 +164,14 @@ export type PerformanceDraft = Record<NumericPreference, string> &
         timezone: string;
         auto_preload: boolean;
     };
-export type PerformanceCategory = "cache" | "transfers" | "regional";
+export type PerformanceCategory =
+    "cache" | "transfers" | "bot-imports" | "regional";
 export function performanceCategoryKeys(
     category: PerformanceCategory,
 ): (keyof PerformanceDraft)[] {
     if (category === "regional") return ["timezone"];
+    // Bot import settings save on their own, outside this form.
+    if (category === "bot-imports") return [];
     return [
         ...(category === "cache"
             ? ["auto_preload" as const, "cache_ttl_seconds" as const]
@@ -500,6 +503,7 @@ export interface PerformanceSnapshot {
         measurements?: { sampled_at?: number };
         values: Record<string, number>;
         reasons: Record<string, string>;
+        background?: { active: number; limit: number; waiting: number };
         server?: {
             cores: number | null;
             memory_bytes: number | null;

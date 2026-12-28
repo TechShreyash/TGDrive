@@ -721,7 +721,6 @@ def test_environment_template_contains_only_required_bootstrap_values():
         "API_ID",
         "API_HASH",
         "MAIN_BOT_TOKEN",
-        "TELEGRAM_ADMIN_IDS",
         "STORAGE_CHANNEL",
         "ADMIN_PASSWORD",
         "ENCRYPTION_KEY",

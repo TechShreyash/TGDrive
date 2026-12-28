@@ -270,8 +270,10 @@ def test_share_badges_follow_the_listing_without_loading_the_links(
 
         page.route("**/api/v1/nodes/bulk", partial_trash)
         page.get_by_label("Actions for Renamed shared folder", exact=True).click()
+        page.get_by_role("button", name="Move to Trash", exact=True).click()
+        confirm = page.get_by_role("dialog", name="Move to Trash and Revoke Links?")
         with page.expect_response(lambda response: is_listing(response.request)):
-            page.get_by_role("button", name="Move to Trash", exact=True).click()
+            confirm.get_by_role("button", name="Move to Trash", exact=True).click()
         expect(folder).to_have_count(0)
         expect(page.get_by_title("Shared by Link", exact=True)).to_have_count(0)
         assert not shares

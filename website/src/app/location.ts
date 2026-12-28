@@ -7,9 +7,10 @@ import {
     type FileSort,
     type SortOrder,
 } from "../features/files/fileSorting";
-import { itemLink, type View } from "../shared/types";
+import { isSharedPage, itemLink, type View } from "../shared/types";
 
-export type SettingsSection = "cache" | "transfers" | "regional";
+export type SettingsSection =
+    "cache" | "transfers" | "bot-imports" | "regional";
 
 export interface ListingPosition {
     page: number;
@@ -30,6 +31,8 @@ export interface AppLocation {
     position: ListingPosition;
     returningToListing: boolean;
     highlightId: string;
+    /** `/?signin=1` asks for the sign-in form of an open demo. */
+    signIn: boolean;
 }
 
 export interface LocationHost {
@@ -56,6 +59,7 @@ const KNOWN_VIEWS: readonly View[] = [
 const KNOWN_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     "cache",
     "transfers",
+    "bot-imports",
     "regional",
 ];
 
@@ -162,8 +166,13 @@ export function readLocation(
     const url = new URL(host.href);
     const path = url.searchParams.get("path") || "/";
     const requested = url.searchParams.get("view");
-    const section = url.searchParams.get("section");
-    const view: View = path.startsWith("/share_")
+    const auth = url.searchParams.get("auth") || "";
+    // Older bot messages link to these settings under Transfer limits.
+    const section =
+        url.hash === "#bot-mode"
+            ? "bot-imports"
+            : url.searchParams.get("section");
+    const view: View = isSharedPage(path, auth)
         ? "files"
         : path === "/trash"
           ? "trash"
@@ -173,7 +182,7 @@ export function readLocation(
     const state = asRecord(host.state);
     return {
         path,
-        auth: url.searchParams.get("auth") || "",
+        auth,
         view,
         settingsSection,
         previewId: url.searchParams.get("preview") || "",
@@ -184,6 +193,7 @@ export function readLocation(
             typeof state?.tgdriveHighlight === "string"
                 ? state.tgdriveHighlight
                 : "",
+        signIn: url.searchParams.get("signin") === "1",
     };
 }
 
@@ -200,6 +210,23 @@ export function buildAppUrl(
     if (view === "settings") params.set("section", settingsSection);
     if (auth) params.set("auth", auth);
     return "/" + (params.size ? "?" + params.toString() : "");
+}
+
+/** Open the sign-in form of an open demo, or leave it after signing in. */
+export function signInLocation(
+    open: boolean,
+    host: LocationHost = browserLocationHost(),
+): AppLocation {
+    if (open) host.pushState({}, "/?signin=1");
+    else {
+        const url = new URL(host.href);
+        url.searchParams.delete("signin");
+        host.replaceState(
+            asRecord(host.state) ?? {},
+            url.pathname + url.search,
+        );
+    }
+    return readLocation(host);
 }
 
 export function navigateLocation(

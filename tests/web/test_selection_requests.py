@@ -10,6 +10,7 @@ from tests.support.app_fixtures import app_client as app_client
 from tests.support.app_fixtures import login
 from tgdrive.web import api_v1_shares
 from tgdrive.web.api_v1_catalog import MAX_SELECTED_ITEMS, _selection
+from tgdrive.web.share_links import share_password_hasher
 
 EVENT = "/api/v1/shared/opens"
 
@@ -152,5 +153,12 @@ def test_a_download_link_is_reused_only_while_it_works_for_everyone(app_client):
     assert second != first and link() == second
     (newest,) = (row for row in store.list_shares() if row["id"] != share["id"])
     protected = {"share_id": newest["id"], "password": "secret"}
-    assert client.patch("/api/v1/shares", json=protected).status_code == 200
+    # A Download Link stays open to everyone who has it, so it takes no password.
+    assert client.patch("/api/v1/shares", json=protected).status_code == 400
+    assert link() == second
+    # Without one, an older version could still protect it. Then it is not reused.
+    store.db.shares.update_one(
+        {"_id": newest["id"]},
+        {"$set": {"password_hash": share_password_hasher.hash("secret")}},
+    )
     assert link() not in {first, second}

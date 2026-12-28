@@ -20,7 +20,8 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.mark.parametrize(
-    ("width", "theme"), [(1536, "dark"), (390, "light"), (320, "light")]
+    ("width", "theme"),
+    [(1536, "dark"), (1536, "light"), (390, "light"), (390, "dark"), (320, "light")],
 )
 def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
     mobile = width < 721
@@ -46,6 +47,16 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                             "code": "REMOTE_HTTP_403",
                             "summary": "The source returned HTTP 403.",
                             "next_step": "Check source availability before retrying.",
+                            "support_text": "Event: The import failed.",
+                            "details": {
+                                "size": 5 * 1024**2,
+                                "seconds": 75,
+                                "destination": "Films",
+                                "job": "job-of-the-movie",
+                                "account": "storage-bot-1",
+                                "attempt": 3,
+                                "error": "RemoteHTTPError",
+                            },
                         },
                         {
                             "event_id": "legacy-2",
@@ -62,6 +73,12 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
                             "area": "Archives",
                             "outcome": "Completed",
                             "filename": "field-recordings.zip",
+                            "summary": "The archive job finished.",
+                            "details": {
+                                "size": 120 * 1024**2,
+                                "seconds": 60,
+                                "items": 14,
+                            },
                         },
                         {
                             "event_id": "legacy-4",
@@ -104,13 +121,26 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
             "Check source availability"
         )
         expect(page.get_by_text("Oldest available event", exact=False)).to_be_visible()
-        expect(events.get_by_role("listitem")).to_have_count(6)
-        interrupted = events.get_by_role("listitem").filter(has_text="archive-audio")
+        rows = events.locator(":scope > li")
+        expect(rows).to_have_count(6)
+        interrupted = rows.filter(has_text="archive-audio")
         expect(interrupted).to_contain_text(
             "TGDrive stopped before this import finished."
         )
         expect(interrupted).to_contain_text("Start a new torrent import.")
         expect(events.get_by_role("listitem").first).to_contain_text("HTTP 403")
+        archive = rows.filter(has_text="field-recordings.zip")
+        for fact in ("14 files", "120 MB", "Took 1m 0s", "2 MB/s"):
+            expect(archive).to_contain_text(fact)
+        # Technical data stays out of the way until the owner asks for it.
+        expect(rows.first).to_contain_text("To Films")
+        expect(rows.first).not_to_contain_text("job-of-the-movie")
+        toggle = rows.first.get_by_role("button", name="Details", exact=True)
+        toggle.press("Enter")
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        for detail in ("job-of-the-movie", "storage-bot-1", "RemoteHTTPError", "3"):
+            expect(rows.first.get_by_text(detail, exact=True)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         search = page.get_by_role("searchbox", name="Search logs")
         assert search.evaluate("""input => {
             const icon = input.parentElement.querySelector(
@@ -128,7 +158,7 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
             page.get_by_label("Date range", exact=True),
         )
         if mobile:
-            targets = (*controls, page.get_by_text("Failures only", exact=True))
+            targets = (*controls, page.get_by_text("Problems only", exact=True))
             for target in targets:
                 assert (
                     target.evaluate("element => element.getBoundingClientRect().height")
@@ -146,26 +176,31 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
             page.evaluate("document.fonts.ready")
             page.screenshot(path=ARTIFACTS / f"owner-logs-{width}-{theme}-timeline.png")
         page.get_by_label("Area", exact=True).select_option(label="Uploads")
-        expect(events.get_by_role("listitem")).to_have_count(1)
+        expect(rows).to_have_count(1)
         expect(events).to_contain_text("notes.txt")
         page.get_by_label("Date range", exact=True).select_option("1")
         expect(page.get_by_text("No events match these filters.")).to_be_visible()
         page.get_by_label("Area", exact=True).select_option("")
         search.press("Tab")
-        expect(page.get_by_role("button", name="Refresh", exact=True)).to_be_focused()
-        page.keyboard.press("Tab")
-        expect(page.get_by_label("Area", exact=True)).to_be_focused()
+        for control in (
+            page.get_by_label("Area", exact=True),
+            page.get_by_label("Date range", exact=True),
+            page.get_by_role("checkbox", name="Problems only", exact=True),
+            page.get_by_role("button", name="Refresh", exact=True),
+        ):
+            expect(control).to_be_focused()
+            page.keyboard.press("Tab")
         search.fill("check source")
-        expect(events.get_by_role("listitem")).to_have_count(1)
+        expect(rows).to_have_count(1)
         expect(events).to_contain_text("movie.mkv")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.get_by_role("button", name="Clear filters", exact=True).click()
         expect(search).to_be_focused()
-        failures = page.get_by_role("checkbox", name="Failures only", exact=True)
+        failures = page.get_by_role("checkbox", name="Problems only", exact=True)
         failures.focus()
         failures.press("Space")
         expect(failures).to_be_checked()
-        expect(events.get_by_role("listitem")).to_have_count(3)
+        expect(rows).to_have_count(3)
         expect(page.get_by_text("3 of 6 events", exact=True)).to_be_visible()
         expect(events).to_contain_text("camera-export.mp4")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -293,12 +328,18 @@ def test_owner_copies_one_support_event(server, browser, width, clipboard):
         )
         page.get_by_role("button", name="Clear filters", exact=True).click()
         events = page.get_by_role("list", name="Recent events")
-        first = events.get_by_role("listitem").first
-        target = events.get_by_role("listitem").filter(has_text="Saved connection 3")
+        rows = events.locator(":scope > li")
+        target = rows.filter(has_text="Saved connection 3")
         copy = target.get_by_role("button", name="Copy Support Details")
-        first.get_by_role("button", name="Copy Support Details").focus()
+        expect(copy).to_have_count(0)
+        rows.first.get_by_role("button", name="Details", exact=True).focus()
+        page.keyboard.press("Tab")
+        toggle = target.get_by_role("button", name="Details", exact=True)
+        expect(toggle).to_be_focused()
+        page.keyboard.press("Enter")
         page.keyboard.press("Tab")
         expect(copy).to_be_focused()
+        page.screenshot(path=ARTIFACTS / f"owner-logs-{width}-details.png")
         if mobile:
             assert (
                 copy.evaluate("button => button.getBoundingClientRect().height") >= 44
@@ -346,8 +387,10 @@ def test_identical_log_rows_keep_their_own_copy_controls_after_refresh(server, d
         lambda route: route.fulfill(json={"events": events, "oldest_at": event["at"]}),
     )
     login(page, server.url + "/?view=logs")
-    entries = page.get_by_role("listitem").filter(has_text="notes.txt")
+    entries = page.locator(".owner-logs-timeline > li").filter(has_text="notes.txt")
     expect(entries).to_have_count(2)
+    for index in range(2):
+        entries.nth(index).get_by_role("button", name="Details", exact=True).click()
     copies = entries.get_by_role("button", name="Copy Support Details", exact=True)
     first_copy = copies.nth(0).element_handle()
     second_copy = copies.nth(1).element_handle()

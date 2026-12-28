@@ -1,3 +1,4 @@
+from contextlib import closing
 from http.cookiejar import CookieJar
 
 from fastapi.testclient import TestClient
@@ -48,6 +49,10 @@ def test_share_password_unlock_scopes_all_public_reads_and_expires(
         assert (
             guest.get("/api/v1/shared/nodes", params=folder_params).status_code == 403
         )
+        search_params = {"q": "a", "auth": auth}
+        locked = guest.get("/api/v1/shared/search", params=search_params)
+        assert locked.status_code == 403
+        assert locked.json()["code"] == "SHARE_PASSWORD_REQUIRED"
         assert (
             guest.post(
                 "/api/getDirectory",
@@ -71,7 +76,10 @@ def test_share_password_unlock_scopes_all_public_reads_and_expires(
         assert {"httponly", "secure", "samesite=lax"} <= set(attributes)
         assert "partitioned" not in attributes
         cookie_name, value = next(iter(correct.cookies.items()))
-        with TestClient(owner.app, base_url="https://testserver") as legacy_guest:
+        # Entering a TestClient would start and stop the services of the open app.
+        with closing(
+            TestClient(owner.app, base_url="https://testserver")
+        ) as legacy_guest:
             legacy_guest.cookies.set(cookie_name.replace("_v2_", "_"), value)
             assert (
                 legacy_guest.get("/api/v1/embed", params=file_params).status_code == 403
@@ -82,6 +90,9 @@ def test_share_password_unlock_scopes_all_public_reads_and_expires(
         assert {"httponly", "secure", "partitioned", "samesite=none"} <= set(attributes)
         assert (
             guest.get("/api/v1/shared/nodes", params=folder_params).status_code == 200
+        )
+        assert (
+            guest.get("/api/v1/shared/search", params=search_params).status_code == 200
         )
         assert guest.get("/api/v1/embed", params=file_params).status_code == 200
         assert guest.get("/api/v1/preview", params=file_params).status_code == 200

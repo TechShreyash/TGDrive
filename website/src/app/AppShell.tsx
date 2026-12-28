@@ -18,6 +18,7 @@ import {
     ArrowDownUp,
     ArrowLeft,
     BookOpen,
+    Bot,
     ChartNoAxesCombined,
     ChevronRight,
     Clock,
@@ -53,11 +54,14 @@ import {
 } from "../features/transfers/transfers";
 import TransferPanel from "../features/transfers/TransferPanel";
 import { MobileTransferSummary } from "../features/transfers/TransferPanelSummary";
+import DemoVisitNotice from "./DemoVisitNotice";
+import OwnerSignIn from "./OwnerSignIn";
 import SidebarLogout from "./SidebarLogout";
 import NewItemMenu from "./NewItemMenu";
 import type { TelegramWarning } from "./useDriveSession";
 
-export type SettingsSection = "cache" | "transfers" | "regional";
+export type SettingsSection =
+    "cache" | "transfers" | "bot-imports" | "regional";
 
 const TOOLS_NAVIGATION = {
     label: "Tools and settings",
@@ -102,6 +106,7 @@ const DRIVE_NAVIGATION = [
 export const SETTINGS_SECTIONS = [
     { section: "cache", label: "Cache", icon: Database },
     { section: "transfers", label: "Transfer limits", icon: Gauge },
+    { section: "bot-imports", label: "Bot imports", icon: Bot },
     { section: "regional", label: "Timezone", icon: Globe },
 ] as const;
 
@@ -348,8 +353,10 @@ export function PageHeading({
                 </div>
                 {isSearch && (
                     <p className="page-subtitle">
-                        Files and folders matching “{currentPath.slice(8)}”
-                        across your drive
+                        Files and folders matching “{currentPath.slice(8)}”{" "}
+                        {isPublic
+                            ? "in this shared folder"
+                            : "across your drive"}
                     </p>
                 )}
                 {view === "trash" && (
@@ -358,7 +365,7 @@ export function PageHeading({
                     </p>
                 )}
             </div>
-            {!isPublic && search.label && mobile && (
+            {search.label && mobile && (
                 <button
                     ref={search.triggerRef}
                     type="button"
@@ -371,7 +378,7 @@ export function PageHeading({
                     <Search size={19} aria-hidden="true" />
                 </button>
             )}
-            {!isPublic && search.label && (
+            {search.label && (
                 <form
                     id="page-search-form"
                     hidden={mobile && !search.expanded && !search.query}
@@ -427,7 +434,9 @@ export function PageHeading({
                     />
                     <span id="search-help" className="sr-only">
                         {view === "files"
-                            ? "Search names across your drive. Press Escape to return to the previous folder."
+                            ? isPublic
+                                ? "Search names in this shared folder. Press Escape to return to the previous folder."
+                                : "Search names across your drive. Press Escape to return to the previous folder."
                             : "Search this page. Press Escape to clear the search."}
                     </span>
                     {mobile && !search.query && (
@@ -486,6 +495,8 @@ export interface AppShellNavigation {
         settingsSection?: SettingsSection,
     ) => void;
     onLoadSettingsPage: () => void;
+    /** Set while someone visits an open demo without a password. */
+    onOwnerSignIn?: () => void;
     onLoggedOut: () => void;
 }
 
@@ -850,13 +861,19 @@ export default function AppShell({
                                     <GitHubMark />
                                 </a>
                             </div>
-                            <SidebarLogout
-                                onLoggedOut={() => {
-                                    setMobileNav(false);
-                                    setNewOpen(false);
-                                    navigation.onLoggedOut();
-                                }}
-                            />
+                            {navigation.onOwnerSignIn ? (
+                                <OwnerSignIn
+                                    onOpen={navigation.onOwnerSignIn}
+                                />
+                            ) : (
+                                <SidebarLogout
+                                    onLoggedOut={() => {
+                                        setMobileNav(false);
+                                        setNewOpen(false);
+                                        navigation.onLoggedOut();
+                                    }}
+                                />
+                            )}
                         </div>
                     </div>
                 </aside>
@@ -971,6 +988,7 @@ export default function AppShell({
                             Could not reach TGDrive. Reconnecting…
                         </p>
                     )}
+                    {navigation.onOwnerSignIn && <DemoVisitNotice />}
                     {!isPublic && navigation.admissionPaused && (
                         <div className="restart-required-banner" role="status">
                             <ShieldAlert size={20} />

@@ -9,7 +9,7 @@ import secrets
 import stat
 import tempfile
 import zlib
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from itertools import batched, islice
 from pathlib import Path
@@ -28,13 +28,19 @@ from tgdrive.recovery.recovery_file import (
     sanitize_database,
 )
 from tgdrive.recovery.stopping import check_stop
-from tgdrive.replication.replica_settings import POLICIES, credentials_from_snapshot
+from tgdrive.replication.replica_settings import (
+    BOTS_ROW,
+    POLICIES,
+    bots_row,
+    credentials_from_snapshot,
+)
 from tgdrive.storage.capacity import (
     CapacityUnavailable,
     measure_capacity,
     probe_for_directory,
     require_headroom,
 )
+from tgdrive.storage.deletion_batches import continued_deletions
 
 # Each write also measures the free space and asks whether to stop.
 IO_CHUNK_BYTES = 1024 * 1024
@@ -167,7 +173,10 @@ def _capture(backend, stream, settings, max_records, max_database_bytes):
                 if metadata is not None:
                     raise ValueError("Invalid recovery catalog metadata")
                 metadata = row
-            yield row
+            if row.get("_id") != BOTS_ROW:
+                yield row
+        if name == "settings":
+            yield bots_row(settings, credential_rows)
 
     stream.write(b'{"format":"tgdrive-backup","version":2,"created_at":')
     stream.json(datetime.now(UTC).isoformat(timespec="seconds"))
@@ -389,7 +398,10 @@ def write_staged_json(
     def moved(name, rows):
         for row in rows:
             if name == "catalog" and rebased:
-                row["storage_channel_id"] = target_channel or node_channel
+                channel = target_channel or node_channel
+                with closing(staged.records("deletions")) as pending:
+                    row |= continued_deletions(row, pending, channel)
+                row["storage_channel_id"] = channel
                 row["backed_up_revision"] = row["revision"]
                 row.pop("replica_activation_id", None)
             if name == "nodes" and mapping is not None:

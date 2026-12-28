@@ -110,9 +110,10 @@ additional response fields. See [Architecture](architecture.md) and
 
 | Method and route | Access | Purpose | Notes and errors |
 | --- | --- | --- | --- |
-| `GET /api/config` | Public | `status`, `max_file_size`, `timezone`, `recovery_only`, `demo_mode`, `demo_read_only`, `demo_admin` | `no-store` |
+| `GET /api/config` | Public | `status`, `max_file_size`, `timezone`, `recovery_only`, `demo_mode`, `demo_read_only`, `demo_admin`, `demo_open` | `no-store` |
 | `POST /api/checkPassword` | Public | `{"pass": "..."}` signs in and sets the cookie | `401` wrong password; `429` after five failures per IP (IPv6: per /64) in five minutes, or `LOGIN_BUSY` when other sign-ins take too long |
 | `POST /api/logout` | Cookie | Revokes the session and clears the cookie | |
+| `POST /api/demo/session` | Public | Starts or extends a visit to an open demo and sets the cookie. `renew_after` is when to call again, in seconds | `404` unless `DEMO_MODE` and `DEMO_OPEN` are on; `429 DEMO_BUSY` after 60 visits per IP (IPv6: per /64) in five minutes. Keeps an existing session. Browsers must send it from the same origin |
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
 | `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues`, `temporary_data` | `temporary_data` is `true` when the data directory is not on a mounted volume, so an update of the container deletes it. Does not query Telegram backup history |
 | `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `200` with `saved`: `main_channel` is `true`; `backup_channel` is `true`, `false` when it is paused, waits or fails and gets the backup later, or `null` when it is not enabled. `202` with `saved: null` when it still runs after 25 seconds, and `recovery` in the status shows the result; another request follows the same backup. `409` during recovery; `503` with the reasons if no channel could confirm it |
@@ -125,7 +126,9 @@ additional response fields. See [Architecture](architecture.md) and
 **Demo mode.** Restricted visitors get `403 DEMO_MODE_READ_ONLY` for writes under
 `/api/v1/settings`, `/api/v1/replica`, `POST /api/v1/backup` and
 `GET /api/v1/replica/file`, and `403 DEMO_FILES_READ_ONLY` for changes that touch
-Demo Files (ID `tgdrive-demo-files`). See [demo access boundaries](architecture.md#demo-access-boundaries).
+Demo Files (ID `tgdrive-demo-files`). A script needs `POST /api/demo/session` first; no
+other route starts a visit. See
+[demo access boundaries](architecture.md#demo-access-boundaries).
 
 ## Independent channel backup and recovery
 
@@ -204,9 +207,12 @@ covered in [connection management](architecture.md#connection-management).
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
 | `GET /api/v1/settings` | Redacted configuration, running clients, job/catalog `stats` and recovery state | Never calls Telegram |
-| `PATCH /api/v1/settings` | `expected_revision`, optional `api_id`, `api_hash`, `clients` (the full desired list) | `409 SETTINGS_CONFLICT`, `409 SETTINGS_BUSY`, `422 SETTINGS_INVALID`, `503 SETTINGS_PREFLIGHT_FAILED` |
+| `PATCH /api/v1/settings` | `expected_revision`, optional `api_id`, `api_hash`, `clients` (the full desired list), `main_bot` | `409 SETTINGS_CONFLICT`, `409 SETTINGS_BUSY`, `409 MAIN_BOT_IMPORTS_PENDING`, `409 REPLICA_SAME_BOT`, `422 SETTINGS_INVALID`, `422 CHANNEL_RIGHTS`, `503 SETTINGS_PREFLIGHT_FAILED` |
 | `POST /api/v1/settings/refresh` | Re-check saved accounts and channel access in the background | `202` |
-| `GET`, `PATCH /api/v1/settings/bot-mode` | Bot upload folder, `site_url` and `encrypt` | `no-store` |
+| `GET`, `PATCH /api/v1/settings/bot-mode` | Bot import `folder_path`, `site_url`, `encrypt` and `avoid_temporary_copies` | `no-store`. `PATCH` changes only the fields sent. `main_bot` has its `state`, `error` and names. `allowed_users` is `null` for public demo visitors |
+| `PUT /api/v1/settings/bot-mode/allowed-users/{user_id}` | Add an Allowed User: optional `name`, up to 64 characters | Returns the settings. The first change saves the list, which then replaces `TELEGRAM_ADMIN_IDS` |
+| `PATCH /api/v1/settings/bot-mode/allowed-users/{user_id}` | Change an Allowed User's nickname: optional `name` | Returns the settings. `404` if they are no longer allowed; it never adds anyone |
+| `DELETE /api/v1/settings/bot-mode/allowed-users/{user_id}` | Remove an Allowed User and stop their queued imports | Returns the settings; repeating it is harmless |
 | `POST /api/v1/settings/premium-login/start` | `expected_revision`, `phone`, `label` | Returns `challenge_id`; FloodWait sets `Retry-After` |
 | `POST /api/v1/settings/premium-login/verify` | `challenge_id` plus `code` or `password` | `410 TELEGRAM_LOGIN_EXPIRED` |
 | `DELETE /api/v1/settings/premium-login/{challenge_id}` | Cancel an unfinished login | |
@@ -215,6 +221,18 @@ In `clients`, keep an existing row's `id` and omit `credential` to keep its secr
 omit a row to remove it. Limits: 50 rows, at least one enabled bot, labels 1–80
 characters. Account errors include `TELEGRAM_CREDENTIALS_REVOKED`,
 `TELEGRAM_CHANNEL_ACCESS` and `TELEGRAM_ACCOUNT_REMOVED`.
+
+`main_bot` describes the Main Bot: `state` (`connected`, `reconnecting`,
+`credentials_revoked`, `missing_permissions`, `unavailable`, `off` or
+`not_configured`),
+`error` with what to fix, `display_name`, `username`, `saved` (false while
+`MAIN_BOT_TOKEN` applies), `checking`, and `storage_client_id` when it is also a
+row in `clients`. To change it, send `credential` to replace its token, `enabled`
+to turn it on or off, or both; omitted fields stay as they are. A token for the
+same bot also updates that row, and the reverse. Turning it off or switching to a
+different bot cancels its `pending_imports`: `409 MAIN_BOT_IMPORTS_PENDING` changes
+nothing until `cancel_imports` is at least that number. The token is never
+returned.
 
 `revision` identifies the saved configuration and `applied_revision` identifies
 the configuration the pool exposes in `active_clients`, including accounts
@@ -229,6 +247,7 @@ match. Match connection rows by `id`.
 | `GET /api/v1/nodes` | Owner | `parent_id` (default `/`), `limit` (1–500; default 100), `sort` (`name`, `size`, `type`, `date`; default `name`), `order` (`asc`, `desc`; default `asc`), optional `type` filter, then one of `cursor` (up to 16,384 characters), `offset` or `around` (an item ID, up to 64 characters) | `{items, total, offset, next_cursor}`, plus `folder` on pages that don't continue a cursor and `index` with `around`. `next_cursor` is `null` on the last page. `422` for an invalid cursor or mixed paging parameters; `404` if the `around` item isn't in the folder |
 | `GET /api/v1/shared/nodes` | Share | `auth` (1–512 characters) plus the same parameters as `/api/v1/nodes` | `{items, total, offset, next_cursor, share_home}` plus `folder` and `index` as above, without `starred`; breadcrumbs start at the shared folder; `private, no-store`. `403` invalid share, folder outside it or `around` item not in the folder; `409` during recovery; `422` bad paging |
 | `GET /api/v1/search` | Owner | `q` (1–255), `offset`, `limit` (`25`, `50` or `100`; default 50), `sort` (`name`, `date`, `size`), `order` | Word-start match, excludes Trash; ranks at most 1,000 candidates, not all global matches. `{items, total, capped, has_more, next_offset}`; `422` for other limits |
+| `GET /api/v1/shared/search` | Share | `auth` plus the same parameters as `/api/v1/search` | Searches the link's whole folder, wherever the visitor is. Same response plus `share_home`, without `starred`; `total`, `capped` and the 1,000-match limit count only that folder, and `parent_names` starts at it; `private, no-store`. `403` invalid share or a link to one file; `409` during recovery; `422` as for `/api/v1/search`; `429` with `Retry-After` when search is busy or this visitor [searched too often](reference.md#security-and-privacy); `503` `SEARCH_TOO_SLOW` after 10 seconds |
 | `GET /api/v1/trash` | Owner | Top-level Trash items, optional `q` | Pending deletions are hidden. See [Starred and Trash pagination](#starred-and-trash-pagination) |
 | `POST /api/v1/folders` | Owner | `{"path", "name"}` | Creates a folder under `path` |
 | `POST /api/v1/nodes/rename` | Owner | `{"path", "name"}` | Renames a file (preserving extension) or folder |
@@ -284,14 +303,16 @@ sending and reuse it after an uncertain response.
 | --- | --- | --- | --- |
 | `POST /api/v1/nodes/move` | Owner | `paths`, `destination`, `conflict` (`keep_both` or `skip`), `allow_public_exposure` | Cycles rejected; no overwrite |
 | `POST /api/v1/nodes/bulk` | Owner | `paths`, `action` (`trash`, `restore`, `delete`), `allow_public_exposure` | Delete returns `202` with job IDs; poll them |
+| `POST /api/v1/nodes/active-links` | Owner | `paths` | `{"active_links": 2}`: active links to these items and everything inside them. Trash revokes them without asking |
 
 One request accepts up to **1,000** `paths`; more return `422`. Split a larger
 selection into several requests. Moving, trashing and restoring a selection takes the
 same number of database requests for one item as for 1,000.
 
-Move, trash and restore succeed or roll back together per request. Moving or
-restoring into a shared folder returns `409 PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`;
-repeat with `allow_public_exposure: true` after the owner confirms.
+Move, trash and restore succeed or roll back together per request. A move that
+puts an item under an active link that did not cover it before returns
+`409 PUBLIC_EXPOSURE_CONFIRMATION_REQUIRED`, and so does any restore into a shared
+folder. Repeat with `allow_public_exposure: true` after the owner confirms.
 
 Permanent deletion checks and records the full selection before starting jobs. The
 `202` response lists accepted job IDs and returns `status: "error"` for every item
@@ -314,6 +335,18 @@ All routes are **Owner**. Field meanings and limits are in
 | `POST /api/v1/preloads` | `{"path"}`: preload a file | Rejected if it can't fit RAM or disk cache |
 | `POST /api/v1/preloads/clear` | `{"file_id"}` evicts one file; `{}` clears all cached bytes | Originals stay in Telegram |
 | `POST /api/v1/preloads/{job_id}/cancel` | Cancel a preload | Keeps work other readers still need |
+
+The [speed check](performance-tuning.md#run-a-speed-check) has its own routes. Visitors
+of a public demo get `403` on all of them.
+
+| Method and route | Purpose | Notes and errors |
+| --- | --- | --- |
+| `GET /api/v1/speedcheck` | `phase` (`idle`, `running`, `finished`, `failed`, `cancelled`), the current `step`, `steps_done`, `steps`, `detail` and the last `report` | The report is kept until the next check or restart |
+| `POST /api/v1/speedcheck` | Start a check. Optional: `{"telegram": true, "small": false, "browser": {"answer_ms", "download_mbps", "upload_mbps"}}` | `202`; `409` with `SPEED_CHECK_RUNNING` or `SPEED_CHECK_PAUSED` (a restore, recovery or restart) |
+| `POST /api/v1/speedcheck/cancel` | Stop the check and remove its test files | Answers when they are removed |
+| `GET /api/v1/speedcheck/report` | The last report as a file; `format=markdown` or `format=json` | `404` before the first result |
+| `GET`, `POST /api/v1/speedcheck/browser` | Test bytes for the connection between browser and server: `size` up to 16 MiB down, a body up to 4 MiB up | Nothing is stored |
+| `GET`, `POST /api/v1/speedcheck/local` | Used by `python -m tgdrive.speedcheck` on the server | Only from the same machine and not through a proxy, with a short-lived token from a private file in `DATA_DIR`; otherwise `403` |
 
 Live samples include Unix-second timestamps. Compare `server.sampled_at`,
 `resource_summary.sampled_at`, `drive_sampled_at`,
@@ -514,7 +547,7 @@ All routes are **Owner**.
 | `GET /api/v1/jobs/{job_id}` | One job | `404` |
 | `POST /api/v1/jobs/{job_id}/cancel` | Cancel | May stay `cancelling` while Telegram work settles |
 | `POST /api/v1/jobs/cancel` | `{"ids": [...]}`: cancel up to 1,000 jobs, or receipts without a job | One result per ID; see below. `422` for an empty or longer list |
-| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions, and for jobs that a restart ended with `interrupted_upload_recovery: "start_again"` |
+| `POST /api/v1/jobs/{job_id}/retry` | Retry with the same operation identity | `409` for invalid transitions, for jobs that a restart ended with `interrupted_upload_recovery: "start_again"`, and for bot imports that must be sent again |
 | `POST /api/v1/jobs/{job_id}/review-bot-intake` | Owner confirms review of an uncertain temporary copy | Offered as `bot_intake_review_required` on the job. Jobs awaiting cleanup expose `bot_intake_cleanup_pending`. A saved import keeps its completed status and phase. Repeating confirmation is safe. `409` if the copy is known or dispatch is still active |
 | `POST /api/v1/jobs/{job_id}/torrent-files` | `{"files": [indexes]}`: choose torrent files | `422` for empty, duplicate or out-of-range indexes |
 
@@ -534,7 +567,8 @@ is also the answer to an unknown or old `since` value, for example after a resta
 A job has `id`, `kind` (`upload`, `remote`, `delete`, `archive`, `extract`, …),
 `status` (`queued`, `running`, `cancelling`, `completed`, `error`, `cancelled`),
 `phase`, `current`/`total`, timestamps, nullable `speed_bytes_per_second` and
-`eta_seconds`, `queue` and `telegram_parts`. Job snapshots also emit explicit
+`eta_seconds`, `queue` and `telegram_parts`. A running `delete` job of a large folder
+counts items in `current`/`total` and adds `percentage`. Job snapshots also emit explicit
 structural stage fields so clients do not need to match display prose:
 
 - `stage_kind`: `upload`, `workspace`, `url_import`, `bot_intake`, or `delete`
@@ -543,6 +577,7 @@ structural stage fields so clients do not need to match display prose:
 - `wait_reason`: nullable reason when waiting (`telegram_reconnect`, `staging_space`, `server_memory`, `source_queue`, `retry_backoff`, `file_selection`, `backup_check`, `active_uploads`, `password_required`, `intake_review`, or `intake_cleanup`)
 - `workspace_kind`: nullable workspace type (`archive`, `extract`, `pdf_password`, or `torrent`)
 - `is_waiting`, `is_byte_transfer`, `is_terminal`, `is_retryable`: booleans derived from lifecycle state
+- `retry_help`: what to do when a failed bot import cannot be retried and `error` does not already say so
 
 Treat unknown phases as normal; rates
 and ETAs cover only the current phase. An upload whose `complete` request returned a
@@ -557,12 +592,29 @@ Use [transfer history](#transfer-history) for older work and see
 
 `GET /api/v1/logs` returns `events` newest first and `oldest_at` in Unix
 seconds, or `null` when the timeline is empty. Each event includes an
-`event_id`, `at`, `area`, and `outcome`. It can include a `filename`, a
-diagnostic `code`, a `summary`, and a `next_step`. Connection checks can
-include `connection_position`, the account's position in the saved list.
+`event_id`, `at`, `area`, a `summary` in plain words, and an `outcome`: `Completed`,
+`Failed`, `Warning` or `Cancelled`. It can include a `filename`, a diagnostic
+`code`, and a `next_step`. Connection checks can include `connection_position`, the
+account's position in the saved list.
+
+`details` is `null` or holds the facts that are known for the event. Clients must
+accept a missing field.
+
+| Fields in `details` | Meaning |
+| --- | --- |
+| `size`, `seconds`, `items`, `destination` | Bytes, duration, files in a torrent or an extracted archive, name of the target folder |
+| `count`, `first_at`, `examples` | Several events were joined into one: how many, when the first one started, and up to three file names of failures |
+| `job`, `account`, `attempt`, `error` | Transfer ID, Telegram account, number of the try, and the internal error type |
+| `wait` | Seconds that Telegram asked an account to pause |
+| `version`, `uploads`, `downloads`, `disk_cache`, `memory_cache`, `staging` | Version, and the limits that automatic tuning chose at the start |
+
+Repeated events share one row and keep its `event_id`: the files of a folder upload,
+the failed files of a torrent or archive, permanent deletions, backups of a day,
+refused sign-ins, and connections that fail again and again.
+
 The `support_text` field is assembled from fixed descriptions and suggested
-actions, plus the timestamp, area, and outcome. It omits filenames, paths,
-URLs, account positions, identifiers, and credentials.
+actions, plus the timestamp, area, outcome, error code, size, duration, and version.
+It omits filenames, folder names, paths, URLs, accounts, identifiers, and credentials.
 Logs require a signed-in owner. Public-demo sessions receive `403`. The owner
 can read retained events during a MongoDB or Telegram outage.
 
@@ -642,13 +694,14 @@ count returns `409 MARKED_CURSOR_STALE`.
 
 | Method and route | Access | Purpose | Notes and errors |
 | --- | --- | --- | --- |
-| `GET /api/v1/shares` | Owner | All links, active and expired | Reports `password_required`, `open_count`, and `opens_since`. Omits tokens and password hashes |
-| `POST /api/v1/shares` | Owner | `path`, optional `label`, `password`, `expires_in_days` (1–3650, default 7; `null` = never) or explicit `expires_at` | `201` with `auth`; up to 100 links per item |
+| `GET /api/v1/shares` | Owner | All links, active and expired | Reports `kind` (`share` or `download`), `password_required`, `open_count`, and `opens_since`. Omits tokens and password hashes |
+| `POST /api/v1/shares` | Owner | `path`, optional `label`, `password`, `expires_in_days` (1–3650, default 7; `null` = never) or explicit `expires_at` | `201` with `auth` |
 | `POST /api/v1/shares/link` | Owner | Copy an existing link by `share_id` or `path` | `409` unrecoverable or ambiguous; `410` expired |
-| `PATCH /api/v1/shares` | Owner | `share_id` and any of `label`, `expires_at` (`null` = never), or `password` (`null` removes protection) | Update one link |
+| `PATCH /api/v1/shares` | Owner | `share_id` and any of `label`, `expires_at` (`null` = never), or `password` (`null` removes protection) | Update one link. A Download Link cannot have a password (`400`) |
 | `DELETE /api/v1/shares` | Owner | Revoke one link by `share_id`, or all direct links by `path` | |
-| `POST /api/v1/download-links` | Owner | `path`: attachment URL plus `expires_at` for a download manager | Reuses a copyable "Download link" share that has no password and stays valid for at least 12 hours. A new share lasts one day |
-| `POST /api/getFileShareAuth`, `/api/getFolderShareAuth` | Owner | Older link-creation routes | |
+| `GET /api/v1/download-links` | Owner | `path`: what to show before copying a file's Download Link | `{link, password_link}`. `link` is the active Download Link that lasts longest, or `null`. `password_link` is `true` when an active Share Link with a password covers the file |
+| `POST /api/v1/download-links` | Owner | Get a Download Link. `path`, optional `expires_in_days` (1–3650, default 1; `null` = never) or explicit `expires_at`, and `new` (default `false`) | `{id, url, expires_at, path}`. Files only. Reuses the Download Link that lasts longest if it stays valid for at least 12 hours, and then ignores the expiry you sent. Otherwise, and always with `new: true`, it creates one |
+| `POST /api/getFileShareAuth`, `/api/getFolderShareAuth` | Owner | Older Share Link creation routes | |
 | `GET /api/v1/embed` | Share | File metadata for the embed viewer | Token required even with an owner cookie |
 | `POST /api/v1/shared/unlock` | Share | `auth`, `password`, optional `embedded` (defaults to false) | Sets an HTTP-only unlock cookie for up to eight hours. `403` invalid link or `SHARE_PASSWORD_INCORRECT`, `429` retry later |
 | `POST /api/v1/shared/opens` | Share | Records a displayed visit using `auth`, the displayed item `path` and a random 32-character lowercase hex `event_id` | `204` for a counted or previously seen event. Standard share scope and password checks apply. Counts are saved about every 10 seconds, so a crash can lose the newest ones. `429` after 30 visits per visitor or 600 per link in one minute. Retry IDs are retained for up to one day and excluded from backups |
@@ -700,6 +753,7 @@ All routes are **Owner** `POST`.
 | --- | --- | --- |
 | `/api/getFileInfoFromUrl` | `{"url"}` | Name, size (`-1` unknown), content type |
 | `/api/v1/transfers/url` | `url`, `path`, `filename`, `singleThreaded`, `client_request_id` | Job `id` |
+| `/api/v1/transfers/links` | `kind`, `path`, `links`, `singleThreaded`, `select_files` | [One result for each link](#import-several-links-at-once) |
 | `/api/v1/transfers/requests/lookup` | `{"client_request_id"}` | Job snapshot |
 | `/api/v1/transfers/cancel` | `id` or `client_request_id`, not both | Cancellation snapshot |
 | `/api/startFileDownloadFromUrl` | `url`, `path`, `filename`, `singleThreaded`, `client_request_id` | Compatibility adapter for `/api/v1/transfers/url` |
@@ -707,6 +761,10 @@ All routes are **Owner** `POST`.
 | `/api/getTransferProgress` | `{"id"}` | Job snapshot |
 | `/api/cancelUpload` | `id` or `client_request_id`, not both | Compatibility adapter for `/api/v1/transfers/cancel` |
 | `/api/upload` | Multipart `file`, `path`, optional `client_request_id` | One-shot upload without resume |
+
+Without a `filename`, the job's `name` starts as the last part of the link. It
+changes to the real name as soon as the source answers, before the first byte,
+and stays after a failure or a cancellation.
 
 Source, size and storage checks run inside the job, so they show as job errors,
 not HTTP errors. Reusing a `client_request_id` with different values returns
@@ -720,6 +778,57 @@ cancelled start cannot be retried with that same request ID. These intents are
 process-local, not durable across restarts. Once you have a job ID, retain it
 and inspect the job after interruption; cancellation cannot undo an already
 committed upload.
+
+A start that failed before a job was made, such as during a database outage, can
+be sent again with the same request ID.
+
+### Import several links at once
+
+`POST /api/v1/transfers/links` (**Owner**) starts 1 to 100 imports for one
+folder with a single database write. Each link becomes its own job.
+
+```json
+{
+  "kind": "url",
+  "path": "/",
+  "singleThreaded": false,
+  "links": [
+    {"url": "https://example.com/a.zip", "client_request_id": "import-0001-000001"},
+    {"url": "http://192.168.1.10/b.zip", "client_request_id": "import-0001-000002"}
+  ]
+}
+```
+
+- `kind` is `url` or `torrent`. `singleThreaded` applies to every `url` link and
+  `select_files` to every `torrent` link. File names cannot be chosen here.
+- Every link needs its own `client_request_id`. The routes for one link know the
+  same IDs, so a request whose answer was lost can be sent again without a
+  second import.
+- The body can have up to 2 MiB. A link can have up to 16,384 characters.
+
+`results` has one entry for each link, in the same order:
+
+```json
+{
+  "status": "ok",
+  "results": [
+    {"client_request_id": "import-0001-000001", "status": 200, "id": "…", "data": {}},
+    {"client_request_id": "import-0001-000002", "status": 422, "code": "INVALID_LINK",
+     "error": "Remote URL uses a non-public IP address"}
+  ]
+}
+```
+
+| `status` | `code` | Meaning |
+| --- | --- | --- |
+| `200` | | The job `id` and its snapshot in `data` |
+| `409` | `REQUEST_CONFLICT`, `REQUEST_IN_PROGRESS` | The ID was cancelled, belongs to another import, or is still being accepted |
+| `422` | `INVALID_LINK` | The link can never work. Host names are checked later, in the job |
+| `429` | `TRANSFER_LIMIT_REACHED` | Too many unfinished transfers. Links at the end are left out first |
+| `503` | `REQUEST_LIMIT_REACHED` | Too many recent import requests |
+
+Problems that concern the whole request, such as a missing folder or a paused
+drive, return the usual HTTP error and start nothing.
 
 ## Torrent imports
 
@@ -784,7 +893,7 @@ Settings failures use `{detail, code}` with their stated HTTP status, including
 | 413 | Too large | Use a smaller file or chunk |
 | 415 | Wrong chunk content type | Send `application/octet-stream` |
 | 422 | Invalid fields or empty file | Fix the request |
-| 429 | Login throttle, concurrent password-verification limit, too many counted visits or too many unfinished transfers | Wait for `Retry-After` |
+| 429 | Login throttle, too many password checks or visitor searches at once, too many counted visits or searches by one visitor, or too many unfinished transfers | Wait for `Retry-After` |
 | 502 | Remote source failed | Retry later |
 | 503 | Not ready or queue full | Wait for `Retry-After` |
 | 507 | Not enough staging space | Free space or wait |

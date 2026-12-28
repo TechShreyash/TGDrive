@@ -17,7 +17,12 @@ import { useMediaQuery } from "@mantine/hooks";
 import { api, errorMessage } from "../shared/api";
 import { useShareOpen } from "../features/shares/useShareOpen";
 import SharedUnlock from "../features/shares/SharedUnlock";
-import { setTimezone, type DriveItem, type View } from "../shared/types";
+import {
+    isSharedPage,
+    setTimezone,
+    type DriveItem,
+    type View,
+} from "../shared/types";
 import { transfers, type Transfer } from "../features/transfers/transfers";
 import {
     keepsSomeFiles,
@@ -41,6 +46,7 @@ import {
     pushPreviewLocation,
     rememberListing,
     searchHistoryOrigin,
+    signInLocation,
 } from "./location";
 import {
     ErrorNotice,
@@ -246,7 +252,7 @@ export default function App() {
     } | null>(null);
 
     const currentPath = location.path;
-    const isPublic = currentPath.startsWith("/share_");
+    const isPublic = isSharedPage(currentPath, location.auth);
     const publicShareLocked =
         isPublic && Boolean(lockedShare) && lockedShare === location.auth;
     const isSearch = currentPath.startsWith("/search_");
@@ -279,6 +285,7 @@ export default function App() {
         connectionLost,
         config,
         demoReadOnly,
+        openDemo,
         configLoad,
         configError,
         configReady,
@@ -290,6 +297,7 @@ export default function App() {
     } = useDriveSession({
         isPublic,
         view,
+        ownerSignIn: location.signIn,
         hasDeviceUploads: transferSummary.hasDeviceUploads,
         notify,
         onReload: reload,
@@ -317,7 +325,9 @@ export default function App() {
 
     const searchLabel =
         view === "files"
-            ? "Search Files and Folders"
+            ? isPublic
+                ? "Search Shared Folder"
+                : "Search Files and Folders"
             : view === "trash"
               ? "Search Trash"
               : view === "starred"
@@ -422,6 +432,7 @@ export default function App() {
         });
     useShareOpen(
         isPublic &&
+            !isSearch &&
             view === "files" &&
             !listingPending &&
             !loading &&
@@ -531,9 +542,9 @@ export default function App() {
     useEffect(() => {
         const shortcut = (event: KeyboardEvent) => {
             if (
-                isPublic ||
                 !searchLabel ||
-                authenticated !== true ||
+                publicShareLocked ||
+                (!isPublic && authenticated !== true) ||
                 document.querySelector("dialog[open]")
             )
                 return;
@@ -563,7 +574,7 @@ export default function App() {
             clearTimeout(searchTimer.current);
             window.removeEventListener("keydown", shortcut);
         };
-    }, [authenticated, isPublic, searchLabel, revealSearch]);
+    }, [authenticated, isPublic, publicShareLocked, searchLabel, revealSearch]);
 
     // The server returns the folder's breadcrumbs with its listing, so the
     // path never needs one request per ancestor, at any depth. Until they
@@ -806,16 +817,33 @@ export default function App() {
         }
     };
 
+    // A copied results link leaves no folder to go back to, so the results
+    // name the shared one.
+    const shareHome = directory.share_home;
+    const defaultSearchOrigin = !isPublic
+        ? lastFolder.current
+        : shareHome
+          ? "/share_" + (shareHome.split("/").at(-1) || "root")
+          : "";
     const clearSearch = () => {
         clearTimeout(searchTimer.current);
+        if (
+            isPublic &&
+            isSearch &&
+            !searchOrigin.current &&
+            !defaultSearchOrigin
+        ) {
+            setQuery(currentPath.slice(8));
+            return;
+        }
         setQuery("");
         setScopedSearch({ view, query: "" });
         setSearchOffset(0);
         if (view === "files" && isSearch) {
-            const origin = searchOrigin.current || lastFolder.current;
+            const origin = searchOrigin.current || defaultSearchOrigin;
             searchOrigin.current = null;
             ownSearchNavigation.current = null;
-            navigate(origin, "files", "", true);
+            navigate(origin, "files", isPublic ? location.auth : "", true);
         }
         searchInput.current?.focus();
     };
@@ -838,12 +866,16 @@ export default function App() {
         if (!isSearch)
             searchOrigin.current =
                 view === "files" ? currentPath : lastFolder.current;
-        const origin = searchOrigin.current || "/";
+        const origin = searchOrigin.current || defaultSearchOrigin;
         ownSearchNavigation.current = path;
         setSearchOffset(0);
-        navigate(path, "files", "", isSearch && !commit, {
-            tgdriveSearchOrigin: origin,
-        });
+        navigate(
+            path,
+            "files",
+            isPublic ? location.auth : "",
+            isSearch && !commit,
+            { tgdriveSearchOrigin: origin },
+        );
     };
     const changeSearch = (value: string) => {
         setQuery(value);
@@ -880,7 +912,7 @@ export default function App() {
             mobile={mobile}
             navigationDrawer={navigationDrawer}
             search={{
-                label: searchLabel,
+                label: isPublic && loadFailure?.unavailable ? "" : searchLabel,
                 query,
                 expanded: searchExpanded,
                 loading,
@@ -964,14 +996,22 @@ export default function App() {
                 onUnlocked={() => setLockedShare("")}
             />
         );
-    if (authenticated === null && !isPublic)
+    if (
+        !isPublic &&
+        (authenticated === null ||
+            (location.signIn && configLoad === "loading" && !configReady))
+    )
         return <StartupScreen error={sessionError} onRetry={retrySession} />;
-    if (authenticated === false && !isPublic)
+    // A visitor of an open demo can sign in as its owner at any time.
+    const ownerSignIn = location.signIn && openDemo && demoReadOnly;
+    if (!isPublic && (authenticated === false || ownerSignIn))
         return (
             <>
                 <Suspense fallback={<StartupScreen />}>
                     <Login
+                        openDemo={openDemo}
                         onSuccess={() => {
+                            setLocation(signInLocation(false));
                             onLoginSuccess();
                             setToast(null);
                         }}
@@ -981,6 +1021,7 @@ export default function App() {
             </>
         );
 
+    const openSignIn = () => setLocation(signInLocation(true));
     const progressMode =
         isPublic || configLoad !== "ready"
             ? undefined
@@ -1014,6 +1055,9 @@ export default function App() {
                 }
                 toast={toast}
                 onCloseToast={() => setToast(null)}
+                onOwnerSignIn={
+                    openDemo && demoReadOnly ? openSignIn : undefined
+                }
                 onLoggedOut={endSession}
             />
         );
@@ -1041,6 +1085,8 @@ export default function App() {
                     connectionLost,
                     onNavigate: navigate,
                     onLoadSettingsPage: loadSettingsPage,
+                    onOwnerSignIn:
+                        openDemo && demoReadOnly ? openSignIn : undefined,
                     onLoggedOut: () => {
                         endSession();
                         notify("Logged out. Server transfers continue.");
@@ -1188,6 +1234,7 @@ export default function App() {
                         <Suspense fallback={<PageLoading />}>
                             <PerformancePanel
                                 maxFileSizeBytes={config.max_file_size}
+                                demoMode={demoReadOnly}
                             />
                         </Suspense>
                     ) : ["connections", "storage", "settings"].includes(
@@ -1362,6 +1409,13 @@ export default function App() {
                             onRestore={(targets) =>
                                 action("restore", targets, true)
                             }
+                            onTrash={(targets) => {
+                                // The notice with Undo closes with an open dialog.
+                                closeDialog();
+                                void action("trash", targets, true).catch(
+                                    () => {},
+                                );
+                            }}
                         />
                     ) : null}
                 </Suspense>

@@ -73,7 +73,7 @@ reserve their declared size when their turn starts and share this budget with
 browser uploads and other imports. Queued bot files hold source metadata rather
 than reserving disk for the whole batch. An active bot import waits for staging
 space before downloading; cancelling it releases its place. Startup values set uploads per bot
-and Telegram request ceilings. **Bot uploads** (folder and encryption) also live on this page. [Staging policy](performance.md#automatic-tuning).
+and Telegram request ceilings. [Staging policy](performance.md#automatic-tuning).
 
 **File transfer speeds** has two independent controls: **Upload from server**
 for outgoing file payloads and **Download to server** for incoming file payloads.
@@ -81,7 +81,7 @@ Each starts **Unlimited**. To leave network headroom, select **Custom limit**,
 enter decimal **Mbps** and save. Measure speed where TGDrive runs and start
 around 80% of each measured direction, then adjust during normal work. This
 starting point does not guarantee lower latency. Saved speeds apply during
-transfers and load again after restart. Storage clients and the main bot share
+transfers and load again after restart. Storage clients and the Main Bot share
 the same file payload budgets, including after a client is replaced.
 [Coverage and tradeoffs](performance.md#file-transfer-speed-limits).
 
@@ -159,13 +159,52 @@ See [startup and recovery boundaries](architecture.md#lifecycle).
 
 ## Telegram bot access
 
-The main bot accepts [bot uploads](guides/import.md#upload-through-your-telegram-bot)
-only from the Telegram user IDs in `TELEGRAM_ADMIN_IDS`. Anyone else gets one
-reply with their user ID, so you can add it. The bot's **Open in TGDrive** button
-uses the website address once it has been saved; set `PUBLIC_URL` to supply it
-earlier. Installations that only set `BOT_TOKENS` need `MAIN_BOT_TOKEN` and
-`TELEGRAM_ADMIN_IDS`, then a container recreation, to enable bot uploads.
-Exact names: [Telegram accounts](reference.md#telegram-accounts).
+**Connections → Main Bot** shows the bot you chat with and whether it is
+connected.
+
+![The Main Bot card in Connections, showing a connected bot, the Receive files in Telegram switch and Change token](assets/guides/main-bot.jpg)
+
+Choose **Change token** to replace its token or switch to another bot.
+TGDrive checks the bot, then uses it without a restart. Turn off **Receive files
+in Telegram** to stop accepting files; files sent while it is off are not saved.
+Switching bots or turning the bot off cancels pending imports, and TGDrive tells
+you how many before it does.
+[What happens to pending imports](operations.md#switch-or-turn-off-the-main-bot).
+
+`MAIN_BOT_TOKEN` applies until you first save a change to the bot there. After
+that TGDrive uses only the saved token, and later edits to the variable have no
+effect.
+
+The Main Bot needs the same storage channel permissions as a Storage Bot: **Post
+Messages** and **Delete Messages**. Without them it stays off, and Connections
+shows the reason. Once you fix them it starts by itself; choose **Refresh** to
+check right away. Your Channel Backup bot cannot also be the Main Bot.
+
+Your bot accepts [files sent in Telegram](guides/import.md#upload-through-your-telegram-bot)
+only from **Allowed users**. Manage them in **Settings → Bot imports**:
+
+- **Add someone.** Ask them to send the bot a message. It replies with their
+  Telegram user ID. Enter that ID and an optional nickname, then choose
+  **Add user**. It works from their next message, without a restart.
+- **Remove someone.** Their queued imports stop. Imports already running finish.
+
+`TELEGRAM_ADMIN_IDS` is optional. It supplies the list until your first change on
+this page. After that TGDrive uses only the saved list, and later edits to the
+variable have no effect. With no allowed users, the bot accepts no files. Public
+demo visitors cannot see the list.
+
+![The Bot imports page with two allowed users, the import folder and the encryption switches](assets/guides/bot-imports.jpg)
+
+The same page sets the folder and **Encrypt bot imports**. With encryption on and
+two or more accounts connected, TGDrive can post a
+[temporary unencrypted copy](guides/import.md#pooled-bot-imports-and-temporary-copies)
+in the storage channel. Turn on **Keep unencrypted copies out of the storage
+channel** to receive every file through the Main Bot only, which can be slower
+for large files. Each choice applies to files sent after you change it.
+
+The bot's **Open in TGDrive** button uses the website address once it has been
+saved; set `PUBLIC_URL` to supply it earlier. Installations that only set
+`BOT_TOKENS` can add a Main Bot in **Connections**. Exact names: [Telegram accounts](reference.md#telegram-accounts).
 
 ## Public demo mode
 
@@ -176,19 +215,25 @@ Demo mode does not isolate visitors, reset content or add quotas.
 Configure accounts, limits and backups first. Then set `DEMO_MODE=true` in the
 deployment environment and recreate/redeploy; the default is `false`.
 
-Use the same login form with either of these passwords:
+Visitors sign in with `ADMIN_PASSWORD`. To let everyone in without a password,
+also set `DEMO_OPEN=true`: anyone who opens the website then lands in the drive.
 
-| Password | Demo access |
-| --- | --- |
-| Existing `ADMIN_PASSWORD` or `ADMIN_PASSWORD_HASH` | Visitor access: settings/management stay read-only; files outside Demo Files remain editable. |
-| Separate `DEMO_ADMIN_PASSWORD` or `DEMO_ADMIN_PASSWORD_HASH` | Administrator access to settings, backups and sample files, except database archive restoration. Keep this password private. |
+| Who | How they get in | Access |
+| --- | --- | --- |
+| Visitor | Signs in with `ADMIN_PASSWORD`. With `DEMO_OPEN=true`: only opens the website. | Settings and management stay read-only. Files outside Demo Files remain editable. |
+| Demo administrator | Chooses **Owner sign-in** in the sidebar, or opens `/?signin=1`, and uses `DEMO_ADMIN_PASSWORD`. | Settings, backups and sample files, except database archive restoration. Keep this password private. |
 
-The optional administrator password works only in demo mode. Without it, all
-web logins are restricted. Keep your existing visitor password and add a
-**different private password of at least 12 characters**:
+`ADMIN_PASSWORD` (or `ADMIN_PASSWORD_HASH`) stays required with
+`DEMO_OPEN=true`, although visitors no longer need it. Choose a private one then:
+it becomes the owner password when you turn demo mode off.
+
+The administrator password works only in demo mode. Without it, nobody can manage
+the demo from the website. Add a **different private password of at least 12
+characters**:
 
 ```dotenv
 DEMO_MODE=true
+DEMO_OPEN=true  # Leave out to ask visitors for ADMIN_PASSWORD
 DEMO_ADMIN_PASSWORD=<your-different-private-password>
 DEMO_ADMIN_PASSWORD_HASH=
 ```
@@ -199,9 +244,14 @@ Coolify, clear the hash variable's **Value**, save and redeploy if deletion is
 unavailable. Always sign in with the password, not its hash.
 [Password storage and reset](operations.md#forgotten-login-password).
 
-Both demo administrator variables are deployment-only and are not restored from
-the database. Log out and use the other password to switch access. Both login
-types use the configured session lifetime, **24 hours** by default.
+The demo variables are deployment-only and are not restored from the database.
+**Log Out** as the administrator returns to a normal visit. Password logins use the
+configured session lifetime, **24 hours** by default.
+
+A visit without a password lasts up to **6 hours** and the open page extends it. It
+is kept only in the visitor's browser, never in the database. One network address
+can start 60 visits in five minutes. Only the website's own page starts a visit:
+API calls, files, share links, embeds and health checks do not.
 
 Visitors can inspect Configuration and Management status but cannot change
 settings/accounts, start Premium login, refresh connections, manage backups or
@@ -210,7 +260,9 @@ credentials remain private. If configuration fails to load, **Try Again** appear
 before controls; file features remain accessible.
 
 Normal file features and background work continue with their usual limits.
-Visitors still need the demo password to sign in. Database archive restoration
+Anyone who opens the website can use them, so set
+[upload and storage limits](reference.md#file-capacity-staging-and-work-limits)
+that you can afford. Database archive restoration
 is disabled for **every login** in demo mode; use a separate private deployment
 for [recovery](backup-recovery.md#restore-after-losing-mongodb).
 
@@ -236,8 +288,8 @@ follows the [usual transfer rules](guides/transfers.md#what-upload-progress-mean
 
 ### Return to a private deployment
 
-1. Restrict public access and replace any published visitor credential with a
-   private owner password or hash. Follow the
+1. Restrict public access. If `ADMIN_PASSWORD` was ever published for visitors,
+   replace it with a private owner password or hash. Follow the
    [password-change instructions](operations.md#forgotten-login-password).
 2. Set `DEMO_MODE=false` and recreate/redeploy. Sign in with the private owner
    password.
@@ -246,6 +298,5 @@ The usual owner password grants full access once demo mode is off. The separate
 `DEMO_ADMIN_*` password does not become the normal owner credential. Demo variables
 cannot be changed in the app.
 
-Keep the public address and visitor sign-in instructions in the
-[public demo guide](faq.md#can-i-try-tgdrive-before-installing-it). Keep the full-access password
-private.
+The visitor instructions for TGDrive's own demo are in the
+[FAQ](faq.md#can-i-try-tgdrive-before-installing-it).

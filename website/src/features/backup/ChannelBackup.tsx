@@ -1428,8 +1428,8 @@ export default function ChannelBackup({
                                     </label>
                                     <p>
                                         {catalogOnly
-                                            ? "Files stay in this surviving channel, which becomes the main channel. TGDrive verifies every stored part before restoring the database. Enter a replacement main bot token only if the saved access needs to change."
-                                            : "Create an empty private main channel. Add the surviving bot and a separate main bot as administrators. TGDrive verifies their access before copying; the surviving backup files remain intact."}
+                                            ? "Files stay in this surviving channel, which becomes the main channel. TGDrive verifies every stored part before restoring the database. Enter a replacement Storage Bot token only if the saved access needs to change."
+                                            : "Create an empty private main channel. Add the surviving bot and a separate Storage Bot as administrators. TGDrive verifies their access before copying; the surviving backup files remain intact."}
                                     </p>
                                     <div className="channel-backup-fields">
                                         {!catalogOnly && (
@@ -1453,8 +1453,8 @@ export default function ChannelBackup({
                                         )}{" "}
                                         <label>
                                             {catalogOnly
-                                                ? "Replacement main bot token (optional)"
-                                                : "New main bot token"}
+                                                ? "Replacement Storage Bot token (optional)"
+                                                : "New Storage Bot token"}
                                             <input
                                                 type="password"
                                                 autoComplete="new-password"

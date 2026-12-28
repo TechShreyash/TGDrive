@@ -15,6 +15,7 @@ it("explains the destination and file choice in the torrent import dialog", () =
             onNotice: () => {},
             onDelete: async () => {},
             onRestore: async () => {},
+            onTrash: async () => {},
         }),
     );
     expect(html).toContain("Import torrent");
