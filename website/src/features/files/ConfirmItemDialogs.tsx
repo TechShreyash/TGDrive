@@ -54,16 +54,13 @@ export function TrashConfirmDialog({
     items,
     links,
     onClose,
-    onChanged,
     onTrash,
 }: {
     items: DriveItem[];
     links: number;
     onClose: () => void;
-    onChanged: () => void;
-    onTrash: (items: DriveItem[]) => Promise<void>;
+    onTrash: (items: DriveItem[]) => void;
 }) {
-    const { busy, error, close, run } = useDialogAction(onClose);
     const only = items.length === 1 ? items[0] : undefined;
     const subject = only
         ? "“" +
@@ -76,7 +73,7 @@ export function TrashConfirmDialog({
             title="Move to Trash and Revoke Links?"
             icon={<Trash2 />}
             tone="red"
-            onClose={close}
+            onClose={onClose}
         >
             <p>
                 {subject}
@@ -85,26 +82,15 @@ export function TrashConfirmDialog({
                     ? "Moving to Trash revokes it, and restoring does not bring it back."
                     : "Moving to Trash revokes them, and restoring does not bring them back."}
             </p>
-            <ErrorNotice message={error} />
             <div className="dialog-actions">
-                <button
-                    className="secondary-button"
-                    onClick={close}
-                    disabled={busy}
-                >
+                <button className="secondary-button" onClick={onClose}>
                     Cancel
                 </button>
                 <button
                     className="danger-button"
-                    disabled={busy}
-                    onClick={() =>
-                        void run(async () => {
-                            await onTrash(items);
-                            onChanged();
-                        })
-                    }
+                    onClick={() => onTrash(items)}
                 >
-                    {busy ? <Spinner /> : null} Move to Trash
+                    Move to Trash
                 </button>
             </div>
         </Modal>

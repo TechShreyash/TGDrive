@@ -110,6 +110,15 @@ it("asks before Trash revokes active links and changes nothing until then", asyn
     );
 });
 
+it("reports a failure after the Trash question closed", async () => {
+    vi.spyOn(api, "bulk").mockRejectedValue(new ApiError("Paused", 409));
+    await expect(
+        actions().action("trash", [file("a")], true),
+    ).rejects.toThrow();
+    expect(notify).toHaveBeenLastCalledWith("Paused", true);
+    expect(listing.dropItems).not.toHaveBeenCalled();
+});
+
 it("does not ask when no active link is affected", async () => {
     const bulk = vi.spyOn(api, "bulk").mockResolvedValue({ results: [] });
     const setDialog = vi.fn();

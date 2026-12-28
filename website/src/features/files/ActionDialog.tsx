@@ -59,7 +59,7 @@ export default function ActionDialog({
     onNotice: (message: string, error?: boolean) => void;
     onDelete: (items: DriveItem[]) => void;
     onRestore: (items: DriveItem[]) => Promise<void>;
-    onTrash: (items: DriveItem[]) => Promise<void>;
+    onTrash: (items: DriveItem[]) => void;
 }) {
     if (dialog.type === "pdf-password")
         return (
@@ -120,7 +120,6 @@ export default function ActionDialog({
                 items={dialog.items}
                 links={dialog.links}
                 onClose={onClose}
-                onChanged={onChanged}
                 onTrash={onTrash}
             />
         );

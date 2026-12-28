@@ -1388,9 +1388,13 @@ export default function App() {
                             onRestore={(targets) =>
                                 action("restore", targets, true)
                             }
-                            onTrash={(targets) =>
-                                action("trash", targets, true)
-                            }
+                            onTrash={(targets) => {
+                                // The notice with Undo closes with an open dialog.
+                                closeDialog();
+                                void action("trash", targets, true).catch(
+                                    () => {},
+                                );
+                            }}
                         />
                     ) : null}
                 </Suspense>

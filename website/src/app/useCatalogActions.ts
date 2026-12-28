@@ -268,7 +268,9 @@ export function useCatalogActions({
                             "Restore",
                             "Restore again in Trash",
                         );
-                } else if (!confirmed) notify(errorMessage(error), true);
+                } else if (type !== "restore" || !confirmed)
+                    // Only the restore dialog stays open and shows it itself.
+                    notify(errorMessage(error), true);
                 if (
                     !isMarked ||
                     acceptedDeletion ||
