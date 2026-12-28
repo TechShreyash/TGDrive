@@ -77,7 +77,7 @@ class EventWatch:
             self._runtime.storage_channel_error is not None,
             now,
         )
-        self._look_at_backups(now)
+        await self._look_at_backups(now)
 
     def _follow(
         self,
@@ -178,11 +178,12 @@ class EventWatch:
         for name in self._waits.keys() - names:
             del self._waits[name]
 
-    def _look_at_backups(self, now: float) -> None:
+    async def _look_at_backups(self, now: float) -> None:
         backup: Any = self._runtime.backup
         if not hasattr(backup, "health"):
             return
-        saved_at, manual, failing = backup.health()
+        # A save holds the lock this needs for as long as MongoDB does not answer.
+        saved_at, manual, failing = await asyncio.to_thread(backup.health)
         if saved_at > self._backed_up_at:
             self._backed_up_at = saved_at
             # Backup Now has its own event.

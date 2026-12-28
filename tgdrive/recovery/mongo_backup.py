@@ -473,7 +473,7 @@ class MongoProtection:
         return result
 
     def health(self) -> tuple[float, bool, bool]:
-        """Read from memory: the newest confirmed backup, whether the owner asked
+        """Read off the event loop: the newest confirmed backup, whether the owner asked
         for it, and whether changes stay unprotected or need the owner."""
         config, status = self._channel_state()
         saved_at = timestamp(self._last_success_at)
