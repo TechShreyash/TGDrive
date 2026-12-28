@@ -469,6 +469,17 @@
         gap: 2px;
     }
 }
+/* Without room for the number of pages, only screen readers get it. */
+@media (max-width: 340px) {
+    .file-preview .preview-header-reader .reader-position {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+}
 /* Too narrow for page buttons in the exact middle beside the tools. */
 @media (min-width: 721px) and (max-width: 1250px) {
     .file-preview .preview-header-reader .reader-navigation {

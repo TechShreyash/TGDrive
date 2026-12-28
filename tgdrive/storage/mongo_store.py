@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from typing import Any, Literal
 
@@ -34,6 +34,7 @@ from tgdrive.storage.catalog_listings import (
     MarkedType,
     MarkedView,
 )
+from tgdrive.storage.catalog_names import CatalogNames, NamedPlace
 from tgdrive.storage.catalog_progress import CatalogProgressDomain
 from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.catalog_shares import CatalogShareDomain, DownloadLinkState
@@ -76,6 +77,7 @@ class MongoStore:
         self._listings = CatalogListingsDomain(
             self._catalog_session, self._graph, self._shares
         )
+        self._names = CatalogNames(self._catalog_session, self._graph)
         self._progress = CatalogProgressDomain(self._catalog_session, self._graph)
         self._deletions = CatalogDeletionDomain(
             self._catalog_session, self._graph, self._tree
@@ -583,6 +585,15 @@ class MongoStore:
     def move_many(self, paths, destination, *, conflict="keep_both"):
         return self._tree.move_many(paths, destination, conflict=conflict)
 
+    def place(self, path, folder, name, *, replace=False):
+        return self._tree.place(path, folder, name, replace=replace)
+
+    def find_named(self, names: Sequence[str]) -> NamedPlace:
+        return self._names.find(names)
+
+    def find_named_in(self, folder_id: str, name: str) -> NamedPlace:
+        return self._names.find_in(folder_id, name)
+
     # -------------------------------------------------------------- shares
 
     def create_share(
@@ -774,6 +785,9 @@ class MongoStore:
         thumbnail: dict[str, Any] | None = None,
         storyboard: dict[str, Any] | None = None,
         preview_failures: dict[str, str] | None = None,
+        identity: str | None = None,
+        replaces: Sequence[str] = (),
+        trashed: bool = False,
     ) -> dict[str, Any]:
         return self._tree.add_file(
             parent_path,
@@ -788,6 +802,9 @@ class MongoStore:
             thumbnail=thumbnail,
             storyboard=storyboard,
             preview_failures=preview_failures,
+            identity=identity,
+            replaces=replaces,
+            trashed=trashed,
         )
 
     def set_file_previews(

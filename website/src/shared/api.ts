@@ -170,6 +170,20 @@ export interface BotUploadSettings {
     allowed_users_saved: boolean;
     settings_url: string | null;
 }
+/** One computer or program that may use the drive through WebDAV. */
+export interface AppPassword {
+    id: string;
+    name: string;
+    read_only: boolean;
+    created_at: number;
+    last_used_at: number | null;
+}
+export interface WebDavSettings {
+    /** False in the public demo. */
+    available: boolean;
+    enabled: boolean;
+    passwords: AppPassword[];
+}
 export interface AllowedUser {
     id: number;
     name: string | null;
@@ -467,6 +481,28 @@ export const api = {
     removeAllowedUser: (id: number) =>
         request<BotUploadSettings>(
             `/api/v1/settings/bot-mode/allowed-users/${id}`,
+            undefined,
+            { method: "DELETE" },
+        ),
+    webDavSettings: (signal?: AbortSignal) =>
+        request<WebDavSettings>("/api/v1/settings/webdav", undefined, {
+            signal,
+        }),
+    saveWebDavSettings: (enabled: boolean) =>
+        request<WebDavSettings>(
+            "/api/v1/settings/webdav",
+            { enabled },
+            { method: "PATCH" },
+        ),
+    /** The only answer that ever contains the password. */
+    createAppPassword: (name: string, readOnly: boolean) =>
+        request<WebDavSettings & { password: string }>(
+            "/api/v1/settings/webdav/passwords",
+            { name, read_only: readOnly },
+        ),
+    revokeAppPassword: (id: string) =>
+        request<WebDavSettings>(
+            `/api/v1/settings/webdav/passwords/${encodeURIComponent(id)}`,
             undefined,
             { method: "DELETE" },
         ),

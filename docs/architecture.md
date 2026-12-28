@@ -97,6 +97,7 @@ modules from their owning package; package initializers do not load services.
 | `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity, Main Bot lifecycle (`main_bot.py`), bot commands/mode and best-effort chat progress (`bot_chat.py`) |
 | `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads, URL/torrent/archive imports and cleanup of old history and ended uploads (`maintenance.py`) |
 | `media/` | `TelegramMediaPort` (`port.py`), `BlockCache`, 1..N range delivery, shared cache, scheduling, previews, readers and thumbnails |
+| `webdav/` | The `/dav/` address for rclone and file managers: app passwords, request XML, reads and writes by name, and the files that are not in the catalog yet |
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
 | `recovery/` | Complete database backups, their schedule and background checks, staged snapshots and website archive restore |
 | `replication/` | V2-only independent channel copies, metadata-only journal and recovery activation |
@@ -994,6 +995,34 @@ other browsers. URL imports retain server identity/origin across reloads without
 requesting local files. Stable node IDs and the catalog cache resolve destinations.
 Show in Folder resolves again, follows moves and rejects trashed/deleted items
 before revealing the correct list page.
+
+</details>
+
+## WebDAV
+
+<details>
+<summary>Names, uploads on their way and app passwords</summary>
+
+WebDAV clients use names, the catalog uses IDs. `CatalogNames` finds the last name with
+one indexed query and remembers the folders before it. Each remembered folder is
+checked against the in-memory folder graph, so a move elsewhere is seen at once.
+
+A `PUT` goes through the same receipt, reservation, checked chunks and durable job as a
+browser upload. It is answered when the job is saved, because clients time out long
+before Telegram has a large file, and look at the file right after. Until the file is
+in the catalog, `PendingFiles` shows it from its job, and reads use the staged bytes.
+The catalog item gets the ID of the job, so its `ETag` does not change. After a restart
+the jobs still have everything.
+
+The job also has the IDs of the files that it replaces. One transaction adds the new
+file and moves those to Trash, so a failed upload loses nothing and no moment shows
+both or neither. A delete before that marks the job, and the file goes straight to
+Trash. An interrupted `PUT` cancels its receipt, and a restart does not continue it,
+because WebDAV clients always start again.
+
+App passwords, the switch and empty files are in the `webdav` collection, outside the
+catalog and its backups. Older versions ignore it, and also the extra fields of a job:
+they store an unfinished replacement under a free name such as `notes (1).txt`.
 
 </details>
 

@@ -631,11 +631,11 @@ function PreviewContent({
                     setFileStatus(status);
                     // A browser can leave an audio element without a request and
                     // without an error. Nothing else would ever end that wait.
+                    // `started` says nothing here: it stays true for a file that
+                    // this page opened before.
                     const audio = viewer.current?.querySelector("audio");
                     unrequested =
-                        audio?.readyState === 0 &&
-                        !status.phase &&
-                        !status.started
+                        audio?.readyState === 0 && !status.phase
                             ? unrequested + 1
                             : 0;
                     if (unrequested < UNREQUESTED_POLLS) return;

@@ -89,7 +89,7 @@ The `.tgdb` contains supported durable MongoDB collections, including the
 catalog and locations of Telegram file parts. TGDrive compresses it and
 encrypts it with AES-256-GCM using a key derived from `ENCRYPTION_KEY`. The
 archive excludes original file bytes, unfinished staging, browser sessions,
-and diagnostic telemetry. Keep database-native or provider backups too if
+[WebDAV](guides/webdav.md) app passwords and diagnostic telemetry. Keep database-native or provider backups too if
 you need separate database history.
 
 Backups follow your changes. One is made about 10 minutes after the changes

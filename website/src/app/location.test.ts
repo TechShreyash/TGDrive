@@ -91,6 +91,14 @@ describe("Location URL and history.state synchronization", () => {
             ),
         ).toMatchObject({ view: "settings", settingsSection: "regional" });
 
+        expect(
+            readLocation(
+                createMemoryLocationHost(
+                    "https://drive.test/?view=settings&section=webdav",
+                ),
+            ).settingsSection,
+        ).toBe("webdav");
+
         for (const section of ["bot-imports", "transfers"])
             expect(
                 readLocation(

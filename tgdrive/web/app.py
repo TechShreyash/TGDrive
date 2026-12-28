@@ -327,6 +327,7 @@ def create_app(
                 connection_manager = getattr(app_runtime, "connection_manager", None)
                 if connection_manager is not None:
                     cleanup.push_async_callback(connection_manager.close)
+                cleanup.push_async_callback(webdav.close)
                 login_service = getattr(_app.state, "premium_login_service", None)
                 if login_service is not None:
                     cleanup.push_async_callback(login_service.close)
@@ -815,6 +816,16 @@ def create_app(
     add_router(app, build_legacy_router(context, starts=starts))
     add_router(app, build_file_delivery_router(app, file_delivery, hooks=hooks))
     add_router(app, build_archive_delivery_router(file_delivery))
+
+    from tgdrive.webdav.setup import register_webdav
+
+    webdav = register_webdav(
+        app,
+        context,
+        sessions=sessions,
+        stream_fair_key=stream_fair_key,
+        stream_file=hooks.stream_file,
+    )
 
     from tgdrive.replication.replica_api import register_replica_routes
 

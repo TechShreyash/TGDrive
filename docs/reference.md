@@ -507,6 +507,7 @@ that prevent startup are explained in container logs. See
 | Boundary | What to know |
 | --- | --- |
 | Owner access | One shared drive; demo mode optionally separates visitor and full-access passwords. No built-in MFA/passkeys, public signup, teams or tenant isolation. |
+| WebDAV | Off by default. An app password opens the whole drive, or only for reading. [Guide](guides/webdav.md) |
 | Shared Links | Anyone with a valid scoped link can read its contents |
 | Encryption | New encrypted uploads, legacy plaintext parts, optional plaintext bot copies and local storage have different coverage. The server operator is trusted. [Details](#stored-file-encryption) |
 | Original file safety | A database record cannot recreate a deleted Telegram file |
@@ -536,6 +537,12 @@ that prevent startup are explained in container logs. See
   expensive password verification to one concurrent check. The throttle resets
   after restart and does not stop distributed attempts. Add login rate limiting
   at a public deployment's trusted proxy; there are no per-share traffic quotas.
+- **WebDAV app passwords:** 32 random characters, stored only as a SHA-256 hash and
+  shown once. TGDrive knows the last use to about ten minutes. Revoking one also ends
+  its running requests. They have their own limit for wrong passwords, so a computer
+  with an old password cannot block the website sign-in. Backups leave them out, so an
+  old backup never brings a revoked password back. WebDAV requests from other websites
+  cannot change anything.
 - **Shares:** hashed bearer credentials with scope, expiry and revocation. Folder
   links include accessible descendants; Trash revokes subtree links. MongoDB
   restore preserves scope/expiry and revokes owner sessions. Previously delivered

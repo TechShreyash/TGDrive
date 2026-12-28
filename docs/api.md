@@ -85,6 +85,7 @@ additional response fields. See [Architecture](architecture.md) and
 - [Shares, downloads, and ranges](#shares-downloads-and-ranges)
 - [URL imports and transfer routes](#url-imports-and-transfer-routes)
 - [Torrent imports](#torrent-imports)
+- [WebDAV](#webdav)
 - [Errors and retry discipline](#errors-and-retry-discipline)
 
 ## Conventions and authentication
@@ -213,6 +214,9 @@ covered in [connection management](architecture.md#connection-management).
 | `PUT /api/v1/settings/bot-mode/allowed-users/{user_id}` | Add an Allowed User: optional `name`, up to 64 characters | Returns the settings. The first change saves the list, which then replaces `TELEGRAM_ADMIN_IDS` |
 | `PATCH /api/v1/settings/bot-mode/allowed-users/{user_id}` | Change an Allowed User's nickname: optional `name` | Returns the settings. `404` if they are no longer allowed; it never adds anyone |
 | `DELETE /api/v1/settings/bot-mode/allowed-users/{user_id}` | Remove an Allowed User and stop their queued imports | Returns the settings; repeating it is harmless |
+| `GET`, `PATCH /api/v1/settings/webdav` | Whether [WebDAV](#webdav) is `enabled`, and its app `passwords` | `no-store`. Never returns a password. `available` is `false` in demo mode, where changes get `409 WEBDAV_UNAVAILABLE` |
+| `POST /api/v1/settings/webdav/passwords` | Create an app password: `name` up to 64 characters, optional `read_only` | `201` with the settings, its ID as `created` and the `password`, only this once. `409 WEBDAV_PASSWORD_LIMIT` above 20 |
+| `DELETE /api/v1/settings/webdav/passwords/{password_id}` | Revoke an app password at once, also for running requests | Returns the settings. `404 WEBDAV_PASSWORD_NOT_FOUND` |
 | `POST /api/v1/settings/premium-login/start` | `expected_revision`, `phone`, `label` | Returns `challenge_id`; FloodWait sets `Retry-After` |
 | `POST /api/v1/settings/premium-login/verify` | `challenge_id` plus `code` or `password` | `410 TELEGRAM_LOGIN_EXPIRED` |
 | `DELETE /api/v1/settings/premium-login/{challenge_id}` | Cancel an unfinished login | |
@@ -894,6 +898,32 @@ Phases run `torrent_metadata`, `downloading`, then `torrent_uploading`, with
 `torrent_files: {total, completed}`. Cancelling keeps files already saved, so a
 folder import can be partly filled. User steps:
 [the user guide](guides/import.md#import-a-torrent-or-magnet-link).
+
+## WebDAV
+
+`/dav/` speaks WebDAV with names instead of IDs. It answers `404` until the owner
+[turns it on](guides/webdav.md). It uses HTTP Basic with an app password and any user
+name. Session cookies do not work here, and app passwords do not work on other routes.
+Five wrong passwords from one address in five minutes give `429`, counted apart from
+the website sign-in. A password that already worked from that address keeps working.
+Without HTTPS it answers `403`, unless `COOKIE_SECURE=false`.
+
+| Method | Behavior |
+| --- | --- |
+| `OPTIONS` | Class `1, 2`; `1` for read-only passwords |
+| `PROPFIND` | `Depth: 0` or `1`. Without `Depth`, or with `infinity`, `403 propfind-finite-depth`. Large folders are sent in pages while they are read |
+| `GET`, `HEAD` | Same ranges and `ETag` rules as [downloads](#shares-downloads-and-ranges). Always an attachment |
+| `PUT` | Needs `Content-Length`, or `X-Expected-Entity-Length` from macOS; else `411`. `201` for a new file and `204` for a replaced one, when this server has the whole file. Supports `If-Match` and `If-None-Match`. No partial uploads |
+| `MKCOL` | `405` if the name exists, `409` without the parent folder |
+| `DELETE` | Moves to Trash |
+| `MOVE` | `Overwrite: F` gives `412`; else the replaced item moves to Trash |
+| `COPY` | `501` |
+| `PROPPATCH` | Accepts the Windows file properties without keeping them; others get `403` |
+| `LOCK`, `UNLOCK` | Accepted, not enforced |
+
+XML bodies are limited to 64 KiB. Document types and entities are refused. The `ETag`
+is the item's ID, because the content of a stored file never changes. It is the same
+before and after Telegram has the file.
 
 ## Errors and retry discipline
 

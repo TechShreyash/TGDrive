@@ -10,7 +10,7 @@ import {
 import { isSharedPage, itemLink, type View } from "../shared/types";
 
 export type SettingsSection =
-    "cache" | "transfers" | "bot-imports" | "regional";
+    "cache" | "transfers" | "bot-imports" | "webdav" | "regional";
 
 export interface ListingPosition {
     page: number;
@@ -60,6 +60,7 @@ const KNOWN_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     "cache",
     "transfers",
     "bot-imports",
+    "webdav",
     "regional",
 ];
 

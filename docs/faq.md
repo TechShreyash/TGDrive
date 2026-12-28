@@ -95,6 +95,11 @@ of irreplaceable files.
 
 ## Integrations and help
 
+### Can I use TGDrive as a drive on my computer?
+
+Yes. Turn on WebDAV in Settings, then connect rclone, Windows Explorer, macOS Finder
+or a Linux file manager. [Use TGDrive from a computer](guides/webdav.md)
+
 ### Can I use TGDrive from my own software?
 
 Yes. The HTTP API guide shows how to sign in and list files.

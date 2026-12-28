@@ -278,21 +278,30 @@
 .file-preview .audio-resume .text-button {
     min-height: 44px;
 }
+/* On the page itself: the viewer changes color-scheme, where the built styles
+   would keep the light values of light-dark(). */
+:root {
+    --code-comment: light-dark(#5c6773, #9aa5b4);
+    --code-string: light-dark(#0a6b35, #7fd79a);
+    --code-keyword: light-dark(#8329b8, #d3a6ff);
+    --code-number: light-dark(#a84400, #ffb37a);
+    --code-name: light-dark(#0b57b8, #8dbbff);
+}
 
 /* ---------- Source text ---------- */
 
 .file-preview .code-comment {
-    color: light-dark(#5c6773, #9aa5b4);
+    color: var(--code-comment);
 }
 .file-preview .code-string {
-    color: light-dark(#0a6b35, #7fd79a);
+    color: var(--code-string);
 }
 .file-preview .code-keyword {
-    color: light-dark(#8329b8, #d3a6ff);
+    color: var(--code-keyword);
 }
 .file-preview .code-number {
-    color: light-dark(#a84400, #ffb37a);
+    color: var(--code-number);
 }
 .file-preview .code-name {
-    color: light-dark(#0b57b8, #8dbbff);
+    color: var(--code-name);
 }

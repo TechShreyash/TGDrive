@@ -1,0 +1,39 @@
+.webdav-connection {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+    gap: 4px 16px;
+    margin-top: 16px;
+}
+.webdav-connection > :is(p, a) {
+    grid-column: 1 / -1;
+    justify-self: start;
+}
+.webdav-field > label {
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+.webdav-field > div {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.webdav-field input {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-family: var(--font-mono, monospace);
+    font-size: 13.5px;
+    text-overflow: ellipsis;
+}
+.modal > .webdav-field {
+    margin-bottom: 10px;
+}
+.webdav-passwords-heading {
+    margin: 24px 0 0;
+    font-size: 15px;
+    font-weight: 600;
+}
+.webdav-read-only {
+    align-self: end;
+}

@@ -292,7 +292,11 @@ class CatalogTreeDomain:
         return node_record(node, "/" + DEMO_FILES_ID)
 
     def _insert(
-        self, rows: list[dict[str, Any]], *others: tuple[str, dict], **counters: int
+        self,
+        rows: list[dict[str, Any]],
+        *others: tuple[str, dict],
+        listed: bool = False,
+        **counters: int,
     ) -> None:
         """Add new nodes, related records and their totals together."""
         self._session.apply(
@@ -301,7 +305,7 @@ class CatalogTreeDomain:
                 for name, row in (*(("nodes", row) for row in rows), *others)
             ],
             nodes=(),  # A new ID was never remembered.
-            listed=False,
+            listed=listed,
             **counters,
         )
 
@@ -434,7 +438,16 @@ class CatalogTreeDomain:
         thumbnail: dict[str, Any] | None = None,
         storyboard: dict[str, Any] | None = None,
         preview_failures: dict[str, str] | None = None,
+        identity: str | None = None,
+        replaces: Sequence[str] = (),
+        trashed: bool = False,
     ) -> dict[str, Any]:
+        """Add a stored file. The last three options serve WebDAV clients.
+
+        ``identity`` is the ID that the client already knows. Files in ``replaces``
+        that still have this name and folder go to Trash in the same change. A file
+        that the client has deleted meanwhile is added in Trash (``trashed``).
+        """
         if type(keep_both) is not bool:
             raise ValidationError("keep_both must be a boolean")
         message_id = _strict_int(message_id, "message_id", 1)
@@ -467,6 +480,9 @@ class CatalogTreeDomain:
             thumbnail,
             storyboard,
             preview_failures,
+            identity,
+            replaces,
+            trashed,
         )
 
     def set_file_previews(
@@ -579,10 +595,15 @@ class CatalogTreeDomain:
         thumbnail: dict[str, Any] | None = None,
         storyboard: dict[str, Any] | None = None,
         preview_failures: dict[str, str] | None = None,
+        new_identity: str | None = None,
+        replaces: Sequence[str] = (),
+        trashed: bool = False,
     ) -> dict[str, Any]:
         name = _normalize_name(name)
         if operation_id is not None:
             _validate_id(operation_id)
+        if new_identity is not None:
+            _validate_id(new_identity)
 
         def change() -> dict[str, Any]:
             if operation_id is not None:
@@ -617,11 +638,14 @@ class CatalogTreeDomain:
             self._graph.ensure_mutable(chain_nodes)
             kind = "folder" if message_id is None else "file"
             free_name = name
-            if keep_both:
-                free_name = self.available_name(parent["_id"], name, kind)
-            elif not self.unique_name(parent["_id"], name):
-                raise DuplicateNameError("An item with this name already exists")
-            identity = secrets.token_urlsafe(16)
+            if not trashed:  # Names in Trash can repeat.
+                if replaces:
+                    self._trash_replaced(replaces, parent["_id"], name)
+                if keep_both:
+                    free_name = self.available_name(parent["_id"], name, kind)
+                elif not self.unique_name(parent["_id"], name):
+                    raise DuplicateNameError("An item with this name already exists")
+            identity = new_identity or secrets.token_urlsafe(16)
             row = PortableCatalog.node_document(
                 identity,
                 parent["_id"],
@@ -642,6 +666,8 @@ class CatalogTreeDomain:
                 row["storyboard"] = copy.deepcopy(storyboard)
             if preview_failures:
                 row["preview_failures"] = copy.deepcopy(preview_failures)
+            if trashed:
+                row["trashed"] = True
             if kind == "file":
                 row["active_at"] = activity_now()  # Shows in Recent.
             operation = (
@@ -658,7 +684,15 @@ class CatalogTreeDomain:
                     ),
                 )
             )
-            if kind == "file":
+            if trashed:
+                self._insert(
+                    [row],
+                    *operation,
+                    listed=True,
+                    trashed_files=1,
+                    trashed_bytes=size,
+                )
+            elif kind == "file":
                 self._insert([row], *operation, files=1, total_bytes=size)
             else:
                 self._insert([row], *operation, folders=1)
@@ -668,6 +702,73 @@ class CatalogTreeDomain:
                 if message_id is not None
                 else node_record(row, path)
             )
+
+        return self._session.run(change)
+
+    def _trash_replaced(
+        self, identities: Sequence[str], parent_id: str, name: str
+    ) -> None:
+        """Trash these files, unless the owner has moved or renamed them since."""
+        found = self._session.find(
+            "nodes",
+            {
+                "_id": {"$in": list(identities)},
+                "parent_id": parent_id,
+                "name_key": _name_key(name),
+                "kind": "file",
+                "trashed": False,
+            },
+            {"_id": 1},
+        )
+        if paths := ["/" + row["_id"] for row in found]:
+            self._set_trashed(paths, True)
+
+    def place(
+        self, path: str, folder: str, name: str, *, replace: bool = False
+    ) -> dict[str, Any]:
+        """Move an item into a folder under exactly this name, in one change.
+
+        With ``replace`` the item that has the name goes to Trash first. Unlike
+        ``rename`` this allows another file extension, because programs save a
+        temporary file and then give it its real name.
+        """
+        name = _normalize_name(name)
+
+        def change() -> dict[str, Any]:
+            moved, target = self._graph.resolve_all([path, folder])
+            node, _, chain_nodes = moved
+            parent, parent_path, parent_chain = target
+            if node["_id"] == ROOT_ID:
+                raise RootMutationError("The root folder cannot be moved")
+            if parent["kind"] != "folder":
+                raise NotDirectoryError("Destination must be a folder")
+            ensure_visible(chain_nodes)
+            ensure_visible(parent_chain)
+            self._graph.ensure_mutable(chain_nodes, descendants=True)
+            self._graph.ensure_mutable(parent_chain)
+            if any(row["_id"] == node["_id"] for row in parent_chain):
+                raise InvalidPathError("A folder cannot move into its subtree")
+            taken = self._session.find_one(
+                "nodes",
+                {
+                    "_id": {"$ne": node["_id"]},
+                    "parent_id": parent["_id"],
+                    "name_key": _name_key(name),
+                    "trashed": False,
+                },
+                {"_id": 1},
+            )
+            if taken is not None:
+                if not replace:
+                    raise DuplicateNameError("An item with this name already exists")
+                if any(row["_id"] == taken["_id"] for row in chain_nodes):
+                    raise InvalidPathError("An item cannot replace its own folder")
+                self._set_trashed(["/" + taken["_id"]], True)
+            fields = PortableCatalog.name_fields(name, node["kind"])
+            fields["parent_id"] = parent["_id"]
+            self._update(node["_id"], {"$set": fields})
+            node.update(fields)
+            return node_record(node, _join_path(parent_path, node["_id"]))
 
         return self._session.run(change)
 

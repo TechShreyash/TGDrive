@@ -30,9 +30,10 @@ An open-source, self-hosted Google Drive alternative that stores files in your p
 - 📤 **Upload from your device or Telegram.** Add whole folders from your browser, or forward a file to your Telegram bot and find it in your drive.
 - 🧲 **Import links and torrents.** Paste a file URL or choose which files to import from a torrent or magnet link.
 - 🔍 **Find what you saved.** Search by name, star favorites, revisit recent files, and restore items from Trash.
-- ▶️ **Watch and read in your browser.** Stream video and audio, preview photos and PDFs, and pick up videos or PDFs on another device when signed in.
-- 📦 **Work with archives.** Turn files and folders into a ZIP or unpack an archive directly into your drive.
+- ▶️ **Watch and read in your browser.** Stream video and audio, zoom into photos, search in PDFs, and go on where you stopped on another device when signed in.
+- 📦 **Work with archives.** Turn files and folders into a ZIP, unpack an archive directly into your drive, or open a single file inside a ZIP.
 - 🔗 **Share or embed.** Send a file or folder link with an optional password or expiration date, or embed a viewer on your website.
+- 💻 **Use it from your computer.** Copy, sync or mount your drive with rclone, Windows, macOS or Linux over [WebDAV](docs/guides/webdav.md).
 - 🛟 **Back up and recover.** Save a backup of your drive's catalog and keep a second copy of your files in another Telegram channel.
 
 <a name="make-it-yours"></a>

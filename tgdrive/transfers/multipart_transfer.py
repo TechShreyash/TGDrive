@@ -996,6 +996,15 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         folder = context.get("destination_id")
         if folder is not None:
             destination = "/" if folder == ROOT_ID else "/" + folder
+        webdav_fields: dict[str, Any] = {}
+        if (webdav := context.get("webdav")) is not None:
+            # Its client can rename, replace or delete a file that is on its way.
+            file_name = context["name"]
+            webdav_fields = {
+                "identity": record.id,
+                "replaces": webdav["replaces"],
+                "trashed": webdav["trashed"],
+            }
         from tgdrive.transfers.archives import check_exposure
 
         context["catalog_started"] = True
@@ -1015,6 +1024,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 parts=manifest,
                 sha256=context["sha256"],
                 **sidecar_fields,
+                **webdav_fields,
             )
         except _DESTINATION_ERRORS:
             if not await asyncio.to_thread(manager._metadata_committed, record):

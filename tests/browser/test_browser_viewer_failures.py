@@ -269,20 +269,31 @@ def test_audio_without_a_request_or_an_error_loads_again(
     _, page = desktop
     login(page, server.url)
     page.get_by_role("button", name="Preview samples", exact=True).dblclick()
-    # The first request never reaches the server, as in a stuck browser.
     asked: list[Any] = []
+    held: list[Any] = []
 
     def hold_the_first(route: Any) -> None:
         asked.append(route)
-        if len(asked) > 1:
+        # It never reaches the server, as in a stuck browser.
+        if not held:
+            held.append(route)
+        else:
             route.continue_()
 
     page.route(re.compile(r"/file\?"), hold_the_first)
-    page.get_by_role("button", name=VIEWERS["audio"].file, exact=True).press("Enter")
-    page.wait_for_function(
-        "() => document.querySelector('audio')?.readyState > 0", timeout=30000
-    )
-    assert len(asked) > 1
+    # The second time, the server still knows the answers of the first time.
+    for _ in range(2):
+        asked.clear()
+        held.clear()
+        page.get_by_role("button", name=VIEWERS["audio"].file, exact=True).press(
+            "Enter"
+        )
+        page.wait_for_function(
+            "() => document.querySelector('audio')?.readyState > 0", timeout=30000
+        )
+        assert len(asked) > 1
+        page.keyboard.press("Escape")
+        expect(page.locator("dialog.file-preview")).to_have_count(0)
 
 
 @pytest.mark.parametrize(

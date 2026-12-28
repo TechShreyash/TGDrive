@@ -20,6 +20,7 @@ Set up your drive, bring in your files, and keep it running.
 | --- | --- |
 | Add files | [My device](guides/upload.md) · [Telegram bot](guides/import.md#upload-through-your-telegram-bot) · [Direct link](guides/import.md#import-from-a-url) · [Torrent](guides/import.md#import-a-torrent-or-magnet-link) |
 | Work with files | [Find and organize](guides/files.md) · [Preview and download](guides/files.md#open-preview-and-download) · [ZIP and extract](guides/files.md#create-zips-and-extract-archives) |
+| Use my computer | [rclone, Windows, macOS and Linux](guides/webdav.md) |
 | Give someone access | [Share or embed a file or folder](guides/share.md) |
 | See what’s happening | [Track transfers, check logs, and preload files](guides/transfers.md) |
 

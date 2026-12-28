@@ -13,6 +13,9 @@ class SystemOperation(StrEnum):
     CONNECTION_CHECK = "CONNECTION_CHECK"
     CONNECTION_SETTINGS = "CONNECTION_SETTINGS"
     BOT_SETTINGS = "BOT_SETTINGS"
+    WEBDAV_SETTINGS = "WEBDAV_SETTINGS"
+    WEBDAV_ACCESS_CREATE = "WEBDAV_ACCESS_CREATE"
+    WEBDAV_ACCESS_REVOKE = "WEBDAV_ACCESS_REVOKE"
     PERFORMANCE_SETTINGS = "PERFORMANCE_SETTINGS"
     CLEAR_PRELOAD_CACHE = "CLEAR_PRELOAD_CACHE"
     APP_START = "APP_START"
@@ -117,6 +120,27 @@ SYSTEM_OPERATIONS: dict[str, OperationDetails] = {
         "Review the current preferences under Settings → Bot imports.",
         "Bot import settings could not be saved.",
         "Check the selected folder under Settings → Bot imports and try again.",
+    ),
+    SystemOperation.WEBDAV_SETTINGS: OperationDetails(
+        "Settings",
+        "WebDAV access was turned on or off.",
+        "Review it under Settings → WebDAV.",
+        "WebDAV access could not be turned on or off.",
+        "Refresh Settings → WebDAV and try again.",
+    ),
+    SystemOperation.WEBDAV_ACCESS_CREATE: OperationDetails(
+        "Settings",
+        "An app password for WebDAV was created.",
+        "Review the app passwords under Settings → WebDAV.",
+        "An app password for WebDAV could not be created.",
+        "Refresh Settings → WebDAV and try again.",
+    ),
+    SystemOperation.WEBDAV_ACCESS_REVOKE: OperationDetails(
+        "Settings",
+        "An app password for WebDAV was revoked.",
+        "Review the remaining app passwords under Settings → WebDAV.",
+        "An app password for WebDAV could not be revoked.",
+        "Refresh Settings → WebDAV and check whether it is still listed.",
     ),
     SystemOperation.PERFORMANCE_SETTINGS: OperationDetails(
         "Settings",

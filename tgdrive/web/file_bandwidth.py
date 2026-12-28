@@ -6,6 +6,7 @@ import asyncio
 
 from tgdrive.observability.traffic import FILE_STREAM_ROUTES, PREVIEW_IMAGE_ROUTES
 from tgdrive.transfers.bandwidth import PayloadBudget
+from tgdrive.webdav.paths import is_webdav
 
 FILE_DELIVERY_CHECK = "tgdrive.file_delivery_check"
 DELIVERY_RECHECK_SECONDS = 0.5
@@ -70,7 +71,10 @@ class FileBandwidthMiddleware:
             self.bandwidth is None
             or scope["type"] != "http"
             or scope.get("method") != "GET"
-            or scope.get("path") not in FILE_ROUTES
+            or (
+                scope.get("path") not in FILE_ROUTES
+                and not is_webdav(scope.get("path", ""))
+            )
         ):
             return await self.app(scope, receive, send)
         scope = {

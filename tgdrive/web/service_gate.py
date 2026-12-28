@@ -15,6 +15,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tgdrive.observability.traffic import FILE_STREAM_ROUTES
+from tgdrive.webdav.paths import is_webdav
 
 logger = logging.getLogger(__name__)
 # Short responses can still finish; players and browsers resume longer ones.
@@ -129,7 +130,9 @@ class ServiceGateMiddleware:
         ):
             await self._starting_response(path)(scope, receive, send)
             return
-        if path in FILE_STREAM_ROUTES and scope.get("method") == "GET":
+        if scope.get("method") == "GET" and (
+            path in FILE_STREAM_ROUTES or is_webdav(path)
+        ):
             await self._stream(scope, receive, send)
             return
         await self.app(scope, receive, send)

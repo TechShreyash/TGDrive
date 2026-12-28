@@ -75,6 +75,7 @@ SINGLE_DOCUMENT_COLLECTIONS = frozenset(
         "replica_state",
         "sessions",
         "settings",
+        "webdav",
     }
 )
 _DOCUMENT_WRITES: dict[str, Callable[..., Any]] = {

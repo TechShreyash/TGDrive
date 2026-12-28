@@ -462,4 +462,8 @@ def test_code_is_coloured_and_stays_text(
           .map(span => getComputedStyle(span).color)"""
     )
     assert len(set(colours)) >= 4
+    # Readable on the background of this theme.
+    expect(code.locator(".code-string")).to_have_css(
+        "color", "rgb(127, 215, 154)" if theme == "dark" else "rgb(10, 107, 53)"
+    )
     page.screenshot(path=ARTIFACTS / f"code-{theme}.png")

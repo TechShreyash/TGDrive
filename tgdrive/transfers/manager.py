@@ -650,8 +650,13 @@ class TransferManager:
         destination_id: str | None = None,
         folder_upload: dict[str, Any] | None = None,
         sha256: str | None = None,
+        webdav: dict[str, Any] | None = None,
     ) -> TransferRecord:
-        """Accept a staged file. From its first save on, a restart continues it."""
+        """Accept a staged file. From its first save on, a restart continues it.
+
+        ``webdav`` holds what its client does before Telegram has the file; see
+        ``tgdrive.webdav.pending``.
+        """
         if self._check_upload_allowed is not None:
             await _worker(self._check_upload_allowed)
         binding = await _worker(
@@ -668,6 +673,8 @@ class TransferManager:
         )
         if sha256 is not None:
             context["sha256"] = sha256
+        if webdav is not None:
+            context["webdav"] = webdav
         if folder_upload is not None:
             context["folder_upload"] = folder_upload_at_destination(
                 folder_upload, destination

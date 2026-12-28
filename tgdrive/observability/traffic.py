@@ -13,6 +13,7 @@ from tgdrive.media.media_scheduler import (
     media_fair_scope,
     media_priority,
 )
+from tgdrive.webdav.paths import is_webdav
 
 logger = logging.getLogger(__name__)
 HISTORY_SECONDS = 300
@@ -233,11 +234,13 @@ class TrafficMiddleware:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
+        method = scope.get("method") if is_webdav(path) else None
+        reads_file = path in FILE_STREAM_ROUTES or method == "GET"
         tracked = scope["type"] == "http" and (
-            path in FILE_STREAM_ROUTES or path.startswith("/api/v1/uploads")
+            reads_file or path.startswith("/api/v1/uploads") or method == "PUT"
         )
         preview = scope["type"] == "http" and is_preview_read(scope)
-        if not preview and (not tracked or path not in FILE_STREAM_ROUTES):
+        if not preview and (not tracked or not reads_file):
             return await self._call(scope, receive, send, tracked)
         fair_scope = scope["tgdrive.media_fair_scope"] = MediaFairScope()
         with media_fair_scope.set(fair_scope):
@@ -271,9 +274,10 @@ class TrafficMiddleware:
         if not tracked:
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
-        kind = (
-            "unknown_file_requests" if path in FILE_STREAM_ROUTES else "upload_requests"
+        reads_file = path in FILE_STREAM_ROUTES or (
+            is_webdav(path) and scope["method"] == "GET"
         )
+        kind = "unknown_file_requests" if reads_file else "upload_requests"
         workload = scope["tgdrive.workload"] = _RequestWorkload(kind)
         self.counters.workload[kind] += 1
         self.counters.active += 1

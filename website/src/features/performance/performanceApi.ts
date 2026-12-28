@@ -165,13 +165,13 @@ export type PerformanceDraft = Record<NumericPreference, string> &
         auto_preload: boolean;
     };
 export type PerformanceCategory =
-    "cache" | "transfers" | "bot-imports" | "regional";
+    "cache" | "transfers" | "bot-imports" | "webdav" | "regional";
 export function performanceCategoryKeys(
     category: PerformanceCategory,
 ): (keyof PerformanceDraft)[] {
     if (category === "regional") return ["timezone"];
-    // Bot import settings save on their own, outside this form.
-    if (category === "bot-imports") return [];
+    // These settings save on their own, outside this form.
+    if (category === "bot-imports" || category === "webdav") return [];
     return [
         ...(category === "cache"
             ? ["auto_preload" as const, "cache_ttl_seconds" as const]

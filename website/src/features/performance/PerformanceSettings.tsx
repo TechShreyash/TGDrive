@@ -44,6 +44,7 @@ import DemoModeNotice from "../../shared/DemoModeNotice";
 import ThumbnailSettings from "./ThumbnailSettings";
 import SettingHelp from "../../shared/SettingHelp";
 import BotModeSettings from "../settings/BotModeSettings";
+import WebDavSettings from "../settings/WebDavSettings";
 import {
     NumericPreferenceField,
     ResourceLimitField,
@@ -314,6 +315,7 @@ export default function PerformanceSettings({
                                 cache: "Cache and preloading",
                                 transfers: "Uploads and Telegram",
                                 "bot-imports": "Bot imports",
+                                webdav: "Use TGDrive from a computer",
                                 regional: "Regional settings",
                             }[category]
                         }
@@ -326,6 +328,7 @@ export default function PerformanceSettings({
                                     "Control aggregate file speeds, temporary storage and Telegram file splitting.",
                                 "bot-imports":
                                     "Choose who can send files to your Telegram bot and how those files are saved.",
+                                webdav: "Give programs on your computers access to your files.",
                                 regional:
                                     "Choose the timezone used for dates and share expiry across this installation.",
                             }[category]
@@ -347,6 +350,10 @@ export default function PerformanceSettings({
             {category === "bot-imports" ? (
                 <div className="settings-card-grid">
                     <BotModeSettings demoMode={demoMode} onNotice={onNotice} />
+                </div>
+            ) : category === "webdav" ? (
+                <div className="settings-card-grid">
+                    <WebDavSettings demoMode={demoMode} />
                 </div>
             ) : loading ? (
                 <p className="performance-loading" role="status">
@@ -864,7 +871,9 @@ export default function PerformanceSettings({
                     {refreshing ? "Refreshing…" : "Try Again"}
                 </Button>
             )}
-            {category !== "bot-imports" && <ErrorNotice message={error} />}
+            {category !== "bot-imports" && category !== "webdav" && (
+                <ErrorNotice message={error} />
+            )}
             {category === "cache" && <ThumbnailSettings demoMode={demoMode} />}
         </section>
     );

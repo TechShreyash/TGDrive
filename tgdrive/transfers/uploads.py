@@ -173,6 +173,7 @@ class ResumableUploads:
         item = self._items[identity]
         if (
             item["state"] != "receiving"
+            or item.get("webdav")  # Its client starts again from the first byte.
             or item["expires_at"] <= time.time()
             or not _ID.fullmatch(identity)
         ):
@@ -263,6 +264,8 @@ class ResumableUploads:
         if self._existing_job(identity) is not None:
             await self.manager.registry.fail_interrupted_upload(identity)
             return
+        if item.get("webdav"):
+            return  # Its client saw the upload fail and shows that itself.
         context = dict(
             kind="upload",
             name=item.get("name") or "Upload",
@@ -673,10 +676,12 @@ class ResumableUploads:
         folder_upload: dict[str, Any] | None = None,
         request_key: str | None = None,
         replaces: str | None = None,
+        webdav: bool = False,
     ) -> dict[str, Any]:
         """Open a receipt. Repeating a request with its key returns the same one.
 
-        ``replaces`` names the receipt of the same file that a restart ended.
+        ``replaces`` names the receipt of the same file that a restart ended. A
+        ``webdav`` client keeps its exact file name and never resumes a receipt.
         """
         ended = [replaces] if replaces else []
         if earlier := self._items.get(replaces or ""):
@@ -684,7 +689,12 @@ class ResumableUploads:
         ended = ended[:_MAX_REPLACED]
         if request_key is None:
             return await self._create(
-                name, parent_id, total_size, folder_upload, replaces=ended
+                name,
+                parent_id,
+                total_size,
+                folder_upload,
+                replaces=ended,
+                webdav=webdav,
             )
         request = {
             "key": request_key,
@@ -731,6 +741,7 @@ class ResumableUploads:
         folder_upload: dict[str, Any] | None,
         request: dict[str, str] | None = None,
         replaces: Sequence[str] = (),
+        webdav: bool = False,
     ) -> dict[str, Any]:
         # Refuse before the browser sends any bytes, not after all of them.
         self.manager.registry.require_room(
@@ -749,6 +760,8 @@ class ResumableUploads:
             item["request"] = request
         if replaces:
             item["replaces"] = list(replaces)
+        if webdav:
+            item |= {"name": name, "webdav": True}
         with self._reserve(item) as remaining:
             await owned_worker(
                 lambda: self._open_receipt(item, outstanding_bytes=remaining)
@@ -962,7 +975,9 @@ class ResumableUploads:
             self._verify(item, self.root / (upload_id + ".part"))
 
     @journalled
-    async def complete(self, upload_id: str) -> Any:
+    async def complete(
+        self, upload_id: str, *, webdav: dict[str, Any] | None = None
+    ) -> Any:
         await self._check_kept(upload_id)
         started = time.monotonic()
         async with self.locks.setdefault(upload_id, asyncio.Lock()):
@@ -1013,6 +1028,7 @@ class ResumableUploads:
                     transfer_id=upload_id,
                     destination_id=item["parent_node_id"],
                     sha256=checksum,
+                    **({} if webdav is None else {"webdav": webdav}),
                     **(
                         {"folder_upload": copy.deepcopy(item["folder_upload"])}
                         if item.get("folder_upload") is not None

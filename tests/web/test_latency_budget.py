@@ -243,3 +243,41 @@ def test_small_upload_stays_within_its_database_budget(drive: Drive) -> None:
     upload("first.bin")  # Fill the caches.
     # One more than usual, because progress is also saved on a timer.
     drive.assert_within(12, lambda: upload("second.bin"))
+
+
+def test_webdav_stays_within_its_database_budget(drive: Drive) -> None:
+    settings = "/api/v1/settings/webdav"
+    expect(drive.client.patch(settings, json={"enabled": True}))
+    created = expect(
+        drive.client.post(settings + "/passwords", json={"name": "Laptop"}), 201
+    )
+    auth = ("tgdrive", created.json()["password"])
+    drive.store.add_file(drive.folder("Papers"), "notes.txt", 100, 3)
+
+    def look(path: str, depth: str) -> Callable[[], object]:
+        return lambda: expect(
+            drive.client.request(
+                "PROPFIND", "/dav/" + path, headers={"Depth": depth}, auth=auth
+            ),
+            207,
+        )
+
+    def upload(name: str) -> None:
+        content = name.encode().ljust(20 * 1024, b".")
+        expect(drive.client.put("/dav/Papers/" + name, content=content, auth=auth), 201)
+
+        async def finish() -> None:
+            for job in drive.manager.registry.list():
+                if job.task is not None:
+                    await job.task
+                assert job.status is TransferStatus.COMPLETED, job.as_dict()
+
+        assert drive.client.portal is not None
+        drive.client.portal.call(finish)
+
+    look("Papers/notes.txt", "0")()  # Fill the caches.
+    drive.assert_within(1, look("Papers/notes.txt", "0"))
+    drive.assert_within(1, look("Papers/", "1"))
+    upload("first.bin")
+    # An upload from the website, and two looks at what has the name now.
+    drive.assert_within(14, lambda: upload("second.bin"))
