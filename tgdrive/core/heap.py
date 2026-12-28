@@ -14,8 +14,10 @@ import time
 from pathlib import Path
 
 _M_ARENA_MAX = -8
-# Trimming locks one arena after another for some milliseconds, so do it rarely.
+# Trimming stops the whole server: 0.3 s for 1.5 GB after heavy downloads. So wait
+# until nobody uses a file, but not forever, and never when memory is low.
 TRIM_SECONDS = 60.0
+BUSY_TRIM_SECONDS = 1800.0
 PRESSURE_TRIM_SECONDS = 10.0
 WORTH_TRIMMING_BYTES = 32 * 1024**2
 
@@ -32,8 +34,8 @@ def settle() -> None:
     """Call this once, when the program has started.
 
     From time to time Python looks through all objects for unused ones, and every
-    request waits. Most of them are the program itself: 200,000 that never go away.
-    Leaving them out made the longest wait three times shorter.
+    request waits. Most of them are the program itself: about 170,000 that never go
+    away. Leaving them out halves that wait.
     """
     gc.collect()
     gc.freeze()
@@ -58,10 +60,12 @@ class HeapTrimmer:
         self._size = 0
         self._trimmed_at = float("-inf")
 
-    def trim_if_grown(self, *, pressure: bool) -> bool:
+    def trim_if_grown(self, *, pressure: bool, busy: bool = False) -> bool:
         """Run this in a worker thread, one call at a time."""
         now = time.monotonic()
-        wait = PRESSURE_TRIM_SECONDS if pressure else TRIM_SECONDS
+        wait = BUSY_TRIM_SECONDS if busy else TRIM_SECONDS
+        if pressure:
+            wait = PRESSURE_TRIM_SECONDS
         if self._trim is None or now - self._trimmed_at < wait:
             return False
         if private_bytes() < self._size + WORTH_TRIMMING_BYTES:

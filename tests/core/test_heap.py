@@ -33,6 +33,27 @@ def test_trimming_needs_growth_and_time(monkeypatch):
     assert len(trims) == 3
 
 
+def test_trimming_waits_while_somebody_uses_a_file(monkeypatch):
+    now, size, trims = [1000.0], [100 * MIB], []
+    monkeypatch.setattr(heap.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(heap, "private_bytes", lambda: size[0])
+    trimmer = heap.HeapTrimmer()
+    monkeypatch.setattr(trimmer, "_trim", trims.append)
+    assert trimmer.trim_if_grown(pressure=False)
+
+    size[0] += 1500 * MIB
+    now[0] += 600
+    assert not trimmer.trim_if_grown(pressure=False, busy=True)
+    assert trimmer.trim_if_grown(pressure=True, busy=True)  # Low memory comes first.
+    size[0] += 1500 * MIB
+    now[0] += 60
+    assert trimmer.trim_if_grown(pressure=False)
+    size[0] += 1500 * MIB
+    now[0] += 1800
+    assert trimmer.trim_if_grown(pressure=False, busy=True)  # Not forever.
+    assert len(trims) == 4
+
+
 def test_a_system_without_glibc_is_left_alone(monkeypatch):
     trimmer = heap.HeapTrimmer()
     monkeypatch.setattr(trimmer, "_trim", None)

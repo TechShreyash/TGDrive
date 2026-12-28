@@ -355,7 +355,9 @@ class Governor:
                 )
 
         await asyncio.to_thread(
-            self._trimmer.trim_if_grown, pressure=memory_is_low(measurements)
+            self._trimmer.trim_if_grown,
+            pressure=memory_is_low(measurements),
+            busy=getattr(getattr(self.runtime, "traffic", None), "active", 0) > 0,
         )
         background = getattr(self.runtime, "background", None)
         if background is not None:
