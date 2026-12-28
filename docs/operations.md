@@ -287,13 +287,19 @@ account cooldowns/quarantine or retry failed upload jobs automatically. Check
 **Connections** and **Transfers** after connectivity returns; preserve staged
 bytes and retry the existing job when needed.
 
-| Problem / account status code | Repair |
-| --- | --- |
-| Revoked bot token (`TELEGRAM_CREDENTIALS_REVOKED`) | Replace with a valid token for the same bot, then retry. |
-| Expired/removed Premium session (`TELEGRAM_CREDENTIALS_REVOKED`) | Reconnect the same account through **Connections**, then retry. Changed identity also requires verification of the original account. |
-| Missing channel permissions | Restore membership/admin rights, Refresh and retry. A still-connected client can resume after a successful check. |
-| Network/Telegram wait (`TELEGRAM_RECONNECTING`) | Automatic transport retry is in progress. Restore connectivity and follow retry/cooldown status. |
-| Other verification failure (`TELEGRAM_CONNECTION_UNAVAILABLE`) | Automatic repair stopped. Open Connections and verify or refresh the account. |
+Problems with their account status code, and the repair:
+
+- **Revoked bot token** (`TELEGRAM_CREDENTIALS_REVOKED`): Replace with a valid token for
+  the same bot, then retry.
+- **Expired/removed Premium session** (`TELEGRAM_CREDENTIALS_REVOKED`): Reconnect the
+  same account through **Connections**, then retry. Changed identity also requires
+  verification of the original account.
+- **Missing channel permissions**: Restore membership/admin rights, Refresh and retry. A
+  still-connected client can resume after a successful check.
+- **Network/Telegram wait** (`TELEGRAM_RECONNECTING`): Automatic transport retry is in
+  progress. Restore connectivity and follow retry/cooldown status.
+- **Other verification failure** (`TELEGRAM_CONNECTION_UNAVAILABLE`): Automatic repair
+  stopped. Open Connections and verify or refresh the account.
 
 <details>
 <summary>Why an upload may need its original account</summary>

@@ -244,6 +244,8 @@ interface LocalWriterState {
     writerId: string;
     pending: Promise<void>;
     claim: Promise<void> | undefined;
+    /** This viewer's claim was written, so a later viewer may replace it. */
+    claimed: boolean;
     closed: boolean;
     sequence: number;
     checkpointSequence: number;
@@ -281,6 +283,7 @@ export function createLocalProgressBackend<K extends ReaderKind>(options: {
             writerId: storagePort.randomId(),
             pending: Promise.resolve(),
             claim: undefined,
+            claimed: false,
             closed: false,
             sequence: 0,
             checkpointSequence: 0,
@@ -322,6 +325,19 @@ export function createLocalProgressBackend<K extends ReaderKind>(options: {
         return next;
     };
 
+    /** Take the file over from an earlier viewer, whose last position is kept. */
+    const takeOver = (active: LocalWriterState) => {
+        if (active.claimed) return;
+        active.claimed = true;
+        const key = ownerKey(kind, scope, fileId);
+        const previous = storage.getItem(key);
+        const pendingFinal = readLocalFinalSlot(storage, kind, scope, fileId);
+        if (pendingFinal) persistSnapshot(fileId, pendingFinal);
+        storage.setItem(key, active.writerId);
+        if (previous.ok && previous.value)
+            storage.removeItem(finalSlotKey(key, previous.value));
+    };
+
     const checkpoint = (
         active: LocalWriterState,
         snapshot?: ReaderSnapshot<K>,
@@ -329,6 +345,8 @@ export function createLocalProgressBackend<K extends ReaderKind>(options: {
         if (storage.isUnavailable) return;
         const valid = validateSnapshot(kind, snapshot);
         if (!valid) return;
+        // The viewer closed before its turn came. Its position must not get lost.
+        if (active.claim) takeOver(active);
         const key = ownerKey(kind, scope, fileId);
         const currentOwner = storage.getItem(key);
         if (!currentOwner.ok || currentOwner.value !== active.writerId) return;
@@ -397,20 +415,10 @@ export function createLocalProgressBackend<K extends ReaderKind>(options: {
         async start() {
             if (disposed || storage.isUnavailable) return;
             const active = ensureState();
-            const key = ownerKey(kind, scope, fileId);
             active.claim ??= queue(active, (owners) => {
-                if (disposed || active.closed) return owners;
-                const previous = storage.getItem(key);
-                const pendingFinal = readLocalFinalSlot(
-                    storage,
-                    kind,
-                    scope,
-                    fileId,
-                );
-                if (pendingFinal) persistSnapshot(fileId, pendingFinal);
-                storage.setItem(key, active.writerId);
-                if (previous.ok && previous.value)
-                    storage.removeItem(finalSlotKey(key, previous.value));
+                if ((disposed || active.closed) && !active.claimed)
+                    return owners;
+                takeOver(active);
 
                 const recent = owners.filter(([file]) => file !== fileId);
                 for (const [evictedId, evictedOwner] of recent.slice(

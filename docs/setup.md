@@ -437,6 +437,8 @@ replacing one.
 Premium is optional. Use **Connections → Connect Premium Account** to sign in,
 or its advanced controls to import an authorized session. All accounts use the
 same **2000 MiB** document cap and [automatic splitting](guides/upload.md#upload-a-large-file).
+With the standard **File split size**, a file of 256 MiB or more goes through up to
+four accounts at once, which is [usually much faster](performance.md#automatic-parts).
 Premium clients are preferred when available; extra accounts do not guarantee
 more speed or bypass Telegram cooldowns. A live Premium speedup has not been measured.
 

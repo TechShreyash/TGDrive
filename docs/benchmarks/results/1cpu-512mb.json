@@ -1,6 +1,6 @@
 {
   "format": "tgdrive-benchmark/1",
-  "label": "App limited to 1 CPU, 512 MB",
+  "label": "1 CPU, 512 MB",
   "date": "2026-12-28",
   "revision": "dev 15bd0a4c",
   "hardware": "App limited to 1 CPU, 512 MB, MongoDB on the same server",

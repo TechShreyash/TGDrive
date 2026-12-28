@@ -149,7 +149,7 @@ Follow the job in **Transfers**. It can finish with the tab closed while TGDrive
 - **Move to Trash** revokes every Share Link and Download Link for the item and everything inside it. If any are still active, TGDrive shows how many and asks first. Choose **Undo** in the notice to restore the item. Its links stay revoked.
 - **Restore** brings the item back without its old links. Create a new link if you want to share it again.
 - **Empty Trash** counts every item in Trash and asks you to confirm before it deletes them permanently.
-- **Delete permanently** removes the item from TGDrive. It also works while Telegram can't be reached. If it fails, **View Failed Items** shows why, with a retry. TGDrive also tries again at its next start.
+- **Delete Permanently** removes the item from TGDrive. It also works while Telegram can't be reached. If it fails, **View Failed Items** shows why, with a retry. TGDrive also tries again at its next start.
 
 Accepted deletions can continue after you close the tab or restart TGDrive. A very large folder disappears at once; Transfers shows how far its removal is. They do not wait for a backup. The next backup records the deletion, and an older backup can still contain the item. [Backup and recovery](../backup-recovery.md)
 

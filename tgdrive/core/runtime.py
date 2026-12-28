@@ -36,7 +36,7 @@ from tgdrive.recovery.mongo_backup import MongoProtection
 from tgdrive.recovery.schedule import QUIET_START_SECONDS
 from tgdrive.recovery.stopping import stoppable
 from tgdrive.settings.bot_settings import get_bot_settings
-from tgdrive.storage.mongo import DatabaseUnavailable, OwnershipHeld
+from tgdrive.storage.mongo import DatabaseUnavailable, OwnershipBusy, OwnershipHeld
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.bot_mode import BotMode
 from tgdrive.telegram.channel_check import check_storage_channel, probe_channel
@@ -63,6 +63,9 @@ logger = logging.getLogger(__name__)
 _worker = owned_worker
 
 OWNERSHIP_WAIT_SECONDS = 65.0
+# MongoDB ends a change that a killed process left open after one minute, and it
+# looks for such changes every 30 seconds.
+OWNERSHIP_BUSY_SECONDS = 110.0
 OWNERSHIP_RETRY_INTERVAL = 2.0
 # After this, the drive opens and Telegram keeps connecting in the background.
 TELEGRAM_START_SECONDS = 10.0
@@ -295,14 +298,17 @@ class Runtime:
                 self._mongo_acquired = True
                 self._remember_owner()
 
-            deadline = time.monotonic() + OWNERSHIP_WAIT_SECONDS
+            asked = time.monotonic()
+            limit = OWNERSHIP_WAIT_SECONDS
             waiting = False
             while True:
                 try:
                     await _worker(acquire)
                     break
-                except OwnershipHeld:
-                    remaining = deadline - time.monotonic()
+                except OwnershipHeld as error:
+                    if isinstance(error, OwnershipBusy):
+                        limit = max(limit, OWNERSHIP_BUSY_SECONDS)
+                    remaining = asked + limit - time.monotonic()
                     if remaining <= 0:
                         raise
                     if not waiting:
@@ -311,7 +317,7 @@ class Runtime:
                         logger.info(
                             "MongoDB drive ownership is held by another instance; "
                             "waiting up to %.0fs for handoff",
-                            OWNERSHIP_WAIT_SECONDS,
+                            limit,
                         )
                         waiting = True
                     await asyncio.sleep(min(OWNERSHIP_RETRY_INTERVAL, remaining))

@@ -28,12 +28,14 @@ from tgdrive.core.errors import (
     ValidationError,
 )
 from tgdrive.core.security import InvalidSession, SessionManager
+from tgdrive.storage import mongo as mongo_module
 from tgdrive.storage.catalog_shares import ShareDenied, SharePasswordRequired
 from tgdrive.storage.mongo import (
     COMMAND_SECONDS,
     ENDED_LEASE_SECONDS,
     DatabaseUnavailable,
     MongoBackend,
+    OwnershipBusy,
     OwnershipHeld,
     _OwnershipRefused,
     configure,
@@ -675,6 +677,27 @@ def test_the_lease_of_an_ended_process_is_shortened_but_never_taken(backend):
         assert remaining() > 50
         with pytest.raises(OwnershipHeld):
             other.acquire()
+    finally:
+        other.client.close()
+
+
+def test_an_open_change_of_a_killed_process_only_delays_the_next_start(
+    backend, monkeypatch
+):
+    lease(backend, expires_at=datetime(2000, 1, 1, tzinfo=UTC))
+    monkeypatch.setattr(mongo_module, "COMMAND_SECONDS", 1)
+    other = MongoBackend(mongo_uri(), backend.db.name)
+    try:
+        with backend.client.start_session() as session:
+            session.start_transaction()
+            backend.db.runtime.update_one(
+                {"_id": "owner"}, {"$set": {"checked": 1}}, session=session
+            )
+            with pytest.raises(OwnershipBusy):
+                other.acquire()
+            session.abort_transaction()
+        other.acquire()
+        assert other.token
     finally:
         other.client.close()
 

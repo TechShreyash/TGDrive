@@ -20,7 +20,7 @@ WINDOWS = "urn:schemas-microsoft-com:"
 
 type Name = tuple[str, str]  # Namespace and local name.
 
-_NOT_IN_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_NOT_IN_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|[\ud800-\udfff]")
 _LOCK_ENTRY = (
     "<D:lockentry><D:lockscope><D:exclusive/></D:lockscope>"
     "<D:locktype><D:write/></D:locktype></D:lockentry>"

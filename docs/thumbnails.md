@@ -108,9 +108,8 @@ downloads the stored Telegram document again. It never decodes the original file
      artwork, videos under 15 seconds, and videos too large for a **Storyboard**
      are checked once and then skipped.
    - **Everything (force)**: re-renders and replaces all **Thumbnails**,
-     **Posters**, and **Storyboards**. On bots, replaced Telegram documents
-     cannot be deleted, so forced regeneration updates which document the
-     catalog points to.
+     **Posters**, and **Storyboards**. TGDrive does not delete the replaced
+     Telegram documents; it only updates which document the catalog points to.
 4. Review the bandwidth/runtime warning, then choose **Start Regeneration**.
 5. Track checked files, separate counts for **Thumbnails**, **Posters**, and
    **Storyboards**, skipped/failed counts, elapsed time, ETA, and source bytes

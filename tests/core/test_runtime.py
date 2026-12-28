@@ -1771,6 +1771,22 @@ async def test_startup_rejects_after_ownership_wait_expires(
 
 
 @pytest.mark.asyncio
+async def test_startup_waits_longer_for_a_change_of_a_killed_process(
+    tmp_path: Path, mongo_backend, monkeypatch
+) -> None:
+    from tgdrive.core import runtime as runtime_mod
+    from tgdrive.storage.mongo import OwnershipBusy
+
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_BUSY_SECONDS", 0.05)
+    monkeypatch.setattr(runtime_mod, "OWNERSHIP_RETRY_INTERVAL", 0.01)
+    mongo_backend.acquire.side_effect = OwnershipBusy("The record is locked.")
+    with pytest.raises(DatabaseUnavailable, match="record is locked"):
+        await Runtime(settings(tmp_path), pool=cast(ClientPool, FakePool())).start()
+    assert mongo_backend.acquire.call_count >= 3
+
+
+@pytest.mark.asyncio
 async def test_startup_cancels_cleanly_while_waiting_for_ownership(
     tmp_path: Path, mongo_backend, monkeypatch
 ) -> None:

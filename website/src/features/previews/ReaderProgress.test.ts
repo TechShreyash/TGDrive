@@ -195,6 +195,55 @@ describe("ReaderProgress local storage adapter and legacy bookmarks", () => {
         reopened.close();
     });
 
+    it("keeps the last position of a viewer that closes while it waits for its turn", async () => {
+        const waiting: (() => void)[] = [];
+        let slow = false;
+        const { port, stored } = memoryStoragePort(
+            {},
+            {
+                claimOwnership: async (_scopeKey, update) => {
+                    if (slow)
+                        await new Promise<void>((done) => waiting.push(done));
+                    update([]);
+                },
+            },
+        );
+        const open = () =>
+            createReaderProgress({
+                fileId: "file-1",
+                kind: "video",
+                mode: "share",
+                onProblem: vi.fn(),
+                transport: noopTransport(),
+                storage: port,
+            });
+        const load = (reader: ReturnType<typeof open>) =>
+            reader.load(new AbortController().signal);
+        const first = open();
+        await first.start();
+        first.close({ position_seconds: 12, duration_seconds: 30 });
+
+        slow = true;
+        const second = open();
+        expect(await load(second)).toMatchObject({ position_seconds: 12 });
+        const started = second.start();
+        await Promise.resolve();
+        second.close({ position_seconds: 0, duration_seconds: 30 });
+        expect(await load(open())).toBeNull();
+
+        // Its turn comes after a third viewer took the file over.
+        slow = false;
+        const third = open();
+        await third.start();
+        third.close({ position_seconds: 20, duration_seconds: 30 });
+        waiting.forEach((done) => done());
+        await started;
+        expect(await load(open())).toMatchObject({ position_seconds: 20 });
+        expect(
+            [...stored.keys()].filter((key) => key.includes("writer-2")),
+        ).toEqual([]);
+    });
+
     it("reads and persists local PDF bookmarks per scope and bounds history to 200", async () => {
         const initial: Record<string, string> = {};
         const seed: Record<string, unknown> = {};

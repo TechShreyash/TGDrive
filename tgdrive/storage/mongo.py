@@ -41,6 +41,7 @@ from pymongo.errors import (
     ClientBulkWriteException,
     DuplicateKeyError,
     PyMongoError,
+    ServerSelectionTimeoutError,
 )
 from pymongo.read_concern import ReadConcern
 from pymongo.results import DeleteResult, InsertOneResult, UpdateResult
@@ -106,6 +107,10 @@ class DatabaseUnavailable(RuntimeError):
 
 class OwnershipHeld(DatabaseUnavailable):
     pass
+
+
+class OwnershipBusy(OwnershipHeld):
+    """A process that was killed left a change open, which MongoDB ends by itself."""
 
 
 class TransactionConflict(DatabaseUnavailable):
@@ -320,7 +325,13 @@ class MongoBackend:
                 "Another TGDrive installation is using this MongoDB database. "
                 "Stop the other installation before restarting this one."
             ) from None
-        except PyMongoError:
+        except PyMongoError as error:
+            if error.timeout and not isinstance(error, ServerSelectionTimeoutError):
+                raise OwnershipBusy(
+                    "MongoDB answers, but the ownership record of this drive is "
+                    "locked. Stop other TGDrive installations that use this "
+                    "database, then restart this one."
+                ) from None
             raise DatabaseUnavailable(
                 "Could not acquire MongoDB ownership. Check database connectivity, "
                 "authentication and write permissions."

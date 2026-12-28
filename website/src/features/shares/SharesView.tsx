@@ -827,7 +827,7 @@ export default function SharesView({
                                             )}
                                             <button
                                                 className="icon-button share-locate"
-                                                title="Show in folder"
+                                                title="Show in Folder"
                                                 aria-label={
                                                     "Show " +
                                                     name +

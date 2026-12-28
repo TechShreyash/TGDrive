@@ -231,7 +231,7 @@ Other owner choices are saved in MongoDB:
 | --- | --- | --- |
 | `AUTO_PRELOAD` | true | Enable extra bounded warming after delivered original audio/video playback bytes. Explicit downloads and unclassified range clients stay within requested ranges. Disabling it leaves adaptive response read-ahead and manual **Preload file** available. |
 | `MAX_CONCURRENT_TRANSFERS` (`max_concurrent_transfers`) | Automatic: one for each CPU core, 2–32 | Integer `1–64`; empty or `null` is automatic. A saved 2 from an earlier 2.3 build also becomes automatic, because those builds saved their default ([how to set 2 again](release.md#upgrading-from-v23)). Live **Concurrent transfers** limit in **Settings → Transfer limits**; updates URL full-speed, torrent and upload limits without restarting, and lets twice as many upload chunks arrive at once if the server has the memory, while `BackgroundAdmission` pressure scaling stays active. |
-| `UPLOAD_SPLIT_MIB` | 2000 | TGDrive's default and maximum document size for every account, including Premium. Explicit 1–2000 values choose a smaller part size; 0 also uses 2000 MiB. Persisted plans keep their original boundaries. |
+| `UPLOAD_SPLIT_MIB` | 2000 | TGDrive's default and maximum document size for every account, including Premium. With 2000 or 0, TGDrive also [divides a file from 256 MiB](performance.md#automatic-parts) between up to four accounts. A value from 1 to 1999 is used exactly as entered. Persisted plans keep their original boundaries. |
 | `TIMEZONE` | Asia/Kolkata | Installation-wide display timezone for owner and public dates/share expiry. Use a valid IANA name; the default is Asia/Kolkata (UTC+05:30). |
 
 RAM includes the asynchronous disk-write backlog. Active responses have a separate
@@ -385,8 +385,9 @@ or [change the limits](configuration.md#transfer-limits).
 | `TRANSFER_TTL_SECONDS` | 3600 | Integer, at least 60; finished jobs move to compact history in the background after this time. Compact server-transfer history is kept separately for [90 days](guides/transfers.md#transfer-history); files are unaffected. |
 
 New documents use at most **2000 MiB (2,097,152,000 bytes)** for every account,
-including Premium. `UPLOAD_SPLIT_MIB=0` uses that cap. Larger logical files use
-ordered parts and appear as one item with original downloads and range seeking.
+including Premium. `UPLOAD_SPLIT_MIB=0` uses that cap. Larger logical files, and
+files from 256 MiB that are [divided between accounts](performance.md#automatic-parts),
+use ordered parts and appear as one item with original downloads and range seeking.
 The `/api/config` logical limit is capped by the governor's effective staging budget;
 new work still needs room after existing reservations and the disk reserve.
 TGDrive has no stored-byte quota or configured catalog

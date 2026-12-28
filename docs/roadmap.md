@@ -15,7 +15,7 @@ illustrative and do not certify the validation still listed below.
 | Resumable file/folder uploads, automatic splitting, Trash and transfer history | [Uploads](guides/upload.md) · [Transfers](guides/transfers.md#transfer-history) |
 | Direct URLs, torrent/magnet imports with nested folders, and Telegram bot uploads | [URLs](guides/import.md#import-from-a-url) · [Torrents](guides/import.md#import-a-torrent-or-magnet-link) · [Bot](guides/import.md#upload-through-your-telegram-bot) |
 | Background ZIP creation and ZIP/7z/RAR/TAR/compressed-file extraction | [Archives](guides/files.md#create-zips-and-extract-archives) |
-| Video Continue with cross-device owner positions, local anonymous positions, track/subtitle menus, chapters and seek previews | [Player](guides/files.md#open-preview-and-download) |
+| Video and audio Continue with cross-device owner positions, local anonymous positions, and video track/subtitle menus, chapters and seek previews | [Player](guides/files.md#open-preview-and-download) |
 | Photos, PDFs and text | [Previews](guides/files.md#open-preview-and-download) · [PDF reader](guides/files.md#read-a-pdf) |
 | Scoped read-only share links and embeddable file/folder viewers | [Sharing](guides/share.md#share-and-revoke) · [Embeds](guides/share.md#embed-a-file-or-folder-in-a-website) |
 | WebDAV for rclone and file managers, with app passwords | [Computer access](guides/webdav.md) |

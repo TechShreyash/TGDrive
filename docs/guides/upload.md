@@ -28,7 +28,7 @@ Keep it open until **Transfers** says **You can close this tab**. TGDrive needs 
 
 ## Upload a large file
 
-TGDrive can upload files larger than Telegram's limit for one message. Your upload needs available staging space and must fit your installation's file-size limit. [File-size limits](../reference.md#file-capacity-staging-and-work-limits) · [Check staging space](../performance-tuning.md#diagnose-an-upload-space-wait)
+TGDrive can upload files larger than Telegram's limit for one message. If you have [more than one bot](../setup.md#additional-bots-and-premium-accounts), a file of 256 MiB or more goes through up to four of them at once. Your upload needs available staging space and must fit your installation's file-size limit. [File-size limits](../reference.md#file-capacity-staging-and-work-limits) · [Check staging space](../performance-tuning.md#diagnose-an-upload-space-wait)
 
 <details>
 <summary>Folder uploads and retries</summary>
