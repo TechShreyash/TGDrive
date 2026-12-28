@@ -46,6 +46,8 @@ class ApiBodyGuardMiddleware:
             "/api/getDirectory",
             "/api/v1/shared/unlock",
             "/api/v1/shared/opens",
+            # The route checks a token that only the server's own user can have.
+            "/api/v1/speedcheck/local",
         }
     )
 
@@ -84,8 +86,10 @@ class ApiBodyGuardMiddleware:
             "/api/v1/nodes/bulk",
             "/api/v1/nodes/move",
             "/api/v1/archives",
+            "/api/v1/speedcheck/browser",
         }:
-            # Lists of paths and folder components need more room than controls.
+            # Lists of paths and folder components need more room than controls. The
+            # speed check counts test bytes and keeps none of them.
             body_limit = max(body_limit, 4 * 1024**2)
         elif path == "/api/v1/shared/opens":
             body_limit = 4096

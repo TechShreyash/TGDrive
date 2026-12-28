@@ -13,6 +13,7 @@ raising limits just to fill a meter can add contention and speculative reads.
 
 **Contents**
 
+- [Run a speed check](#run-a-speed-check)
 - [Start with the website stats](#start-with-the-website-stats)
 - [Read the Performance page](#read-the-performance-page)
 - [Diagnose an upload space wait](#diagnose-an-upload-space-wait)
@@ -20,8 +21,89 @@ raising limits just to fill a meter can add contention and speculative reads.
   - [Cache capacity and preloading](#cache-capacity-and-preloading)
 - [Find the bottleneck](#find-the-bottleneck)
 - [Database distance](#database-distance)
+- [Slow disk](#slow-disk)
+- [Slow pages](#slow-pages)
+- [Slow connection to the server](#slow-connection-to-the-server)
 - [What a server upgrade changes](#what-a-server-upgrade-changes)
 - [Bots and request concurrency](#bots-and-request-concurrency)
+
+## Run a speed check
+
+The speed check measures every part of your own server and names the slowest one.
+It takes up to two minutes and only runs when you start it.
+
+- **On the page:** open **Performance → Overview**, go to **Speed check** at the end, and
+  choose **Start check**. This also measures the way between your browser and the
+  server.
+- **On the server:** run the command below. It uses the running app, so you need no
+  password.
+
+~~~bash
+docker compose exec app python -m tgdrive.speedcheck
+~~~
+
+With Coolify, open the **Terminal** of the app and run
+`python -m tgdrive.speedcheck`.
+
+You can use TGDrive during the check. Uploads and playback go first, but they can be
+a little slower.
+
+| Option of the command | What it does |
+| --- | --- |
+| `--no-telegram` | Leaves out the test uploads and downloads |
+| `--small` | Uses smaller test files. The speeds are less exact |
+| `--format markdown` or `--format json` | Prints a report that you can save, compare or attach to a bug report |
+| `--port`, `--data-dir` | For an installation without Docker: the port of the app and its data directory |
+
+To save a report, send the output to a file:
+
+~~~bash
+docker compose exec -T app python -m tgdrive.speedcheck --format markdown > speed.md
+~~~
+
+A report contains no names, IDs, tokens, addresses or file names.
+
+### What the check sends and removes
+
+- It sends at most **24 MiB** of random bytes to your storage channel and reads them
+  back. One account works alone first, then all accounts work together.
+- The test messages say “TGDrive speed check”. They never appear in your drive, and
+  TGDrive deletes them at the end. After a crash it deletes them at the next start.
+- If Telegram asks an account to wait, the check reports the wait and goes on without
+  this account.
+- On the server it writes temporary files of up to 32 MiB and removes them.
+- On a nearly full disk it uses small files, or none. During a restore, and while
+  another check runs, it does not start. Visitors of a public demo cannot use it.
+
+### How to read the result
+
+The parts are sorted, the slowest one first. Improve that part, then repeat the check.
+
+| Part | Good | Problem |
+| --- | --- | --- |
+| MongoDB answer | 5 ms or less | more than 15 ms |
+| Saving a change in MongoDB | 25 ms or less | more than 100 ms |
+| Encryption and checksums, one CPU core | 150 MiB/s or more | less than 50 MiB/s |
+| Free memory for TGDrive | 128 MiB or more | less than 48 MiB |
+| Writing to the temporary disk | 80 MiB/s or more | less than 20 MiB/s |
+| Reading from the temporary disk | 80 MiB/s or more | less than 20 MiB/s |
+| Confirming a write on the disk | 10 ms or less | more than 50 ms |
+| Delivery from the cache | 100 MiB/s or more | less than 25 MiB/s |
+| Opening a folder | 100 ms or less | more than 500 ms |
+| Searching | 300 ms or less | more than 1500 ms |
+| Reading the drive status | 100 ms or less | more than 500 ms |
+| Reaction time of the server | 20 ms or less | more than 100 ms |
+| Server to Telegram | 40 Mbps or more | less than 10 Mbps |
+| Telegram to server | 40 Mbps or more | less than 10 Mbps |
+| Your browser to the server and back | 100 ms or less | more than 300 ms |
+| Server to your browser | 25 Mbps or more | less than 8 Mbps |
+| Your browser to the server | 10 Mbps or more | less than 3 Mbps |
+
+Values between the two columns count as slow. Two results are only comparable when
+the drive was equally busy. “One account alone” and “accounts together” show whether
+[more bots](#bots-and-request-concurrency) help: if both are about equal, they do not.
+
+To compare whole servers or versions, use the [benchmark suite](benchmarks/README.md).
 
 ## Start with the website stats
 
@@ -205,7 +287,8 @@ not keep a sleeping host available. [Cache defaults and retention](performance.m
 
 1. Measure upload and download speed on the machine running TGDrive, using its
    real hosting connection. A test on a remote viewing device measures a different
-   connection. TGDrive does not run a speed test automatically.
+   connection. The [speed check](#run-a-speed-check) shows what reaches Telegram, but
+   not the full speed of the line.
 2. In **Settings → Transfer limits → File transfer speeds**, start custom
    limits around **80%** of each measured direction. Adjust while checking
    uploads, browsing and playback; this is conservative headroom, not a latency fix.
@@ -276,6 +359,36 @@ PY
 
 Under 5 ms is good. Above 15 ms, move the database closer: choose the Atlas region
 nearest to the server, or run [MongoDB on the same server](setup.md#mongodb-on-the-same-server).
+
+## Slow disk
+
+Uploads wait on the disk of `CACHE_DIR` until Telegram has them. The media cache is on
+the disk of `DATA_DIR`. If the [speed check](#run-a-speed-check) finds a slow disk:
+
+1. Stop other programs that write a lot to this disk, for example a backup.
+2. Put both directories on a local SSD. Network disks confirm writes slowly.
+3. On a rented server, ask the provider about disk limits. Many small servers may use
+   the disk only for a short time at full speed.
+
+## Slow pages
+
+One page needs one or more answers from MongoDB. Compare the results of the
+[speed check](#run-a-speed-check):
+
+- **MongoDB answers slowly too:** see [database distance](#database-distance).
+- **MongoDB answers fast, but a folder or a search is slow:** MongoDB has too little
+  memory for the size of the drive, or its server is busy. Give it more memory.
+- **Every part is slow and the reaction time is high:** the CPU is busy. Look at
+  **Performance → Overview** for the work that runs.
+
+## Slow connection to the server
+
+These results depend on the place from which you open TGDrive:
+
+1. Repeat the check from another network, for example a phone without Wi-Fi.
+2. If only one network is slow, the cause is there and not in TGDrive.
+3. If all are slow, compare with the upload speed that your server's provider promises.
+   Then check the [reverse proxy](operations.md#http-delivery-and-proxy-configuration).
 
 ## What a server upgrade changes
 

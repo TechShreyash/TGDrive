@@ -465,6 +465,7 @@ database, [open it with its original key](backup-recovery.md#upgrade-or-restore-
 
 | Symptom | Check |
 | --- | --- |
+| TGDrive is slow | Run a [speed check](performance-tuning.md#run-a-speed-check). It names the slowest part. |
 | Every page is slow | Measure the [distance to MongoDB](performance-tuning.md#database-distance). |
 | MongoDB cannot connect | URI/password, Atlas Network Access, cluster availability and permissions |
 | Startup exits; website unavailable | Correct MongoDB configuration, authentication, network access and replica-set transaction support. A pristine database initializes automatically; existing or incomplete state requires recovery. See [setup](setup.md). |

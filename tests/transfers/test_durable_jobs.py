@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import threading
 import weakref
 from types import SimpleNamespace
 from typing import cast
@@ -15,6 +16,7 @@ from tests.support.mongo_fixtures import reopen_store
 from tests.support.transfer_fixtures import Telegram, manager_for, registry_for
 from tests.support.transfer_fixtures import mongo_backend as mongo_backend
 from tgdrive.core.errors import NotFoundError, ValidationError
+from tgdrive.storage import catalog_common, catalog_deletions
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.transfers.manager import PartialDeletionError, TransferError
@@ -259,7 +261,7 @@ async def test_failed_delete_retries_as_catalog_removal_after_restart(
     manager.store.fail_deletion(intent["id"], "MessageDeleteForbiddenError")
     finish = manager.store.finish_deletion
 
-    def database_unavailable(_intent_id):
+    def database_unavailable(_intent_id, **_options):
         raise RuntimeError("database write failed")
 
     monkeypatch.setattr(manager.store, "finish_deletion", database_unavailable)
@@ -291,6 +293,71 @@ async def test_failed_delete_retries_as_catalog_removal_after_restart(
     recovered.registry.close()
     recovered.store.close()
     await pool.stop()
+
+
+async def test_a_large_deletion_shows_progress_and_stops_with_the_server(
+    tmp_path, monkeypatch
+):
+    """Shutdown waits for one batch only; the next start removes the rest."""
+    monkeypatch.setattr(catalog_common, "BATCH_SIZE", 2)
+    monkeypatch.setattr(catalog_deletions, "LISTED_AT_ONCE", 2)
+    pool = ClientPool([Telegram()])
+    manager = manager_for(tmp_path, pool)
+    folder = "/" + manager.store.create_folder("/", "Large")["id"]
+    for number in range(1, 10):
+        manager.store.add_file(folder, f"{number}.bin", number, 1)
+    small = "/" + manager.store.create_folder("/", "Small")["id"]
+    manager.store.set_trashed_many([folder, small], True)
+    finish = manager.store.finish_deletion
+    reached, released = threading.Event(), threading.Event()
+
+    def finishing(intent_id, *, report, **options):
+        def reporting(removed, items):
+            report(removed, items)
+            if removed == 4:
+                reached.set()
+                assert released.wait(5)
+
+        return finish(intent_id, report=reporting, **options)
+
+    monkeypatch.setattr(manager.store, "finish_deletion", finishing)
+    [large] = await manager.start_deletions([folder])
+    assert await asyncio.to_thread(reached.wait, 5)
+    row = large.as_dict()
+    assert (row["current"], row["total"]) == (4, 9)
+    assert row["percentage"] == pytest.approx(100 * 4 / 9)
+    # Small items do not wait for the large folder.
+    [quick] = await manager.start_deletions([small])
+    assert quick.task is not None
+    await asyncio.wait_for(asyncio.shield(quick.task), 5)
+    assert quick.status is TransferStatus.COMPLETED
+
+    closing = asyncio.create_task(manager.close())
+    await asyncio.sleep(0.05)
+    assert not closing.done()
+    released.set()
+    await closing
+    assert manager.store.db.nodes.count_documents({"kind": "file"}) == 3
+    assert manager.store.list_trash() == {}
+    manager.registry.close()
+    manager.store.close()
+
+    recovered = manager_for(
+        tmp_path,
+        pool,
+        store=reopen_store(tmp_path / "drive"),
+        registry=registry_for(tmp_path / "jobs"),
+    )
+    await recovered.recover()
+    resumed = recovered.registry.get(large.id)
+    assert resumed.task is not None
+    await resumed.task
+    assert resumed.status is TransferStatus.COMPLETED
+    assert recovered.store.db.nodes.count_documents({}) == 1
+    assert recovered.store.statistics()["trashed_files"] == 0
+    await recovered.close()
+    recovered.registry.close()
+    recovered.store.close()
 
 
 @pytest.mark.parametrize("legacy_interrupted_error", [False, True])

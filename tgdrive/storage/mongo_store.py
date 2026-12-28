@@ -37,6 +37,7 @@ from tgdrive.storage.catalog_listings import (
 from tgdrive.storage.catalog_progress import CatalogProgressDomain
 from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.catalog_shares import CatalogShareDomain
+from tgdrive.storage.catalog_totals import CatalogTotals
 from tgdrive.storage.catalog_tree import _UNSET as _PREVIEW_UNSET
 from tgdrive.storage.catalog_tree import CatalogTreeDomain
 from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend
@@ -78,6 +79,10 @@ class MongoStore:
         self._deletions = CatalogDeletionDomain(
             self._catalog_session, self._graph, self._tree
         )
+        self._totals = CatalogTotals(self._catalog_session)
+        self._catalog_session.totals_incomplete = self._totals.recount_soon
+        if metadata.get("totals_pending"):
+            self._totals.recount_soon()
 
     @staticmethod
     def _open_catalog(backend: MongoBackend) -> dict[str, Any]:
@@ -109,6 +114,7 @@ class MongoStore:
         if metadata.get("node_fields_version", 0) < 2:
             catalog_schema.backfill_natural_names(backend)
         catalog_schema.ensure_indexes(backend)
+        catalog_schema.drop_stale_requests(backend, metadata)
         if metadata.get("totals_version", 0) < catalog_schema.TOTALS_VERSION:
             catalog_schema.repair_totals(backend)
         return backend.db.catalog.find_one({"_id": "catalog"}) or metadata
@@ -151,6 +157,7 @@ class MongoStore:
         except DatabaseUnavailable:
             logger.warning("Could not save the last shared link opens")
         finally:
+            self._totals.close()
             self._catalog_session.close()
 
     # --------------------------------------------------------- transactions
@@ -696,11 +703,9 @@ class MongoStore:
     def fail_deletion(self, intent_id, error):
         return self._deletions.fail_deletion(intent_id, error)
 
-    def finish_deletion(self, intent_id, *, return_messages=True):
+    def finish_deletion(self, intent_id, **options):
         """Forget a trashed subtree while retaining its Telegram documents."""
-        return self._deletions.finish_deletion(
-            intent_id, return_messages=return_messages
-        )
+        return self._deletions.finish_deletion(intent_id, **options)
 
     # ------------------------------------------------------ export / stats
 
@@ -721,6 +726,7 @@ class MongoStore:
         return self.backend.transaction(read)
 
     def statistics(self):
+        """Drive totals; after a very large change they follow within seconds."""
         metadata = (
             self._catalog_session.find_one("catalog", {"_id": "catalog"})
             if self._session is not None
@@ -728,7 +734,8 @@ class MongoStore:
         )
         if metadata is None:
             raise CorruptStoreError("MongoDB catalog metadata is missing")
-        return {name: metadata.get(name, 0) for name in COUNTER_FIELDS}
+        # Part of an uncounted folder can already be gone from Trash.
+        return {name: max(0, metadata.get(name, 0)) for name in COUNTER_FIELDS}
 
     def add_file(
         self,

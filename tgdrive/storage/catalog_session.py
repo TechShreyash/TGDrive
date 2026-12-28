@@ -73,6 +73,8 @@ class CatalogSession:
         self._local = threading.local()
         self._closed = False
         self._unconfirmed = 0
+        # Called when a saved change was too large to count; see catalog_totals.
+        self.totals_incomplete: Callable[[], object] = lambda: None
         # Stores opened on the same connection see each other's changes.
         self._cache: CatalogCache = (
             getattr(backend, "catalog_cache", None) or CatalogCache()
@@ -205,7 +207,12 @@ class CatalogSession:
             if change.metadata is not None:
                 if change.listed:
                     self._cache.listing_revision = change.metadata["revision"]
-                self._metadata = change.metadata
+                self._publish(change.metadata)
+
+    def _publish(self, metadata: dict[str, Any]) -> None:
+        self._metadata = metadata
+        if metadata.get("totals_pending"):
+            self.totals_incomplete()
 
     def _outcome_unknown(self, change: _Change) -> None:
         """Stop trusting local state until MongoDB shows what was saved."""
@@ -254,7 +261,7 @@ class CatalogSession:
                 # Only this process raises the revision, once per change.
                 unknown.saved = metadata["revision"] >= unknown.metadata["revision"]
             self._cache.reset(metadata["revision"])
-            self._metadata = metadata
+            self._publish(metadata)
             self.backend.catalog_unsettled = None
 
     def _settled(self, change: _Change, deadline: float) -> bool | None:
@@ -408,8 +415,10 @@ class CatalogSession:
         change = self._pending
         assert change is not None
         increments = {"revision": revisions, "backed_up_revision": revisions}
-        if change.metadata is None:
-            increments["generation"] = 1  # Once per committing transaction.
+        if change.metadata is None and revisions:
+            increments["generation"] = 1  # Once per transaction.
+        if (change.metadata or self._metadata).get("deletion_requests"):
+            increments["deletion_requests_revision"] = revisions
         increments.update({name: value for name, value in counters.items() if value})
         return increments
 
@@ -433,7 +442,36 @@ class CatalogSession:
         if change.metadata is None:
             raise CorruptStoreError("MongoDB catalog metadata is missing")
 
+    def change_requests(self, update: dict[str, Any]) -> None:
+        """Change ``deletion_requests`` in this transaction, after its ``bump``.
+
+        The revision beside them stays equal to the catalog's. If it differs, an
+        older version, which does not know the requests, has changed something.
+        """
+        change = self._pending
+        assert change is not None and change.metadata is not None
+        change.note("deletions", None, listed=True)
+        stamp = {"deletion_requests_revision": change.metadata["revision"]}
+        change.metadata = self.db.catalog.find_one_and_update(
+            {"_id": "catalog"},
+            update | {"$set": update.get("$set", {}) | stamp},
+            session=self.session,
+            return_document=True,
+        )
+
     # --------------------------------------------------------------- reads
+
+    @property
+    def deletion_requests(self) -> dict[str, dict[str, Any]]:
+        """Accepted deletions whose messages are not listed yet, by their ID."""
+        change = self._pending
+        metadata = (
+            self.current_metadata()
+            if change is None
+            # Nobody else can have changed the catalog document.
+            else change.metadata or self._metadata
+        )
+        return metadata.get("deletion_requests") or {}
 
     def current_metadata(self) -> dict[str, Any]:
         metadata = (

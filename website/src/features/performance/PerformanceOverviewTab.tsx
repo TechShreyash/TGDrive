@@ -13,6 +13,7 @@ import PerformanceOverview, {
     NetworkMeasurementHelp,
     NetworkReadings,
 } from "./PerformanceOverview";
+import SpeedCheck from "./SpeedCheck";
 import {
     performanceApi,
     resourceBytes as formatBytes,
@@ -49,6 +50,7 @@ export default function PerformanceOverviewTab({
     current,
     snapshotCurrent,
     active,
+    demoMode,
     resourcesCurrent,
     diagnosisCurrent,
     drive,
@@ -60,6 +62,8 @@ export default function PerformanceOverviewTab({
     snapshotCurrent: boolean;
     /** Whether this tab is selected. Its charts are not refreshed otherwise. */
     active: boolean;
+    /** Visitors of a public demo cannot run the speed check. */
+    demoMode: boolean;
     resourcesCurrent: boolean;
     diagnosisCurrent: boolean;
     drive?: PerformanceSnapshot["drive"];
@@ -563,6 +567,7 @@ export default function PerformanceOverviewTab({
                     </p>
                 </section>
             )}
+            {!demoMode && <SpeedCheck active={active} />}
         </TabsPanel>
     );
 }
