@@ -1127,10 +1127,7 @@ def test_performance_explains_unverified_headroom_and_background_waits(server, d
     snapshot["management_stats"]["disk_capacity"] = storage["cache"]
     snapshot["database"] = None
     snapshot["tuning"]["background"] = {"active": 1, "limit": 1, "waiting": 2}
-    page.route(
-        "**/api/v1/performance",
-        lambda route: route.fulfill(json=snapshot),
-    )
+    page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
     waits = page.get_by_role("region", name="Current waits")
     expect(waits).to_contain_text("2 jobs waiting for a turn")

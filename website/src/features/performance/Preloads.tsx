@@ -709,14 +709,16 @@ export default function Preloads({
                                     })}
                                 </ul>
                             </>
-                        ) : unlistedJobs.length ? null : (
+                        ) : (
                             <div className="preload-empty">
                                 <p>No cache entries yet</p>
-                                <span>
-                                    In My Files, choose{" "}
-                                    <strong>Preload file</strong> from a file’s
-                                    menu.
-                                </span>
+                                {!unlistedJobs.length && (
+                                    <span>
+                                        In My Files, choose{" "}
+                                        <strong>Preload file</strong> from a
+                                        file’s menu.
+                                    </span>
+                                )}
                             </div>
                         )}
                         {!!files.length && !visibleFiles.length && (
