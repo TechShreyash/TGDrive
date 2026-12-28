@@ -140,18 +140,29 @@ files-per-tier estimate ([MongoDB setup](setup.md#1-prepare-mongodb)).
 
 | Query | How MongoDB answers it |
 | --- | --- |
-| Folder page | Index on parent, trash state and the sort field |
+| Folder page | Index on parent, trash state and the sort field. A jump skips over index entries from the nearer end and reads only the items of its page; with a type filter sorted by size or date it also reads the items it skips |
 | Sorted Starred or Trash page | Partial index on the listing flag, item kind and selected sort. The first page and continuation use the same order. |
 | Duplicate name | Unique index on parent and case-folded name |
 | Location, breadcrumbs, share scope, Trash state | One `$graphLookup` up the parent chain |
-| Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 deterministic candidates ranked |
-| Drive totals | Counters updated inside each write transaction. The first start of a version that counts differently counts them once again |
+| Search | Indexed word-start tokens; ancestry resolved in one batched `$graphLookup`; at most 1,000 matches ranked. They are the first ones in the index, so a common word costs no more than a rare one. If there are more, names that start with the query are added from an index on names |
+| Drive totals | Counters updated inside each write transaction; after trashing or restoring more than 5,000 items at once they follow within seconds. The first start of a version that counts differently counts them once again |
 | Old deletions, folder preparations, expired links | TTL indexes remove them after 7 or 30 days |
 
 Trashing or restoring a folder updates that one document; items inside are
-hidden through it. Trashing also revokes links in the subtree. MongoDB uses
-the linked-node index in batches when the drive has many share links.
-Permanent deletion walks the subtree in batches. A selection is checked, named and
+hidden through it. Trashing also revokes links in the subtree, found from the list
+of links or, for a drive with many links and a small folder, from the folder.
+
+The time this takes does not depend on the folder's size. The transaction counts at
+most 5,000 items for the totals. With more it only raises `totals_pending` in the
+catalog document. A background thread (`storage/catalog_totals.py`) then counts the
+drive from the indexes in one snapshot and adds what is missing. Changes counted in
+the meantime are steps too, so the totals end exact; another large change repeats
+the count. The mark survives a restart. An older version ignores it, and its totals
+lack that folder until this version counts again. Only the owner's statistics use
+the totals.
+
+Permanent deletion is [accepted at once and removes the subtree in
+batches](#permanent-deletion-intents). A selection is checked, named and
 saved as one set, so its size does not change the number of database requests.
 
 The process remembers folders, recently used file records and the list of pending
@@ -849,24 +860,45 @@ canonical contract.
 ### Permanent deletion intents
 
 Permanent deletion forgets the selected Trash subtree and retains its original
-Telegram documents. Small and older intents keep their
-inline message lists. Larger intents use companion rows covering up to 512
-distinct IDs each, including multipart pieces and posters. Preparing those rows
-and publishing the intent are one fenced transaction. A retry resumes the
-committed intent. Partial confirmations can update individual companion rows
-without replacing the full manifest.
+Telegram documents. One short transaction accepts it: it saves the intent and
+revokes the links. From then on the item is hidden and cannot be restored, moved or
+changed.
 
-Recovery snapshots validate companion rows against their parent intent and the
-retained subtree. Same-channel and independent restore continue to discard
-source deletion intents before replacing the destination catalog. Small subtrees
-are removed in a single transaction with the completion marker. For larger
-subtrees, a disposable local plan orders descendants before their parents. Each
-MongoDB transaction removes a bounded batch, expires its linked upload records,
-and updates the trash totals and remaining manifest together. A document leaves
-the manifest when its last reference in the subtree is removed. The pending root
-stays hidden while batches commit, and every committed state remains valid for
-backup. After interruption, retry rebuilds the plan from the remaining catalog.
-The final transaction removes the root and marks the intent complete.
+A selection with at most 1,000 items below its folders also lists its Telegram
+messages in that transaction and saves the intent in `deletions`. Lists of more than
+512 messages use companion rows covering up to 512 distinct IDs each. A subtree of at
+most 1,000 items is removed in a single transaction with the completion marker.
+
+With more items the intent first waits in `deletion_requests` in the catalog document,
+with `message_count: 0`, and its job lists the messages. (With 1,000 requests waiting,
+all messages are listed at once again, so that document stays small.) The job does
+this:
+
+1. It writes a disposable local plan of the subtree. The pending intent keeps the
+   subtree as it is.
+2. One transaction moves the intent to `deletions` together with its whole message
+   list, about 2,000 rows for a million messages. Nothing is removed before that.
+3. Each transaction removes up to 1,000 items, descendants before their parents,
+   expires their upload records and updates the trash totals and the list together.
+   A document leaves the list when its last reference in the subtree is removed.
+   Between batches, other changes get their turn.
+4. The last transaction removes the root and marks the intent complete.
+
+The job can stop between any two transactions. Shutdown waits for the current one
+only. A restart or retry makes a new plan from what is left. As soon as a part is
+gone, the intent says so, and neither a failed job nor a lost job record can show
+the item again. Large folders are removed one after another.
+
+Every saved state is valid for a backup and is checked against the retained subtree.
+An older version opens the drive in each of them. It continues a removal that is
+listed. It does not know requests: for it the whole item is in Trash and can be
+restored or deleted again. `deletion_requests_revision` rises together with the
+catalog revision. If the two differ at startup, an older version has changed
+something, so the requests are dropped and the items stay in Trash.
+
+A restore does not keep deletion records, because its channel can number the messages
+differently. It turns each pending deletion of the backup into a request, and the
+restored drive finishes it. A failed deletion is an ordinary item in Trash again.
 
 ### Finished history
 

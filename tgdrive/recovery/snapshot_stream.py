@@ -9,7 +9,7 @@ import secrets
 import stat
 import tempfile
 import zlib
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from itertools import batched, islice
 from pathlib import Path
@@ -40,6 +40,7 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
+from tgdrive.storage.deletion_batches import continued_deletions
 
 # Each write also measures the free space and asks whether to stop.
 IO_CHUNK_BYTES = 1024 * 1024
@@ -397,7 +398,10 @@ def write_staged_json(
     def moved(name, rows):
         for row in rows:
             if name == "catalog" and rebased:
-                row["storage_channel_id"] = target_channel or node_channel
+                channel = target_channel or node_channel
+                with closing(staged.records("deletions")) as pending:
+                    row |= continued_deletions(row, pending, channel)
+                row["storage_channel_id"] = channel
                 row["backed_up_revision"] = row["revision"]
                 row.pop("replica_activation_id", None)
             if name == "nodes" and mapping is not None:

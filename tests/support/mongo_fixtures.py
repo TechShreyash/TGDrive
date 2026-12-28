@@ -335,12 +335,28 @@ class Collection:
                 spec = stage["$unionWith"]
                 rows += self.database[spec["coll"]].aggregate(spec["pipeline"])
             elif "$group" in stage:
-                spec = stage["$group"]
-                key = spec["_id"].removeprefix("$")
+                spec = dict(stage["$group"])
+                key = spec.pop("_id")
+
+                def read(row, value):
+                    if isinstance(value, dict):
+                        return {k: read(row, v) for k, v in value.items()}
+                    if isinstance(value, str):
+                        return row.get(value.removeprefix("$"))
+                    return value
+
                 grouped = {}
                 for row in rows:
-                    grouped[row.get(key)] = grouped.get(row.get(key), 0) + 1
-                rows = [{"_id": value, "n": count} for value, count in grouped.items()]
+                    identity = read(row, key)
+                    total = grouped.setdefault(
+                        repr(identity), {"_id": identity, **dict.fromkeys(spec, 0)}
+                    )
+                    for name, accumulator in spec.items():
+                        ((operator, value),) = accumulator.items()
+                        if operator != "$sum":
+                            raise AssertionError(f"Unsupported sum: {operator}")
+                        total[name] += read(row, value) or 0
+                rows = list(grouped.values())
             elif "$project" in stage:
                 rows = [_project(row, stage["$project"]) for row in rows]
             else:
