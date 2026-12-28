@@ -72,8 +72,9 @@ def write_assets(page: Page) -> None:
         ("apple-touch-icon.png", 180),
     ):
         save(name, render(page, "tgdrive-icon.svg", size, size, canvas=(size, size)))
+    # Search results crop this image to its middle square, so the logo fits there.
     logo = render(
-        page, "tgdrive-logo.svg", 980, round(980 * LOGO_RATIO), canvas=(1200, 630)
+        page, "tgdrive-logo.svg", 560, round(560 * LOGO_RATIO), canvas=(1200, 630)
     )
     save("social-preview.png", logo)
 
