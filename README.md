@@ -15,7 +15,7 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 [**Try the demo**](https://tgdrive.nexgenbots.us/) · [**Install TGDrive**](docs/setup.md) · [**Read the docs**](docs/README.md)
 
 [![Latest release](https://img.shields.io/github/v/release/TechShreyash/TGDrive)](https://github.com/TechShreyash/TGDrive/releases/latest)
-[![CI](https://github.com/TechShreyash/TGDrive/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TechShreyash/TGDrive/actions/workflows/ci.yml)
+[![CI](https://github.com/TechShreyash/TGDrive/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/TechShreyash/TGDrive/actions/workflows/ci.yml?query=branch%3Adev)
 [![License](https://img.shields.io/github/license/TechShreyash/TGDrive)](LICENSE)
 
 </div>
