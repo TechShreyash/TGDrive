@@ -330,6 +330,15 @@ def test_tools_and_settings_collapses_during_file_browsing(
         drawer()
         expect(toggle).to_have_attribute("aria-expanded", "false")
 
+        # Opened by hand on one page, it stays closed when that page is opened again.
+        toggle.press("Enter")
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        for label in ("Transfers", "My Files"):
+            navigation.get_by_role("link", name=label, exact=True).click()
+            expect(page.get_by_role("heading", name=label, exact=True)).to_be_visible()
+            drawer()
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+
 
 @pytest.mark.parametrize("width,height", [(1280, 420), (1536, 695)])
 def test_desktop_sidebar_scrolls_links_and_footer_with_brand_pinned(

@@ -654,6 +654,10 @@ export default function AppShell({
         view: View;
         expanded: boolean;
     }>();
+    // Opening or closing the group by hand counts until the page changes. Otherwise
+    // it would open by itself when somebody returns to that page later.
+    if (toolsOverride && toolsOverride.view !== view)
+        setToolsOverride(undefined);
     const toolsExpanded =
         toolsOverride?.view === view
             ? toolsOverride.expanded
