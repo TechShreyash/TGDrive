@@ -29,7 +29,7 @@ raising limits just to fill a meter can add contention and speculative reads.
    waiting/uploading or publishing. A full device bar still needs server confirmation.
 2. Open **Performance → Overview** while the
    problem is happening. Read **Transfer activity** and **Current waits**,
-   then use **Charts and history** for the server network and time ranges.
+   then use **History** for the server network and time ranges.
    Use **Accounts** for queues and cooldowns. Compare the same interval. Missing
    samples are not zero activity.
 3. Open the same file again. A slow first access followed by a fast cached repeat
@@ -86,13 +86,13 @@ appear separately from a reading with no observed waits.
 Temporary upload storage shows the staging budget and sampled reservations.
 Live readings update every five seconds while Performance is visible. Expired
 live values show **Unavailable**, including while a refresh is pending. You can
-inspect timestamped chart history when live readings are delayed or unavailable. Upload space updates while Server
-resources is open. Returning to the page requests a fresh reading.
+inspect timestamped chart history when live readings are delayed or unavailable.
+Returning to the page requests a fresh reading.
 **TGDrive library**, above the Overview charts, shows file and folder counts,
 the stored size in Telegram, and Trash totals. The catalog inventory has its
 own sample. Open Trash to review deleted items.
-**Tuning** shows applied rules, links to the relevant settings, and
-**All-time totals** when recorded history is available.
+**All-time totals** appear below the charts when recorded history is available.
+**Tuning** shows applied rules and links to the relevant settings.
 Hover or tap a chart to inspect a sample. With keyboard focus on a chart, use Left or Right to step between samples, Home or End to jump and Escape to clear. Rolling history updates every minute while **Overview** is open. A custom range keeps its selected dates.
 Current transfer counts update separately through the live transfer view.
 Memory and cache details, applied limits, and totals appear directly in their
@@ -221,9 +221,9 @@ can receive less than the configured total because a Python share is reserved.
 
 ## Find the bottleneck
 
-An observed queue, cooldown, disk-admission refusal or stream-memory wait
-identifies work that is waiting. CPU or memory pressure is only a likely cause
-when sustained during relevant activity; one high sample is insufficient.
+An observed queue, cooldown or stream-memory wait on **Performance**, or a storage
+wait in **Transfers**, identifies work that is waiting. CPU or memory pressure is
+only a likely cause when sustained during relevant activity; one high sample is insufficient.
 Several constraints can coexist. HTTP delivery backpressure means the response
 cannot advance freely, but does not locate the cause at the viewer. Low
 throughput alone cannot distinguish Telegram, its network route, server egress
