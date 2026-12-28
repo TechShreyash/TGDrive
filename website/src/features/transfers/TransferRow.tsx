@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, useState } from "react";
+import {
+    memo,
+    useEffect,
+    useId,
+    useLayoutEffect,
+    useRef,
+    useState,
+} from "react";
 import {
     AlertCircle,
     Archive,
@@ -15,7 +22,11 @@ import {
     X,
 } from "lucide-react";
 import { Spinner } from "../../shared/components";
-import { formatByteProgress, formatBytes } from "../../shared/types";
+import {
+    formatByteProgress,
+    formatBytes,
+    getTimezone,
+} from "../../shared/types";
 import { formatProgressPercent } from "./progress";
 import TorrentFilePicker from "./TorrentFilePicker";
 import { TransferMetrics } from "./TransferMetrics";
@@ -33,7 +44,11 @@ import {
     ArchivePasswordRetryModal,
     BotIntakeReviewModal,
 } from "./TransferRowModals";
-import { botCleanupPending, uploadRestartFailed } from "./transferTasks";
+import {
+    botCleanupPending,
+    transferStatus,
+    uploadRestartFailed,
+} from "./transferTasks";
 import { transfers, type Transfer } from "./transfers";
 
 function TransferFilename({ name }: { name: string }) {
@@ -92,17 +107,7 @@ function TransferFilename({ name }: { name: string }) {
     );
 }
 
-export function TransferRow({
-    item,
-    now,
-    showTimestamp = false,
-    compactChild = false,
-    deviceStage = false,
-    groupLocation,
-    onLocate,
-    run,
-    onChooseFile,
-}: {
+interface TransferRowProps {
     compactChild?: boolean;
     deviceStage?: boolean;
     groupLocation?: string;
@@ -112,7 +117,69 @@ export function TransferRow({
     showTimestamp?: boolean;
     run: (task: Promise<unknown>) => void;
     onChooseFile: (key: string) => void;
-}) {
+}
+
+/**
+ * Everything that a row shows. The store changes its items in place, so the
+ * object itself does not tell whether its row has to be drawn again.
+ */
+export function rowVersion({
+    item,
+    now,
+    onLocate,
+    ...options
+}: Omit<TransferRowProps, "run" | "onChooseFile">): string {
+    // Finished and queued rows do not follow the clock, unless they count down.
+    const followsClock = item.retryAt || transferStatus(item) === "running";
+    return JSON.stringify([
+        item,
+        followsClock ? now : 0,
+        transfers.isPending("retry", item.key),
+        transfers.isPending("cancel", item.key),
+        Boolean(onLocate),
+        getTimezone(),
+        options,
+    ]);
+}
+
+/** Draws a row again only after a change, however often the list is updated. */
+export function TransferRow(props: TransferRowProps) {
+    const latest = useRef(props);
+    useLayoutEffect(() => {
+        latest.current = props;
+    });
+    const [actions] = useState(() => ({
+        run: (task: Promise<unknown>) => latest.current.run(task),
+        onChooseFile: (key: string) => latest.current.onChooseFile(key),
+        onLocate: (item: Transfer) => latest.current.onLocate?.(item),
+    }));
+    return (
+        <DrawnRow
+            {...props}
+            {...actions}
+            onLocate={props.onLocate && actions.onLocate}
+            version={rowVersion(props)}
+        />
+    );
+}
+
+const DrawnRow = memo(
+    TransferRowContent,
+    (before, after) =>
+        before.item === after.item && before.version === after.version,
+);
+
+function TransferRowContent({
+    item,
+    now,
+    showTimestamp = false,
+    compactChild = false,
+    deviceStage = false,
+    groupLocation,
+    onLocate,
+    run,
+    onChooseFile,
+}: TransferRowProps & { version: string }) {
     const [reviewOpen, setReviewOpen] = useState(false);
     const [retryPassword, setRetryPassword] = useState<string | null>(null);
     const [retryNewPassword, setRetryNewPassword] = useState("");
@@ -344,6 +411,9 @@ function RowStatus({
                     {working && !row.received && <Spinner />}
                     {row.phase}
                 </span>
+            )}
+            {row.fileCounts && (
+                <span className="transfer-file-counts">{row.fileCounts}</span>
             )}
             {row.sourceWaiting && (
                 <span className="transfer-source-wait">

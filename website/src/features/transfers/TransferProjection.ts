@@ -25,6 +25,7 @@ import {
     folderUploadLocationLabel,
     isArchiveTransfer,
     isServerImport,
+    keepsSomeFiles,
     transferInterruptionHelp,
     transferStatus,
     uploadRestartFailed,
@@ -571,6 +572,22 @@ export function projectTransferMetrics(item: Transfer, now: number) {
     };
 }
 
+/** What an extraction saved when it stopped early, and what it left out. */
+export function archiveFileCounts(item: Transfer): string {
+    if (workspaceKindOf(item) !== "extract" || !item.archiveFiles) return "";
+    const { saved, total, skipped = {} } = item.archiveFiles;
+    const left = Object.values(skipped).reduce((sum, count) => sum + count, 0);
+    const stopped = ["error", "cancelling", "cancelled"].includes(item.state);
+    return [
+        stopped && total
+            ? `${saved} of ${total} ${total === 1 ? "file" : "files"} saved`
+            : "",
+        left ? left + " skipped" : "",
+    ]
+        .filter(Boolean)
+        .join(" · ");
+}
+
 export function projectTransferRow(
     item: Transfer,
     now: number,
@@ -625,7 +642,7 @@ export function projectTransferRow(
           ? relativeDirectory
           : item.relativePath;
     const folder =
-        item.state !== "cancelled" && displayLocation
+        (item.state !== "cancelled" || keepsSomeFiles(item)) && displayLocation
             ? {
                   label: displayLocation,
                   title:
@@ -652,7 +669,7 @@ export function projectTransferRow(
         canCancel: canCancelRow(item),
         canLocate:
             options.hasOnLocate &&
-            item.state === "completed" &&
+            (item.state === "completed" || keepsSomeFiles(item)) &&
             item.location?.available !== false,
         canPromptForRetryPassword,
         needsOriginal: canChooseOriginal(item),
@@ -660,6 +677,7 @@ export function projectTransferRow(
         interruptionHelp: transferInterruptionHelp(item),
         folder,
         phase,
+        fileCounts: archiveFileCounts(item),
         waitsToRetry: stage.waitReason === "retry_backoff",
         meter,
         waiting: stage.waiting,
@@ -892,15 +910,16 @@ export function projectPanelGroups(
               { key: "completed", label: "Completed" },
               { key: "cancelled", label: "Cancelled" },
           ];
+    const grouped = new Map<string, TransferBatch[]>(
+        categories.map(({ key }) => [key, []]),
+    );
+    for (const batch of sortBatches(batches))
+        (grouped.get(batchCategory(batch)) ?? grouped.get("finished"))?.push(
+            batch,
+        );
     return categories
         .map((category) => {
-            const groupedBatches = sortBatches(
-                batches.filter((batch) =>
-                    category.key === "finished"
-                        ? !["running", "queued"].includes(batchCategory(batch))
-                        : batchCategory(batch) === category.key,
-                ),
-            );
+            const groupedBatches = grouped.get(category.key) ?? [];
             return {
                 ...category,
                 batches: groupedBatches,
@@ -924,21 +943,26 @@ export function jobNeedsBotIntakeCleanup(job: Job): boolean {
     );
 }
 
+export function jobState(job: Job): TransferState {
+    switch (job.status) {
+        case "completed":
+        case "cancelled":
+            return job.status;
+        case "error":
+        case "failed":
+        case "interrupted":
+            return "error";
+        case "cancelling":
+        case "cancel_requested":
+            return "cancelling";
+        default:
+            return "uploading";
+    }
+}
+
 export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
     const folderDestination = job.location?.folder_path || job.destination;
-    const state: TransferState =
-        job.status === "completed"
-            ? "completed"
-            : job.status === "cancelled"
-              ? "cancelled"
-              : job.status === "error" ||
-                  job.status === "failed" ||
-                  job.status === "interrupted"
-                ? "error"
-                : job.status === "cancelling" ||
-                    job.status === "cancel_requested"
-                  ? "cancelling"
-                  : "uploading";
+    const state = jobState(job);
     let phase =
         state === "error"
             ? job.kind === "delete"
@@ -1148,6 +1172,7 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
         archivePasswordRequired: job.archive_password_required,
         pdfPasswordOperation: job.pdf_password_operation,
         torrentChoice: job.torrent_choice,
+        archiveFiles: job.archive_files,
         serverStatus: job.status,
         historyOnly: job.retained === false,
         ...(job.updated_at !== undefined

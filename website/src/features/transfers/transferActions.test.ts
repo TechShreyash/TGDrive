@@ -135,3 +135,76 @@ it("allows another try after a refused action", async () => {
     await manager.retry(key);
     expect(retryJob).toHaveBeenCalledTimes(2);
 });
+
+it("sends only the new files of a second Cancel All", async () => {
+    const { answer, release } = held();
+    const sent: string[] = [];
+    const manager = await managerWith(
+        [job("a", "running"), job("b", "running")],
+        {
+            cancelTransfers: async (ids: string[]) => {
+                sent.push(...ids);
+                await answer;
+                return {
+                    results: ids.map((id) => ({
+                        id,
+                        status: 200,
+                        job: job(id, "cancelled"),
+                    })),
+                };
+            },
+        },
+    );
+    const first = manager.cancelAll([keyOf(manager, "a")]);
+    const second = manager.cancelAll(
+        ["a", "b"].map((id) => keyOf(manager, id)),
+    );
+    release();
+    await Promise.all([first, second]);
+    expect(sent.sort()).toEqual(["a", "b"]);
+    expect(manager.isPending("cancelAll")).toBe(false);
+});
+
+it("shows progress less often while thousands of files are listed", async () => {
+    let report: ((bytes: number) => void) | undefined;
+    const waiting = new Promise<never>(() => {});
+    const manager = new TransferManager({
+        api: createTestTransferApi({
+            jobs: async () => ({
+                jobs: Array.from({ length: 4000 }, (_, index) =>
+                    job("job-" + index, "running"),
+                ),
+            }),
+            createUpload: async () => ({
+                id: "upload",
+                offset: 0,
+                total_size: 8,
+                chunk_size: 8,
+                checksums: [],
+            }),
+            uploadHead: async () => ({ offset: 0, length: 8 }),
+        }),
+        sendChunk: (_url, _options, progress) => {
+            report = progress;
+            return waiting;
+        },
+    });
+    manager.setEnabled(true);
+    await vi.waitFor(
+        () => expect(manager.snapshot()).toHaveLength(4000),
+        10_000,
+    );
+    manager.add([new File(["abcdefgh"], "sending.txt")], "/", 10);
+    await vi.waitFor(() => expect(report).toBeDefined());
+    vi.useFakeTimers();
+    const listener = vi.fn();
+    manager.subscribe(listener);
+    report!(3);
+    vi.advanceTimersByTime(300);
+    report!(5);
+    expect(listener).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(200);
+    expect(listener).toHaveBeenCalledOnce();
+    manager.setEnabled(false);
+    vi.useRealTimers();
+});

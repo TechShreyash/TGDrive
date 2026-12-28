@@ -35,7 +35,7 @@ import {
 } from "./cancellationGroup";
 import { sampleProgress, type ProgressSample } from "./progress";
 import { BatchProgressTracker } from "./batchProgress";
-import { summarizeBatches } from "./transferBatches";
+import { summarizeRunning } from "./transferBatches";
 import { sendUploadChunk, type UploadChunkTransport } from "./uploadTransport";
 import {
     INITIAL_DEVICE_UPLOAD_CONCURRENCY,
@@ -57,7 +57,11 @@ import {
     type RefusedLink,
 } from "./importLinks";
 import { JobList } from "./jobList";
-import { fromJob, jobNeedsBotIntakeCleanup } from "./TransferProjection";
+import {
+    fromJob,
+    jobNeedsBotIntakeCleanup,
+    jobState,
+} from "./TransferProjection";
 import {
     lacksFile,
     retainTransferBatches,
@@ -145,12 +149,15 @@ export interface Transfer {
     initiatedHere?: boolean;
     location?: TransferLocation;
     torrentChoice?: { path: string; size: number }[];
+    archiveFiles?: Job["archive_files"];
 }
 // Device receipts have their own slots; Telegram work never holds one.
 export const BROWSER_RECEIVE_CONCURRENCY = MAX_DEVICE_UPLOAD_CONCURRENCY;
 export const BROWSER_RECEIVE_INITIAL_CONCURRENCY =
     INITIAL_DEVICE_UPLOAD_CONCURRENCY;
 const PROGRESS_UPDATE_MS = 250;
+/** Thousands of rows are counted with every update, so show them less often. */
+const ROWS_PER_UPDATE_MS = 10;
 const JOB_POLL_INTERVAL_MS = 1500;
 const HIDDEN_JOB_POLL_INTERVAL_MS = 5000;
 /** One dropped request is routine. Three in a row are worth a notice. */
@@ -537,7 +544,7 @@ export class TransferManager {
         this.progressTimer = undefined;
         const now = Date.now();
         if (this.enabled && !this.admissionPaused)
-            this.batchProgress.observe(summarizeBatches(this.items, now), now);
+            this.batchProgress.observe(summarizeRunning(this.items, now), now);
         else this.batchProgress.clear();
         if (!persist) {
             this.items = [...this.items];
@@ -581,7 +588,10 @@ export class TransferManager {
             if (progressOnly && (item.sentCurrent ?? 0) < item.total)
                 this.progressTimer ??= setTimeout(
                     () => this.publish(false),
-                    PROGRESS_UPDATE_MS,
+                    Math.max(
+                        PROGRESS_UPDATE_MS,
+                        this.items.length / ROWS_PER_UPDATE_MS,
+                    ),
                 );
             else if (together) this.publishTogether(item);
             else this.publish(!progressOnly, [item]);
@@ -1495,17 +1505,21 @@ export class TransferManager {
                     " could not be retried. Check the affected files and try again.",
             );
     }
-    cancelAll(keys?: string[]) {
+    async cancelAll(keys?: string[]) {
         const selected = keys ? new Set(keys) : null;
-        return this.once("cancelAll", "", () =>
-            this.cancelItems(
-                this.items.filter(
-                    (item) =>
-                        this.canStartCancelling(item) &&
-                        (!selected || selected.has(item.key)),
-                ),
-            ),
-        );
+        const pending = this.actions.get("cancelAll:");
+        const work = () => {
+            const items = this.items.filter(
+                (item) =>
+                    this.canStartCancelling(item) &&
+                    (!selected || selected.has(item.key)),
+            );
+            return items.length ? this.cancelItems(items) : Promise.resolve();
+        };
+        // A second selection can name other files. Only those are sent.
+        await (pending
+            ? Promise.all([pending, work()])
+            : this.once("cancelAll", "", work));
     }
     private async poll() {
         if (!this.enabled || this.polling) return;
@@ -1577,7 +1591,7 @@ export class TransferManager {
                     item?.jobId === job.id &&
                     item.jobUpdatedAt === job.updated_at &&
                     item.serverStatus === job.status &&
-                    item.state === fromJob(job).state
+                    item.state === jobState(job)
                 )
                     continue;
                 if (job.history_cleared && !item && !cleanupPending) continue;

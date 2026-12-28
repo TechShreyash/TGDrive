@@ -19,7 +19,10 @@ import { useShareOpen } from "../features/shares/useShareOpen";
 import SharedUnlock from "../features/shares/SharedUnlock";
 import { setTimezone, type DriveItem, type View } from "../shared/types";
 import { transfers, type Transfer } from "../features/transfers/transfers";
-import { transferFolderDestination } from "../features/transfers/transferTasks";
+import {
+    keepsSomeFiles,
+    transferFolderDestination,
+} from "../features/transfers/transferTasks";
 import {
     describeRejectedFiles,
     readDroppedFolder,
@@ -747,7 +750,7 @@ export default function App() {
     };
 
     const locateTransfer = async (item: Transfer, folder = false) => {
-        if (item.state !== "completed") return;
+        if (item.state !== "completed" && !keepsSomeFiles(item)) return;
         try {
             const targetDestination = folder
                 ? transferFolderDestination(item)

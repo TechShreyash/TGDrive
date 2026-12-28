@@ -131,6 +131,15 @@ export function isArchiveTransfer(item: Pick<Transfer, "kind">): boolean {
     );
 }
 
+/** An extraction that stopped early keeps the files it had already saved. */
+export function keepsSomeFiles(item: Transfer): boolean {
+    return (
+        item.kind === "extract" &&
+        (item.state === "error" || item.state === "cancelled") &&
+        (item.archiveFiles?.saved ?? 0) > 0
+    );
+}
+
 /** Match a browser receipt to its server job without replacing its row key. */
 export function transferRecordId(item: Transfer): string {
     return item.jobId ?? item.uploadId ?? item.key;
