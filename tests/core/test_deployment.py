@@ -16,6 +16,7 @@ from typing import Any, cast
 import pytest
 from argon2 import PasswordHasher
 
+from tgdrive.core import sizing
 from tgdrive.core.config import Settings
 from tgdrive.core.deployment import installation_secrets
 from tgdrive.server import main, trusted_proxy_ips
@@ -98,6 +99,39 @@ def test_existing_mongodb_bootstrap_reopens_with_only_database_configuration(
     assert settings.admin_password_hash.get_secret_value() == owner_hash
     assert settings.session_secret.get_secret_value() == bootstrap["SESSION_SECRET"]
     assert not (tmp_path / "deployment-secrets.json").exists()
+
+
+def test_sizes_saved_on_another_server_do_not_come_back(tmp_path, monkeypatch):
+    """The saved copy of the settings may come from a much smaller server."""
+    bootstrap = recovery_configuration(tmp_path, monkeypatch) | {
+        "CACHE_MEMORY_BYTES": 1,
+        "MAX_CONCURRENT_TRANSFERS": 2,
+        "PRELOAD_MAX_JOBS": 1,
+        "TELEGRAM_MAX_QUEUE": 3,
+        "TELEGRAM_REQUEST_LIMIT": 5,
+    }
+    backend = SimpleNamespace(
+        db=SimpleNamespace(
+            settings=SimpleNamespace(find_one=lambda _: {"document": bootstrap})
+        )
+    )
+    monkeypatch.setattr("tgdrive.storage.mongo.configure", lambda *_args: backend)
+    monkeypatch.setattr(
+        "tgdrive.settings.managed_settings.read_document", lambda _: None
+    )
+    settings = Settings(_env_file=None)
+    assert settings.cache_memory_bytes == sizing.current().cache_bytes
+    assert settings.max_concurrent_transfers is None
+    assert settings.preload_max_jobs == sizing.current().preload_jobs
+    assert settings.telegram_max_queue == sizing.current().media_queue
+    # Telegram's limits belong to the accounts, not to the server.
+    assert settings.telegram_request_limit == 5
+    # A value set on this server wins.
+    monkeypatch.setenv("CACHE_MEMORY_BYTES", "12345")
+    monkeypatch.setenv("MAX_CONCURRENT_TRANSFERS", "7")
+    settings = Settings(_env_file=None)
+    assert settings.cache_memory_bytes == 12345
+    assert settings.max_concurrent_transfers == 7
 
 
 def test_new_container_can_generate_keys_before_explicit_initialization(
@@ -203,6 +237,22 @@ def test_mongodb_address_can_come_from_a_file(tmp_path, monkeypatch, caplog):
     assert "MONGODB_URI_FILE" not in settings.model_dump(by_alias=True)
     for text in (repr(settings), str(saved), caplog.text):
         assert "file-password" not in text and str(path) not in text
+
+
+def test_a_new_drive_does_not_save_the_sizes_of_its_server(tmp_path, monkeypatch):
+    """The drive may move to a smaller server or back to an older version."""
+    from tests.support.recovery_fixtures import settings as drive_settings
+    from tgdrive.core import sizing
+    from tgdrive.storage.mongo import bootstrap_values
+
+    saved = []
+    for server in (sizing.Server(1, 512 * 1024**2), sizing.Server(64, 256 * 1024**3)):
+        monkeypatch.setattr(sizing, "_sizes", sizing.choose(server))
+        values = bootstrap_values(drive_settings(tmp_path))
+        values.pop("ADMIN_PASSWORD_HASH")  # Salted again each time.
+        saved.append(values)
+    assert saved[0] == saved[1]
+    assert "PRELOAD_MAX_JOBS" not in saved[0]
 
 
 def test_mongodb_uri_wins_over_the_file(tmp_path, monkeypatch):
@@ -481,6 +531,7 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     environment.pop("TGDRIVE_RESTART_POLICY", None)
     environment.pop("COOKIE_SECURE", None)
     environment.pop("TGDRIVE_MEMORY_LIMIT", None)
+    environment.pop("MONGODB_MEMORY_LIMIT", None)
 
     def config(*files, service="app"):
         arguments = [docker, "compose"]
@@ -508,7 +559,11 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     assert hosted["image"] == "ghcr.io/techshreyash/tgdrive:latest"
     assert hosted["pull_policy"] == "always"
     assert "build" not in hosted
-    assert hosted["mem_limit"] == str(2 * 1024**3)
+    # No limit by default: TGDrive measures the server and sizes itself.
+    assert int(hosted.get("mem_limit", 0)) == 0
+    environment["TGDRIVE_MEMORY_LIMIT"] = "2g"
+    assert config("compose.yaml")["mem_limit"] == str(2 * 1024**3)
+    del environment["TGDRIVE_MEMORY_LIMIT"]
     assert hosted["stop_grace_period"] == "1m30s"
     assert hosted["init"] is True
     environment["TGDRIVE_IMAGE"] = image
@@ -610,6 +665,35 @@ def test_container_health_check_does_not_depend_on_other_services():
     assert "http://127.0.0.1:8000/health/live" in check
     smoke = (root / "scripts/smoke-container.sh").read_text()
     assert "Healthcheck.Test" in smoke and "grep -q /health/live" in smoke
+
+
+@pytest.mark.parametrize(
+    ("server_gib", "limit", "cache"),
+    [
+        (1, "max", "0.250"),
+        (4, "max", "0.250"),
+        (16, "max", "1.000"),
+        (128, "max", "8.000"),
+        (128, str(6 * 1024**3), "1.500"),
+        (4, str(1024**3), "0.250"),
+        (64, None, "4.000"),
+    ],
+)
+def test_bundled_mongodb_cache_follows_the_server(tmp_path, server_gib, limit, cache):
+    compose = (Path(__file__).parents[2] / "compose.mongodb.yaml").read_text()
+    script = compose.split("quarter of a container limit, and at least 256.\n")[1]
+    script = script.split("exec docker-entrypoint.sh")[0].replace("$$", "$")
+    meminfo, maximum = tmp_path / "meminfo", tmp_path / "memory.max"
+    meminfo.write_text(f"MemTotal:       {server_gib * 1024**2} kB\nMemFree: 1 kB\n")
+    if limit is not None:
+        maximum.write_text(limit + "\n")
+    script = script.replace("/proc/meminfo", str(meminfo)).replace(
+        "/sys/fs/cgroup/memory.max", str(maximum)
+    )
+    result = subprocess.run(  # noqa: S603 - the repository's own script
+        ["/bin/bash", "-c", script + 'echo "$cache"'], capture_output=True, text=True
+    )
+    assert (result.stdout.strip(), result.stderr) == (cache, "")
 
 
 def test_older_compose_entry_point_has_the_same_settings():

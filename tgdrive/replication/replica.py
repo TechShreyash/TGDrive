@@ -23,9 +23,12 @@ from tgdrive.recovery.missing_files import FILES_KEPT, READ_BATCH
 from tgdrive.recovery.schedule import (
     LOOK_INTERVAL_SECONDS,
     ChangeSchedule,
+    interval_after,
     retry_seconds,
+    timed,
     timestamp,
 )
+from tgdrive.recovery.stopping import WorkStopped, stop_when, stoppable
 from tgdrive.replication.replica_activation import (
     LEGACY_RECOVERY_RECORD_ACTION,
     LEGACY_RECOVERY_RECORD_CODE,
@@ -47,6 +50,8 @@ HEALTH_CHECK_INTERVAL_SECONDS = 60 * 60
 COPIES_PER_CHECK = 2000
 COPY_CHECK_ROUND_SECONDS = 7 * 24 * 60 * 60
 MISSING_FILES_SHOWN = 20
+# How long Back Up Now waits for this channel before it uses the main one alone.
+REPLY_SECONDS = 60
 _WAITING_PHASES = frozenset(
     {"paused", "disabled", "error", "ready_to_activate", "restart_required"}
 )
@@ -171,6 +176,10 @@ _SAVED_STATE_KEYS = (
 
 
 class ChannelReplica:
+    _closed = False
+    # Processor time that worker threads used for the current backup.
+    _work_seconds = 0.0
+
     def __init__(self, settings, runtime, *, transport_factory=None):
         from tgdrive.replication.replica_transport import (
             ReplicaRequestPacer,
@@ -194,8 +203,14 @@ class ChannelReplica:
         self._operation = asyncio.Lock()
         self.control = asyncio.Lock()
         self._recovery_pin_generation = 0
-        self._closed = False
         self._schedule = ChangeSchedule()
+        # Nothing starts on its own before this moment of the monotonic clock.
+        self._quiet_until = 0.0
+        # Restore points that the owner asked for, and which of these requests the
+        # last snapshot and the last confirmed restore point came after.
+        self._requests = self._captured = self._answered = 0
+        # Set when a restore point is confirmed and after each pass of the loop.
+        self._passed = asyncio.Event()
         # A saved problem may have been fixed while TGDrive was stopped.
         self._retry_saved_error = True
         # Set while MongoDB cannot even store why a backup failed.
@@ -222,8 +237,16 @@ class ChannelReplica:
             self._staged = store
         return store
 
-    def _run_worker(self, function, *args, **kwargs):
-        return _worker(function, *args, **kwargs)
+    def _measured(self, function, *args, **kwargs):
+        """Add the processor time of a worker thread to the current backup's."""
+        result, seconds = timed(function, *args, **kwargs)
+        self._work_seconds += seconds
+        return result
+
+    async def _run_worker(self, function, *args, **kwargs):
+        return await stoppable(
+            _worker(self._measured, function, *args, **kwargs), self._is_closed
+        )
 
     def _runtime_remaining_staging_bytes(self) -> object:
         callback = getattr(
@@ -273,6 +296,7 @@ class ChannelReplica:
         existing = ("config", "job", "restore_point")
         self._check_saved_state()
         self._recovery.clear_lost_recovery()
+        self._staged_store().remove_leftovers()
         saved = self._check_saved_state()
         # An upgrade from 2.0-2.2 runs next and removes journal rows directly.
         self.journal.forget()
@@ -497,22 +521,70 @@ class ChannelReplica:
                 )
                 + "Initial synchronization scheduled.",
             )
+            self._quiet_until = 0.0
             self.start()
         finally:
             await transport.close()
             await _worker(self._discard_staged, previous)
         return await _worker(self.status)
 
-    def start(self):
-        """Run the backup loop, or make it look for work right away."""
+    def start(self, *, after: float = 0.0):
+        """Run the backup loop, or make it look for work right away.
+
+        ``after`` delays what the loop starts on its own, but nothing that the
+        owner asks for and no restore.
+        """
+        if after:
+            self._quiet_until = time.monotonic() + after
         self._wake.set()
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(
                 self._loop(), name="independent-channel-backup"
             )
 
-    async def close(self):
+    async def back_up_now(self) -> bool:
+        """Ask the loop for a new restore point, and wait for it for a while.
+
+        ``False`` means that the backup channel cannot confirm one soon. The loop
+        still makes it as soon as it can.
+        """
+        saved = await _worker(self.journal.get_many, {"config": {}, "status": {}})
+        if not saved["config"].get("enabled"):
+            return False
+        self._requests += 1
+        request, status = self._requests, saved["status"]
+        if (
+            status.get("phase") in _WAITING_PHASES - {"error"}
+            or (status.get("error") or {}).get("retry_at", 0) > time.time()
+        ):
+            return False
+        self._quiet_until, self._retry_saved_error = 0.0, True
+        self._passed.clear()
+        self.start()
+        patience = max(REPLY_SECONDS, 2 * (status.get("work_seconds") or 0))
+        with suppress(TimeoutError):
+            async with asyncio.timeout(patience):
+                while not self._closed:
+                    await self._passed.wait()
+                    self._passed.clear()
+                    if self._answered >= request:
+                        return True
+                    # A pass that began before the request may end first.
+                    status = await _worker(self.journal.get, "status", {})
+                    if status.get("error") or status.get("phase") in _WAITING_PHASES:
+                        return False
+        return self._answered >= request
+
+    def request_stop(self):
+        """End long work within about a second; ``close`` then waits for it."""
         self._closed = True
+        self._wake.set()
+
+    def _is_closed(self) -> bool:
+        return self._closed
+
+    async def close(self):
+        self.request_stop()
         if self._task:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -577,6 +649,7 @@ class ChannelReplica:
                     self.journal.set_many(values)
 
             await _worker(resume_state)
+            self._quiet_until = 0.0
             self.start()
         else:
             raise SettingsProblem("Unknown backup action")
@@ -612,6 +685,8 @@ class ChannelReplica:
                     type(error).__name__,
                     delay,
                 )
+            finally:
+                self._passed.set()
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), timeout=delay)
 
@@ -636,22 +711,20 @@ class ChannelReplica:
                 elif saved["recovery"]:
                     await self._recover_copy(saved["recovery"])
                 else:
-                    await self._sync(saved["config"])
+                    check_only = not await _worker(self._backup_due)
+                    await self._sync(saved["config"], check_only=check_only)
             except asyncio.CancelledError:
                 raise
+            except WorkStopped:
+                # TGDrive is stopping. The next start continues or begins again.
+                return
             except Exception as error:
                 await _worker(self._record_failure, error)
 
     def _due(self) -> bool:
         saved = self.journal.get_many(
-            {
-                "status": {},
-                "config": {},
-                "recovery": None,
-                "activation": None,
-                "job": None,
-            },
-            presence=("activation", "job"),
+            {"status": {}, "config": {}, "recovery": None, "activation": None},
+            presence=("activation",),
         )
         state, error = saved["status"], saved["status"].get("error") or {}
         phase, moment = state.get("phase"), time.time()
@@ -668,23 +741,40 @@ class ChannelReplica:
         store = getattr(self.runtime, "store", None)
         if not saved["config"].get("enabled") or store is None:
             return False
-        if saved["job"] or error or phase != "protected" or state.get("recopy"):
-            return True
+        if time.monotonic() < self._quiet_until:
+            return False
         checked_at = state.get("checked_at", 0)
-        if not 0 <= moment - checked_at < HEALTH_CHECK_INTERVAL_SECONDS:
+        if error or not 0 <= moment - checked_at < HEALTH_CHECK_INTERVAL_SECONDS:
             return True
-        if self._refresh_due(state):
+        return self._backup_due()
+
+    def _backup_due(self) -> bool:
+        """Decide whether a new restore point is due, not only a check of the last."""
+        saved = self.journal.get_many(
+            {"status": {}, "job": None, "restore_point": None},
+            presence=("job", "restore_point"),
+        )
+        state = saved["status"]
+        if (
+            self._requests > self._answered
+            or saved["job"]
+            or not saved["restore_point"]
+            or state.get("recopy")
+            or state.get("phase") not in {"protected", "waiting"}
+            or self._refresh_due(state)
+        ):
             return True
         connections = self.settings.managed_revision
         return self._schedule.due(
-            (store.revision, connections),
+            (self.runtime.store.revision, connections),
             # Restore points from earlier releases did not save the second number.
             (
                 state.get("protected_revision"),
                 state.get("protected_connections", connections),
             ),
             timestamp(state.get("last_success_at")),
-            moment,
+            time.time(),
+            interval_after(state.get("work_seconds") or 0),
         )
 
     def _refresh_due(self, state) -> bool:
@@ -739,9 +829,11 @@ class ChannelReplica:
         detail = (
             str(error) if safe_error else "Backup operation could not be confirmed."
         )
-        # Discovery runs once at startup, so nothing repeats it without the owner.
+        # The search at startup is repeated only after a pause or an outage.
         needs_owner = _needs_owner(error, code) or (
-            startup_discovery and not getattr(error, "retry_after", None)
+            startup_discovery
+            and not getattr(error, "retry_after", None)
+            and not getattr(error, "retryable", False)
         )
         with self.journal.lock:
             saved = self.journal.get_many(
@@ -792,6 +884,22 @@ class ChannelReplica:
         self.report("error", detail[:400])
         return error
 
+    def backup_search_pause(self) -> float | None:
+        """Seconds until the search at startup is tried again, or None if it is over.
+
+        It is over when only the owner can help, or when they chose a backup.
+        """
+        chosen = ("candidate", "recovery", "activation")
+        saved = self.journal.get_many(
+            {"status": {}} | dict.fromkeys(chosen), presence=chosen
+        )
+        error = saved["status"].get("error") or {}
+        if any(saved[name] for name in chosen) or not (
+            error.get("startup_discovery") and error.get("retry_at")
+        ):
+            return None
+        return max(0.0, error["retry_at"] - time.time())
+
     def clear_startup_discovery_failure(self) -> None:
         with self.journal.lock:
             error = self.journal.get("status", {}).get("error")
@@ -811,11 +919,13 @@ class ChannelReplica:
 
         @journalled
         async def perform():
-            result["value"] = await asyncio.to_thread(function, *args, **kwargs)
+            result["value"] = await asyncio.to_thread(
+                self._measured, function, *args, **kwargs
+            )
             return result["value"]
 
         try:
-            return await perform()
+            return await stoppable(perform(), self._is_closed)
         except BaseException:
             if "value" in result:
                 await _worker(self._discard_staged, result["value"])
@@ -868,6 +978,8 @@ class ChannelReplica:
         )
 
     def _is_stopped(self, *, recovery: bool = False) -> bool:
+        if self._closed:
+            return True
         meta = self.journal.metadata(
             ("status", "recovery") if recovery else ("status",)
         )
@@ -880,6 +992,8 @@ class ChannelReplica:
 
     def _stop_requested(self, *, recovery: bool = False) -> bool:
         """Answer from memory only, so a copy can ask before every send."""
+        if self._closed:
+            return True
         status = self.journal.peek("status") or {}
         if status.get("phase") in {"paused", "disabled"}:
             return True
@@ -997,7 +1111,7 @@ class ChannelReplica:
             ciphertext_digest,
             size,
             credentials_digest,
-        ) = await _worker(
+        ) = await self._run_worker(
             self._stage_staged_bundle,
             staged_value,
             credentials,
@@ -1112,9 +1226,15 @@ class ChannelReplica:
                         )
         return ids
 
-    async def _sync(self, config, *, force_check=False, force_snapshot=False):
+    async def _sync(self, config, **options):
+        """Make a restore point, or check the last one. A pause ends it early."""
+        with stop_when(self._stop_requested), suppress(WorkStopped):
+            await self._make_restore_point(config, **options)
+
+    async def _make_restore_point(self, config, *, check_only=False):
         from tgdrive.replication.replica_transport import ReplicaTransportError
 
+        self._work_seconds, earlier_work = 0.0, 0.0
         self._check_resources()
         store = self.runtime.store
         saved = await _worker(
@@ -1137,18 +1257,21 @@ class ChannelReplica:
         current_credentials = await asyncio.to_thread(self._credentials)
         if await self._stopped():
             return
-        check_only = (
-            saved["credentials_digest"] == _credentials_digest(current_credentials)
-            and state.get("protected_revision") == store.revision
-            and bool(point.get("backup_message_id"))
-            and not force_snapshot
+        unchanged = (
+            state.get("protected_revision") == store.revision
+            and self._requests == self._answered
             and not state.get("recopy")
             and not self._refresh_due(state)
         )
+        check_only = (
+            (check_only or unchanged)
+            and saved["credentials_digest"] == _credentials_digest(current_credentials)
+            and bool(point.get("backup_message_id"))
+        )
         if (
             check_only
+            and unchanged
             and not error
-            and not force_check
             and state.get("checked_at", 0) > time.time() - HEALTH_CHECK_INTERVAL_SECONDS
         ):
             confirmed = {"protected_connections": connections}
@@ -1162,6 +1285,7 @@ class ChannelReplica:
         if job is not None:
             # Saved before a restart, so it can hold older connection settings.
             connections = None
+            earlier_work = state.get("work_seconds") or 0
             if "staged" not in job:
                 logger.warning("Clearing obsolete non-staged backup job")
                 await _worker(self.journal.set, "job", None)
@@ -1175,6 +1299,7 @@ class ChannelReplica:
                     job = None
         if job is None:
             connections = self.settings.managed_revision
+            earlier_work, self._captured = 0.0, self._requests
             job = await self._staged_worker(
                 self._capture, outstanding_bytes=self._remaining_staging_bytes()
             )
@@ -1191,7 +1316,9 @@ class ChannelReplica:
                 await _worker(self.journal.set, "job", job)
             finally:
                 await _worker(self._discard_staged, job)
-        await _worker(self.update, phase="syncing", error=None)
+        # Saved now, because a restart continues after this snapshot.
+        work = earlier_work + self._work_seconds
+        await _worker(self.update, phase="syncing", error=None, work_seconds=work)
         transport = self.factory(self.settings, config["token"])
         copy_mapping = None
         try:
@@ -1202,7 +1329,7 @@ class ChannelReplica:
             copy_mapping = await self._copy_staged(transport, job, config["channel"])
             if copy_mapping is None or await self._stopped():
                 return
-            missing = await _worker(self._missing_copies, copy_mapping)
+            missing = await self._run_worker(self._missing_copies, copy_mapping)
             published = await self._publish(
                 transport,
                 self.settings.storage_channel,
@@ -1224,8 +1351,16 @@ class ChannelReplica:
             if published is None:
                 return
             await _worker(
-                self._finish_sync, catalog["revision"], connections, missing["count"]
+                self._finish_sync,
+                catalog["revision"],
+                connections,
+                missing["count"],
+                earlier_work + self._work_seconds,
             )
+            self._answered = self._captured
+            self._passed.set()
+            if self._requests > self._answered:
+                self._wake.set()
             self._request_pacer.reset()
             await _worker(self._discard_staged, job)
             try:
@@ -1238,7 +1373,7 @@ class ChannelReplica:
                 await _worker(copy_mapping.close)
             await transport.close()
 
-    def _finish_sync(self, revision, connections, uncopied):
+    def _finish_sync(self, revision, connections, uncopied, work_seconds):
         message = (
             f"Restore point confirmed in both channels at catalog revision {revision}."
         )
@@ -1260,6 +1395,7 @@ class ChannelReplica:
                         "protected_revision": revision,
                         "protected_connections": connections,
                         "last_success_at": now(),
+                        "work_seconds": round(work_seconds, 1),
                         "current_file": "",
                         "error": None,
                         "failures": 0,
@@ -1383,7 +1519,9 @@ class ChannelReplica:
         )
 
     async def _recover_copy(self, recovery):
-        return await self._recovery.recover_copy(recovery)
+        stopped = partial(self._stop_requested, recovery=True)
+        with stop_when(stopped), suppress(WorkStopped):
+            await self._recovery.recover_copy(recovery)
 
     async def _recover_staged(self, transport, candidate, recovery, target_pin):
         return await self._recovery.recover_staged(

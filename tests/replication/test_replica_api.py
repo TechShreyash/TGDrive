@@ -1,8 +1,10 @@
 """Recovery remains owner-only and reachable when the live catalog is missing."""
 
 import asyncio
+import errno
 import hashlib
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -340,12 +342,72 @@ def test_unconfirmed_pin_reports_discovery_instead_of_running_restore(
         assert status["recovery_only"] is True
         assert status["backup_discovery_unconfirmed"] is True
         assert "Telegram channel could not be checked." in status["error"]["detail"]
-        assert "Check channel access" in status["error"]["action"]
+        assert "Leave TGDrive running" in status["error"]["action"]
+        assert status["error"]["retry_at"] > time.time()
         assert status.get("recovery_candidate") is None
         assert status["total_files"] == status["total_parts"] == 0
         assert runtime.store is None
     discovery.assert_awaited_once()
     initialize.assert_not_called()
+
+
+@pytest.mark.parametrize("answer", [True, False])
+def test_the_search_for_a_backup_continues_after_a_telegram_pause(
+    tmp_path, mongo_backend, monkeypatch, answer
+):
+    from tgdrive.replication import replica as module
+    from tgdrive.replication.replica_transport import ReplicaTransportError
+    from tgdrive.storage import mongo
+
+    monkeypatch.setattr(mongo, "database_is_empty", lambda backend: True)
+    pause = ReplicaTransportError(
+        "Telegram requested a pause.",
+        "REPLICA_FLOOD_WAIT",
+        retry_after=1,
+        retryable=True,
+    )
+    discovery = AsyncMock(side_effect=[pause, pause, answer])
+    monkeypatch.setattr(ChannelReplica, "discover_backup", discovery)
+    # Every wait in this test is over at once.
+    monkeypatch.setattr(
+        module.ChannelReplica,
+        "backup_search_pause",
+        lambda self, original=module.ChannelReplica.backup_search_pause: (
+            None if original(self) is None else 0
+        ),
+    )
+    settings = make_settings(tmp_path)
+    runtime = Runtime(settings)
+    with TestClient(
+        create_app(settings, runtime=runtime), base_url="https://testserver"
+    ) as client:
+        login(client)
+        deadline = time.monotonic() + 5
+        search = runtime._backup_search
+        assert search is not None
+        while discovery.await_count < 3 or not search.done():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        status = client.get("/api/v1/replica").json()
+        assert status["recovery_only"] is True
+        assert status["backup_discovery_unconfirmed"] is not answer
+        if not answer:
+            assert status["error"]["code"] == "REPLICA_NO_BACKUP"
+            assert "Restart TGDrive" in status["error"]["detail"]
+            assert not status["error"]["retry_at"]
+        assert runtime.store is None
+
+
+def test_the_search_for_a_backup_stops_when_the_owner_opened_one(owner):
+    from tgdrive.replication.replica_transport import ReplicaTransportError
+
+    _, _, replica = owner
+    failure = ReplicaTransportError("No answer.", "REPLICA_UNAVAILABLE", retryable=True)
+    replica._record_failure(failure, startup_discovery=True)
+    assert replica.backup_search_pause() > 0
+
+    replica.journal.set("candidate", {"complete": False})
+    assert replica.backup_search_pause() is None
 
 
 def test_channel_backup_recovery_pauses_writes_keeps_healthy_owner_reads(
@@ -920,40 +982,62 @@ def test_recovery_file_download_and_import_are_denied_in_read_only_demo(owner):
     replica.inspect_file.assert_not_awaited()
 
 
+class MainChannel:
+    """The standalone backup, reduced to what the button uses."""
+
+    def __init__(self, runtime, *, error=None):
+        self.runtime, self.error = runtime, error
+        self.saved = 0
+        self.running = None
+
+    ensure_revision = AsyncMock()
+
+    async def snapshot_now(self, store):
+        if self.error:
+            raise self.error
+        self.saved = store.revision
+
+    def protection_status(self, _store):
+        return {"state": "protected"}
+
+    def request_stop(self):
+        pass
+
+    async def stop(self, _store):
+        pass
+
+
+def use_backup_channel(replica, **status):
+    replica.journal.set(
+        "config", {"channel": -100222333444, "token": TOKEN, "enabled": True}
+    )
+    replica.update(phase="protected", **status)
+
+
 def test_back_up_now_uses_one_independent_recovery_checkpoint(owner):
     client, runtime, replica = owner
-    runtime.backup = SimpleNamespace(
-        ensure_revision=AsyncMock(),
-        snapshot_now=AsyncMock(),
-        protection_status=lambda _store: {"state": "protected"},
-    )
-    config = {"channel": -100222333444, "token": TOKEN, "enabled": True}
-    replica.journal.set("config", config)
+    service = runtime.backup = MainChannel(runtime)
+    use_backup_channel(replica)
 
-    async def confirm(_config, *, force_snapshot=False):
-        replica.update(protected_revision=runtime.store.revision)
+    async def confirm(_config, **_options):
+        replica._answered = replica._requests
 
     replica._sync = AsyncMock(side_effect=confirm)
     login(client)
     response = client.post("/api/v1/backup", json={})
     assert response.status_code == 200
-    replica._sync.assert_awaited_once_with(config, force_snapshot=True)
-    runtime.backup.snapshot_now.assert_not_awaited()
+    assert response.json()["saved"] == {"main_channel": True, "backup_channel": True}
+    replica._sync.assert_awaited_once()
+    assert not service.saved, "The backup channel's cycle saved both channels"
 
 
 def test_owner_can_pause_during_a_long_requested_backup(owner, monkeypatch):
     client, runtime, replica = owner
     monkeypatch.setattr(api_v1_system, "BACKUP_REPLY_SECONDS", 0.01)
-    monkeypatch.setattr(replica, "start", lambda: None)
-    runtime.backup = SimpleNamespace(
-        ensure_revision=AsyncMock(),
-        protection_status=lambda _store: {"state": "protected"},
-    )
-    replica.journal.set(
-        "config", {"channel": -100222333444, "token": TOKEN, "enabled": True}
-    )
+    service = runtime.backup = MainChannel(runtime)
+    use_backup_channel(replica)
 
-    async def copy_until_paused(_config, *, force_snapshot=False):
+    async def copy_until_paused(_config, **_options):
         for _ in range(1000):
             if await replica._stopped():
                 return
@@ -970,52 +1054,90 @@ def test_owner_can_pause_during_a_long_requested_backup(owner, monkeypatch):
         return runtime.backup.running.done()
 
     assert client.portal.call(ended)
+    assert service.saved == runtime.store.revision, "Then the main channel saves it"
     assert not replica._operation.locked()
 
 
 @pytest.mark.parametrize(
-    "condition,status",
-    [("paused", 409), ("recovering", 409), ("source-unavailable", 503)],
+    "condition", ["flood wait", "paused", "failing", "copying", "disabled"]
 )
-def test_back_up_now_does_not_fall_back_when_independent_protection_cannot_run(
-    owner, condition, status
+def test_back_up_now_saves_the_main_channel_when_the_other_cannot(
+    owner, monkeypatch, condition
 ):
     from tgdrive.replication.replica_transport import ReplicaTransportError
 
     client, runtime, replica = owner
-    runtime.backup = SimpleNamespace(
-        ensure_revision=AsyncMock(), snapshot_now=AsyncMock()
-    )
-    replica.journal.set(
-        "config", {"channel": -100222333444, "token": TOKEN, "enabled": True}
-    )
-    replica._sync = AsyncMock(
-        side_effect=ReplicaTransportError(
-            "The source channel cannot be verified",
-            "REPLICA_CHANNEL_UNAVAILABLE",
-            retryable=True,
+    service = runtime.backup = MainChannel(runtime)
+    use_backup_channel(replica)
+    replica._sync = AsyncMock()
+    if condition == "flood wait":
+        retry_at = time.time() + 3600
+        replica.update(
+            phase="waiting", error={"code": "REPLICA_FLOOD_WAIT", "retry_at": retry_at}
         )
-    )
-    if condition == "paused":
+    elif condition == "paused":
         replica.update(phase="paused")
-    elif condition == "recovering":
-        replica.journal.set("recovery", {"target": -100222333444})
-    before = runtime.store.export()
+    elif condition == "failing":
+        replica._sync.side_effect = ReplicaTransportError(
+            "The channel cannot be reached.", "REPLICA_ACCESS"
+        )
+    elif condition == "copying":
+        monkeypatch.setattr("tgdrive.replication.replica.REPLY_SECONDS", 0.05)
+
+        async def copy(*_args, **_options):
+            await asyncio.sleep(0.5)
+
+        replica._sync.side_effect = copy
+    else:
+        replica.journal.set("config", {"enabled": False})
     login(client)
     response = client.post("/api/v1/backup", json={})
-    assert response.status_code == status
-    runtime.backup.snapshot_now.assert_not_awaited()
-    assert runtime.store.export() == before
-    if condition != "source-unavailable":
+    assert response.status_code == 200
+    assert response.json()["saved"] == {
+        "main_channel": True,
+        "backup_channel": None if condition == "disabled" else False,
+    }
+    assert service.saved == runtime.store.revision
+    if condition in {"flood wait", "paused", "disabled"}:
         replica._sync.assert_not_awaited()
-    if condition == "recovering":
-        assert (
-            client.post(
-                "/api/createNewFolder", json={"path": "/", "name": "unsafe"}
-            ).status_code
-            == 409
+    if condition != "disabled":
+        assert replica._backup_due(), "The backup channel still owes this restore point"
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_back_up_now_says_why_no_channel_was_saved(owner, used):
+    client, runtime, replica = owner
+    runtime.backup = MainChannel(runtime, error=OSError(errno.ENOSPC, "private path"))
+    if used:
+        use_backup_channel(
+            replica,
+            error={"detail": "Telegram asked to wait.", "retry_at": time.time() + 3600},
         )
-        assert runtime.store.export() == before
+    login(client)
+    response = client.post("/api/v1/backup", json={})
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail.startswith("Backup is not confirmed yet. Not enough free disk space")
+    assert ("backup channel" in detail) is used
+    assert ("Telegram asked to wait." in detail) is used
+    assert "private" not in detail
+
+
+@pytest.mark.parametrize("state", ["recovery", "activation"])
+def test_back_up_now_waits_for_an_unfinished_recovery(owner, state):
+    client, runtime, replica = owner
+    service = runtime.backup = MainChannel(runtime)
+    use_backup_channel(replica)
+    replica._sync = AsyncMock()
+    replica.journal.set(state, {"target": -100222333444})
+    before = runtime.store.export()
+    login(client)
+    assert client.post("/api/v1/backup", json={}).status_code == 409
+    assert not service.saved
+    replica._sync.assert_not_awaited()
+    folder = {"path": "/", "name": "unsafe"}
+    assert client.post("/api/createNewFolder", json=folder).status_code == 409
+    assert runtime.store.export() == before
 
 
 def test_owner_configures_replica_under_operation_lock(owner, monkeypatch):

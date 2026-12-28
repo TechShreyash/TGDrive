@@ -18,8 +18,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError as SettingsValidationError
 
 from tgdrive import __version__
+from tgdrive.core import sizing
 from tgdrive.core.concurrency import journalled, owned_worker
-from tgdrive.core.config import Settings, get_settings
+from tgdrive.core.config import Settings, get_settings, setting_problems
 from tgdrive.core.errors import (
     DriveError,
     DuplicateNameError,
@@ -198,10 +199,9 @@ def create_app(
     try:
         settings = settings or get_settings()
     except SettingsValidationError as error:
-        fields = sorted({str(item["loc"][0]) for item in error.errors() if item["loc"]})
-        detail = "Invalid TGDrive configuration: " + ", ".join(fields)
+        detail = "Invalid TGDrive configuration. " + " ".join(setting_problems(error))
         logging.getLogger(__name__).error(
-            "%s. Correct the private environment settings and redeploy.", detail
+            "%s Correct the environment settings and start TGDrive again.", detail
         )
         raise RuntimeError(detail) from None
     except DatabaseUnavailable as error:
@@ -303,6 +303,7 @@ def create_app(
                 cleanup.push_async_callback(_app.state.posters.close)
                 cleanup.push_async_callback(_app.state.thumbnails.close)
                 cleanup.push_async_callback(_app.state.thumbnail_rebuild.close)
+                cleanup.push_async_callback(_app.state.preview_retry.close)
                 cleanup.push_async_callback(
                     asyncio.gather, *opened_tracker.opened_tasks, return_exceptions=True
                 )
@@ -335,6 +336,10 @@ def create_app(
             try:
                 await owned_worker(sessions.reload)
                 await _app.state.thumbnail_rebuild.restore()
+                await _app.state.preview_retry.start()
+                transfers = getattr(app_runtime, "transfers", None)
+                if transfers is not None:
+                    transfers.keep_previews = _app.state.preview_retry.keep
                 demo_store = app_runtime.store if settings.demo_mode else None
                 if demo_store is not None:
                     await owned_worker(demo_store.ensure_demo_files)
@@ -808,8 +813,8 @@ def create_app(
     app.add_middleware(
         UploadGuardMiddleware,
         sessions=sessions,
-        upload_limit=settings.upload_limit,
-        max_concurrent=lambda: settings.max_concurrent_transfers,
+        upload_limit=lambda: settings.upload_limit,
+        max_concurrent=lambda: sizing.transfer_slots(settings),
         bandwidth=getattr(app_runtime, "bandwidth", None),
     )
     from tgdrive.web.file_bandwidth import FileBandwidthMiddleware

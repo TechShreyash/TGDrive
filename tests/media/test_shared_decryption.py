@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import random
 import threading
 from collections import Counter
@@ -14,7 +15,7 @@ from tests.media.test_cache_policy import key
 from tests.media.test_media_scheduler import wait_until
 from tests.media.test_pooled_media import account
 from tests.support.media_fixtures import build_parts
-from tgdrive.core import encryption, workers
+from tgdrive.core import encryption, sizing, workers
 from tgdrive.media import media_reader
 from tgdrive.media.logical_media import part_ranges, read_logical_range
 from tgdrive.media.media_policy import MediaCachePolicy
@@ -28,7 +29,8 @@ CHANNEL = -100123
 @pytest.fixture(params=[1, 4], ids=["one CPU", "four CPUs"])
 def cpus(request, monkeypatch):
     workers.close_worker_pools()
-    monkeypatch.setattr(workers, "CPU_THREADS", request.param)
+    sizes = dataclasses.replace(sizing.current(), cpu_threads=request.param)
+    monkeypatch.setattr(sizing, "_sizes", sizes)
     monkeypatch.setattr(media_reader, "_effective_memory", lambda value: value)
     yield request.param
     workers.close_worker_pools()
@@ -38,8 +40,8 @@ def cpus(request, monkeypatch):
 def threads(monkeypatch):
     """Several CPUs, however many this machine has."""
     workers.close_worker_pools()
-    monkeypatch.setattr(workers, "CPU_THREADS", 4)
-    monkeypatch.setitem(workers._SIZES, "cpu", 4)
+    sizes = dataclasses.replace(sizing.current(), cpu_threads=4)
+    monkeypatch.setattr(sizing, "_sizes", sizes)
     monkeypatch.setattr(media_reader, "_effective_memory", lambda value: value)
     yield
     workers.close_worker_pools()

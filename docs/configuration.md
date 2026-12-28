@@ -34,17 +34,17 @@ If another session changes settings first, reload before saving.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Preload during playback | On | Prepare upcoming original audio/video bytes. Off still allows requested-range read-ahead and manual **Preload file**. |
-| Retained media RAM ceiling | Auto: 256 MiB | Lower it to leave more RAM for other work; zero disables this payload-retention tier. |
-| Media disk-cache ceiling | Auto: 10 GiB | Limit retained media bytes on disk; zero disables this payload-retention tier. |
+| Retained media RAM ceiling | Auto: [follows the server](performance.md#sizes-for-your-server) | Lower it to leave more RAM for other work; zero disables this payload-retention tier. |
+| Media disk-cache ceiling | Auto: a tenth of the disk, 10–100 GiB | Limit retained media bytes on disk; zero disables this payload-retention tier. |
 | Disk cache retention | 24 hours | Expire disposable disk chunks after inactivity; reading a chunk refreshes its expiry. Minimum: 1 minute. |
-| Stream working memory | Automatic: 256 MiB ceiling | Temporary shared read buffers, separate from retained RAM cache. Custom ceilings start at 2 MiB; there is no Disabled mode. |
+| Stream working memory | Automatic: [follows the server](performance.md#sizes-for-your-server) | Temporary shared read buffers, separate from retained RAM cache. Custom ceilings start at 2 MiB; there is no Disabled mode. |
 
 Choose **Save changes** after editing cache settings. TGDrive adapts within that
 ceiling rather than reserving the full amount in advance. Clearing or expiring
 cache leaves Telegram originals and MongoDB records intact. Choose Minutes,
 Hours or Days for disk retention; capacity or free-space pressure can evict
 chunks sooner. This setting does not change RAM retention or protected backup
-archives. Stream buffers start around 32 MiB or lower and can grow when
+archives. Stream buffers start at a small part of the ceiling and can grow when
 foreground reads wait and measured headroom permits. Their ceiling does not
 reserve RAM or cap total process memory.
 See [preloading](guides/transfers.md#preload-a-file-for-smoother-playback-and-downloads).
@@ -56,12 +56,12 @@ or replaces all of them, in the background after confirmation. See [rebuild prog
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Concurrent transfers | 2 | Live limit (`1–8`, seeded from `MAX_CONCURRENT_TRANSFERS`) for simultaneous URL full-speed downloads, torrent imports and uploads; twice as many upload chunks (at most 8) can arrive at once. Applies immediately without restarting while pressure scaling stays active. |
+| Concurrent transfers | Automatic: one for each CPU core, 2–32 | Live limit (custom `1–64`, seeded from `MAX_CONCURRENT_TRANSFERS`) for simultaneous URL full-speed downloads, torrent imports and uploads; twice as many upload chunks can arrive at once, if the server has the memory. Applies immediately without restarting while pressure scaling stays active. |
 | File split size | 2000 MiB | TGDrive's maximum document size for every account. Choose 1–2000 (0 also uses 2000). Uploads with a saved plan keep their document sizes. |
 
 | Resource control | Auto | When to change it |
 | --- | --- | --- |
-| Temporary staging ceiling | 16 GiB | Bound unfinished upload/import work; an explicit value must be positive. |
+| Temporary staging ceiling | Half of the disk, at least 16 GiB | Bound unfinished upload/import work; an explicit value must be positive. |
 | Protected free space | [Automatic reserve](reference.md#performance-and-cache-settings) | Set the [free-space reserve](reference.md#file-capacity-staging-and-work-limits) for the upload filesystem. |
 
 If a transfer is already waiting, [check current upload space and reservations](performance-tuning.md#diagnose-an-upload-space-wait) before changing a ceiling.
@@ -97,9 +97,11 @@ refuses new writes rather than falling back to the larger guest value. These
 are observed headroom checks, not an atomic quota against other applications.
 [Backing-probe setup and scope](reference.md#deployment-variables-outside-application-settings).
 
-The Compose files stop TGDrive at 2 GB of memory. Set `TGDRIVE_MEMORY_LIMIT` in `.env`
-to change it, for example `4g`, and repeat your `up -d` command. Below `1g`, large
-archives and PDF previews can fail. [Choose a server size](hosting.md#choose-a-server-size).
+The Compose files set no memory limit, because TGDrive measures the server and sizes
+itself. To give it a fixed amount, set `TGDRIVE_MEMORY_LIMIT` in `.env`, for example `2g`,
+and repeat your `up -d` command. TGDrive then sizes itself for that amount. Below `1g`,
+very large archives and pictures can fail.
+[Choose a server size](hosting.md#choose-a-server-size).
 
 To limit the processor too, add this to your own Compose file:
 
@@ -112,7 +114,7 @@ services:
 <details>
 <summary>What the ceilings cover and how tuning applies them</summary>
 
-Thumbnails, Posters, and Storyboards share a separate 512 MiB disk cache, and
+Thumbnails, Posters, and Storyboards share a separate disk cache of 512 MiB to 8 GiB, and
 protected recovery files are separate. No ceiling guarantees that other host
 applications leave space available.
 

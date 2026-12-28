@@ -8,11 +8,17 @@ import pytest
 from pydantic import BaseModel, ConfigDict, SecretStr
 from pymongo.errors import ConnectionFailure
 
+from tests.support import settings_v2_3
 from tests.support.mongo_fixtures import register_test_backend
 from tests.support.recovery_fixtures import settings
+from tgdrive.core import sizing
 from tgdrive.core.governor import MANAGED
 from tgdrive.recovery.recovery_file import NewerRecoveryFile
 from tgdrive.replication import replica_settings
+from tgdrive.replication.replica_activation import (
+    _normalized_credentials,
+    _restored_settings,
+)
 from tgdrive.replication.replica_settings import (
     collect_credentials,
     credentials_from_snapshot,
@@ -24,7 +30,10 @@ from tgdrive.settings.managed_settings import (
     initial_clients,
     save_document,
 )
-from tgdrive.settings.performance_preferences import PerformancePreferences
+from tgdrive.settings.performance_preferences import (
+    PerformancePreferences,
+    PerformanceSettings,
+)
 
 
 @pytest.fixture
@@ -130,6 +139,72 @@ def test_captured_recovery_policies_ignore_later_live_policy_changes(
     )
     assert credentials_from_snapshot(configured, {"settings": [captured]}) == original
     assert collect_credentials(configured, runtime) != original
+
+
+def _saved_at(bound):
+    """Give each setting that the owner saves its lowest, highest or empty value."""
+    values: dict[str, int | None] = {}
+    properties = PerformancePreferences.model_json_schema()["properties"]
+    for name in properties.keys() - MANAGED:
+        options = properties[name].get("anyOf", [properties[name]])
+        if bound == "empty" and {"type": "null"} in options:
+            values[name] = None
+        for option in options:
+            if bound in option:
+                values[name] = option[bound]
+    return PerformancePreferences.model_validate(values)
+
+
+@pytest.mark.parametrize("environment", [None, 4])
+@pytest.mark.parametrize("bound", ["minimum", "maximum", "empty"])
+def test_version_2_3_can_read_settings_and_backups_of_this_version(
+    tmp_path, mongo_backend, monkeypatch, bound, environment
+):
+    monkeypatch.setattr(
+        sizing, "_sizes", sizing.choose(sizing.Server(32, 64 * 1024**3))
+    )
+    configured = settings(tmp_path)
+    configured.max_concurrent_transfers = environment
+    runtime = SimpleNamespace(mongo=mongo_backend)
+    saved = _saved_at(bound)
+    PerformanceSettings(configured, runtime)._write(saved)
+    row = mongo_backend.db.settings.find_one({"_id": "performance-preferences"})
+    settings_v2_3.PerformancePreferences.model_validate(row["document"])
+
+    captured = collect_credentials(configured, runtime)
+    assert credentials_from_snapshot(configured, {"settings": [row]}) == captured
+    assert captured["preferences"].keys() == settings_v2_3.POLICIES.keys()
+    for name, policy in captured["preferences"].items():
+        settings_v2_3.POLICIES[name].model_validate(policy)
+
+    # This version restores the real values, and 2.3 can open the restored drive too.
+    catalog = {"storage_channel_id": configured.storage_channel}
+    credentials = _normalized_credentials(configured, catalog, captured)
+    manifest = {
+        "candidate": {"credentials": credentials, "catalog": catalog},
+        "settings_revision": 1,
+    }
+    restored = {
+        item["_id"]: item for item in _restored_settings(configured, manifest, [row])
+    }
+    for name, model in settings_v2_3.POLICIES.items():
+        model.model_validate(restored[name.removesuffix(".json")]["document"])
+    mongo_backend.db.settings.replace_one(
+        {"_id": row["_id"]}, restored[row["_id"]], upsert=True
+    )
+    read = PerformanceSettings(configured, runtime)._read()
+    managed: set[str] = set(MANAGED)
+    assert read.model_dump(exclude=managed) == saved.model_dump(exclude=managed)
+
+
+def test_a_number_of_transfers_from_the_environment_stays_out_of_backups(
+    tmp_path, mongo_backend
+):
+    configured = settings(tmp_path)
+    configured.max_concurrent_transfers = 20
+    captured = collect_credentials(configured, SimpleNamespace(mongo=mongo_backend))
+    policy = captured["preferences"]["performance-preferences.json"]
+    assert "max_concurrent_transfers" not in policy
 
 
 @pytest.mark.parametrize("raw", [{"cache_memory_bytes": -1}, {"unknown": 1}])

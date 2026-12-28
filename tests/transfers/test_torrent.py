@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 import aiohttp
 import pytest
 
+from tgdrive.core import sizing
 from tgdrive.transfers import torrent
 from tgdrive.transfers.remote import RemoteClient
 from tgdrive.transfers.worker_process import yielding
@@ -661,6 +662,9 @@ async def test_aria2_passes_loopback_proxy_flags_and_closes_proxy(
     }
     assert captured_args[:4] == list(yielding())
     assert "--core=0" in captured_args and "--split=8" in captured_args
+    sizes = sizing.current()
+    assert f"--disk-cache={sizes.torrent_write_cache}" in captured_args
+    assert f"--bt-max-peers={sizes.torrent_peers}" in captured_args
     assert f"--listen-port={torrent.PEER_PORTS}" in captured_args
 
 

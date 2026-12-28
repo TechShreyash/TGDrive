@@ -26,6 +26,18 @@ BLOCK = MEDIA_BLOCK_BYTES
 logger = logging.getLogger(__name__)
 
 
+def _encode_index(value: dict[str, list[Any]]) -> bytes:
+    """Encode in steps: one call for 100,000 blocks would stop every other thread."""
+    lists = []
+    for name, rows in value.items():
+        steps = (rows[start : start + 1000] for start in range(0, len(rows), 1000))
+        items = ",".join(
+            json.dumps(step, separators=(",", ":"))[1:-1] for step in steps
+        )
+        lists.append(f"{json.dumps(name)}:[{items}]")
+    return f"{{{','.join(lists)}}}".encode()
+
+
 class MediaBlockIndex:
     """Own the JSON file-to-block inventory, metadata backfill, and block lookups."""
 
@@ -390,10 +402,9 @@ class MediaBlockIndex:
     def write_index(self, value: dict[str, Any], *, outstanding_bytes: int = 0) -> None:
         if self.directory is None:
             return
-        payload = json.dumps(value, separators=(",", ":")).encode()
         write_checked_atomic(
             self.directory / "inventory.json",
-            payload,
+            _encode_index(value),
             storage_settings=self.storage_settings,
             min_free_bytes=self.min_free_bytes,
             outstanding_bytes=outstanding_bytes,

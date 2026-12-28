@@ -16,6 +16,7 @@ from typing import Any
 from tgdrive.core.concurrency import owned_worker
 from tgdrive.recovery.missing_files import MissingFiles, lost_documents
 from tgdrive.recovery.schedule import retry_seconds, timestamp
+from tgdrive.recovery.stopping import WorkStopped
 from tgdrive.replication.replica_state import parts_in
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,8 @@ class StorageCheck:
                 failures = 0
             except asyncio.CancelledError:
                 raise
+            except WorkStopped:
+                return
             except Exception as error:
                 failures += 1
                 wait = getattr(error, "retry_after", 0) or getattr(error, "seconds", 0)

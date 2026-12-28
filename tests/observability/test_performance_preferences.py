@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.mongo_fixtures import new_store, register_test_backend
+from tgdrive.core import sizing
 from tgdrive.core.config import Settings
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.settings.performance_preferences import (
@@ -48,9 +49,13 @@ def test_operator_default_hints_match_runtime_defaults():
         "staging_budget_bytes": 1024**3,
         "min_free_bytes": 1024**3,
     }
+    # The server's size decides these when TGDrive starts.
+    sized = {"cache_memory_bytes", "preload_max_jobs", "telegram_max_queue"}
     for key, expected in defaults.items():
         if key == "max_file_size":
             assert Settings.model_fields[key].default is None
+        elif key in sized:
+            assert Settings.model_fields[key].default_factory is not None
         else:
             assert Settings.model_fields[key].default == expected
         if key in numeric:
@@ -524,9 +529,10 @@ async def test_owner_resource_limits_persist_apply_and_restart(tmp_path, mongo_b
         before = await service.snapshot()
         assert before["auto_resource_limits"] == {
             "cache_disk_limit_bytes": 10 * 1024**3,
-            "cache_memory_limit_bytes": 256 * 1024**2,
+            "cache_memory_limit_bytes": sizing.current().cache_bytes,
             "staging_limit_bytes": 16 * 1024**3,
-            "stream_memory_limit_bytes": 256 * 1024**2,
+            "stream_memory_limit_bytes": sizing.current().stream_bytes,
+            "max_concurrent_transfers": 2,
         }
         assert before["auto_free_space_reserve"] == {
             "minimum_bytes": 1024**3,
@@ -699,9 +705,7 @@ async def test_legacy_effective_resource_values_never_seed_owner_ceilings(
         await state.preloads.close()
 
 
-async def test_max_concurrent_transfers_clamps_env_and_applies_live(
-    tmp_path, mongo_backend
-):
+async def test_max_concurrent_transfers_from_env_applies_live(tmp_path, mongo_backend):
     from tgdrive.core.concurrency import ResizableSemaphore
     from tgdrive.transfers.remote_scheduler import URLDownloadScheduler
 
@@ -723,13 +727,14 @@ async def test_max_concurrent_transfers_clamps_env_and_applies_live(
     service = PerformanceSettings(settings, state)
     try:
         initial = await service.snapshot()
-        assert initial["max_concurrent_transfers"] == 8
-        assert manager._semaphore.limit == 8
-        assert manager._torrent_slots.limit == 8
+        assert initial["max_concurrent_transfers"] == 12
+        assert manager._semaphore.limit == 12
+        assert manager._torrent_slots.limit == 12
         assert manager._archive_slots.limit == 2
-        assert manager.uploads.slots.limit == 8
-        assert chunk_receivers.limit == 8
-        assert scheduler.full_speed_limit == 8
+        assert manager.uploads.slots.limit == 12
+        # Two for each transfer, but no more than the memory allows.
+        assert chunk_receivers.limit == 16
+        assert scheduler.full_speed_limit == 12
 
         updated = await service.save(
             {"max_concurrent_transfers": 3}, expected=initial["revision"]
@@ -751,11 +756,80 @@ async def test_max_concurrent_transfers_clamps_env_and_applies_live(
 
         from pydantic import ValidationError
 
-        for invalid in (0, 9, True, 2.5, "4"):
+        for invalid in (0, 65, True, 2.5, "4"):
             with pytest.raises(ValidationError):
                 await service.save({"max_concurrent_transfers": invalid})
     finally:
         await state.preloads.close()
+
+
+async def test_automatic_transfers_follow_the_server_until_the_owner_chooses(
+    tmp_path, mongo_backend, monkeypatch
+):
+    from tgdrive.core.concurrency import ResizableSemaphore
+
+    def service():
+        state = runtime(mongo_backend)
+        state.transfers = SimpleNamespace(
+            _semaphore=ResizableSemaphore(1),
+            uploads=SimpleNamespace(slots=ResizableSemaphore(1)),
+        )
+        return PerformanceSettings(make_settings(tmp_path), state), state
+
+    def stored():
+        row = mongo_backend.db.settings.find_one({"_id": "performance-preferences"})
+        return row["document"]
+
+    first, state = service()
+    await first.initialize()
+    slots = state.transfers._semaphore
+    assert slots.limit == 2 and not first.outgrown
+
+    large = sizing.Server(cores=16, memory_bytes=64 * 1024**3)
+    monkeypatch.setattr(sizing, "_sizes", sizing.choose(large))
+    assert first.outgrown
+    await first._apply(first.value)
+    assert slots.limit == 16 and not first.outgrown
+    assert state.preloads.policy.scratch_max_bytes == sizing.current().stream_bytes
+
+    # An older version can still read the settings while the number is automatic.
+    await first.save({"timezone": "UTC"})
+    assert "max_concurrent_transfers" not in stored()
+    await first.save({"max_concurrent_transfers": 2})
+    assert stored()["max_concurrent_transfers"] == 2 and slots.limit == 2
+
+    second, other = service()
+    await second.initialize()
+    assert other.transfers._semaphore.limit == 2
+
+    # Versions up to 2.3 stored their default of 2 with every save.
+    row = mongo_backend.db.settings.find_one({"_id": "performance-preferences"})
+    row.pop("max_concurrent_transfers")
+    mongo_backend.write(
+        mongo_backend.db.settings, "replace_one", {"_id": row["_id"]}, row, upsert=True
+    )
+    third, last = service()
+    await third.initialize()
+    assert last.transfers._semaphore.limit == 16
+    for item in (state, other, last):
+        await item.preloads.close()
+
+
+@pytest.mark.parametrize(("saved", "read"), [(1, 1), (2, None), (3, 3), (5, 5), (8, 8)])
+def test_a_number_of_transfers_saved_by_version_2_3_is_kept(
+    tmp_path, mongo_backend, saved, read
+):
+    """Only its default of 2 becomes automatic, because every save stored that."""
+    mongo_backend.db.settings.replace_one(
+        {"_id": "performance-preferences"},
+        {
+            "_id": "performance-preferences",
+            "document": {"max_concurrent_transfers": saved},
+        },
+        upsert=True,
+    )
+    service = PerformanceSettings(make_settings(tmp_path), runtime(mongo_backend))
+    assert service._read().max_concurrent_transfers == read
 
 
 def test_max_concurrent_transfers_api_validation(tmp_path, mongo_backend):
@@ -770,10 +844,12 @@ def test_max_concurrent_transfers_api_validation(tmp_path, mongo_backend):
             url = "/api/v1/settings/performance"
             initial = client.get(url)
             assert initial.status_code == 200
-            assert initial.json()["max_concurrent_transfers"] == 2
-            assert initial.json()["defaults"]["max_concurrent_transfers"] == 2
+            assert initial.json()["max_concurrent_transfers"] is None
+            assert initial.json()["defaults"]["max_concurrent_transfers"] is None
+            automatic = initial.json()["auto_resource_limits"]
+            assert automatic["max_concurrent_transfers"] == 2
 
-            for bad in (0, 9, True, 1.5, "3"):
+            for bad in (0, 65, True, 1.5, "3"):
                 res = client.patch(
                     url,
                     json={"max_concurrent_transfers": bad},
