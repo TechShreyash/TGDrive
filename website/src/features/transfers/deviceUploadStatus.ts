@@ -16,6 +16,19 @@ function isDeviceTransfer(item: Transfer): boolean {
     );
 }
 
+/** Files that the server has, so their transfer has started. */
+export function handedOffFiles(items: Transfer[]): number {
+    let count = 0;
+    for (const item of items)
+        if (
+            item.state !== "cancelled" &&
+            isDeviceTransfer(item) &&
+            !needsDeviceUpload(item)
+        )
+            count++;
+    return count;
+}
+
 /** Device progress includes handed-off files, independent of their Telegram stage. */
 export function deviceUploadProgress(items: Transfer[]) {
     const files = items.filter(
@@ -41,9 +54,12 @@ export function deviceUploadProgress(items: Transfer[]) {
                 : 0)
         );
     }, 0);
+    const handedOff = files.filter((item) => !needsDeviceUpload(item));
     return {
         count: files.length,
-        received: files.length - pending.length,
+        handedOff: handedOff.length,
+        /** Failed files are counted once, as failed. */
+        received: handedOff.filter((item) => item.state !== "error").length,
         pending: pending.length > 0,
         current,
         total,

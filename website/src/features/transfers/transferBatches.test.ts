@@ -598,6 +598,28 @@ describe("batch identity, attention and elapsed time", () => {
             ]),
         ).toEqual(["tie-a", "tie-b"]);
     });
+    it("keeps a selection in its order whatever clock the server uses", () => {
+        const file = (key: string, position: number, serverTime?: number) =>
+            item({
+                key,
+                batchId: key,
+                relativePath: undefined,
+                batchCreatedAt: 5000 + position * 0.001,
+                createdAt: serverTime ?? 5000,
+                ...(serverTime ? { jobId: key, state: "uploading" } : {}),
+            });
+        const order = (rows: Transfer[]) =>
+            summarizeBatches(rows, 10000).map((batch) => batch.id);
+        // Accepted files get the job's own time, from a slow or fast clock.
+        expect(
+            order([
+                file("a", 3, 90_000),
+                file("d", 1),
+                file("c", 2, 1),
+                file("b", 0, 1),
+            ]),
+        ).toEqual(["b", "d", "c", "a"]);
+    });
     it("sorts member attention before running, queued and terminal files", () => {
         const rows = [
             item({ key: "cancel", state: "cancelled" }),

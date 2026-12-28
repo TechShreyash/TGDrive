@@ -1,10 +1,12 @@
 import { api } from "../../shared/api";
+import type { ImportLink } from "./importLinks";
 import { IndexedRows, LargeRecoveryStorage } from "./largeRecoveryStorage";
 import type {
     CancelledTransfer,
     FolderUploadMetadata,
     Job,
     JobChanges,
+    LinkImportResult,
     UploadSnapshot,
 } from "../../shared/types";
 
@@ -44,7 +46,14 @@ export interface TransferApiPort {
         path: string,
         singleThreaded: boolean,
         client_request_id: string,
+        filename?: string,
     ): Promise<{ id: string; data?: Job }>;
+    importLinks(
+        kind: "url" | "torrent",
+        links: ImportLink[],
+        path: string,
+        singleThreaded: boolean,
+    ): Promise<{ results: LinkImportResult[] }>;
     torrent(
         url: string,
         path: string,

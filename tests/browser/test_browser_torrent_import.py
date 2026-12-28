@@ -245,3 +245,94 @@ def test_multi_file_torrent_waits_for_a_file_choice(
     submit.click()
     expect(picker).to_have_count(0)
     assert choices == [{"files": [0, 2]}]
+
+
+@pytest.mark.parametrize("width", [1536, 390])
+def test_several_links_start_together_and_refused_lines_stay(
+    server: Server, desktop: tuple[Any, Any], width: int
+) -> None:
+    _, page = desktop
+    page.set_viewport_size({"width": width, "height": 844})
+    requests: list[dict[str, Any]] = []
+    jobs: list[dict[str, Any]] = []
+
+    def start(route: Any) -> None:
+        body = route.request.post_data_json
+        requests.append(body)
+        if len(requests) == 1:
+            route.abort("connectionreset")
+            return
+        results = []
+        for link in body["links"]:
+            identity = {"client_request_id": link["client_request_id"]}
+            if link["url"].endswith("private.bin"):
+                problem = "Remote URL uses a non-public IP address"
+                results.append(identity | {"status": 422, "error": problem})
+                continue
+            job = {
+                "id": "job-" + link["client_request_id"],
+                "name": link["url"].rsplit("/", 1)[-1],
+                "kind": "remote",
+                "status": "running",
+                "phase": "checking_source",
+                "current": 0,
+                "total": 0,
+                "destination": "/",
+            }
+            jobs.append(job)
+            results.append(identity | {"status": 200, "id": job["id"], "data": job})
+        route.fulfill(json={"status": "ok", "results": results})
+
+    page.route("**/api/v1/transfers/links", start)
+    page.route("**/api/v1/jobs", lambda route: route.fulfill(json={"jobs": list(jobs)}))
+    login(page, server.url)
+    page.locator("#new-button:visible, #compact-new-button:visible").click()
+    page.get_by_role("button", name="Upload from URL", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Upload from URL", exact=True)
+    field = dialog.get_by_label("Direct File URL", exact=True)
+    name = dialog.get_by_label("File name (optional)", exact=True)
+    expect(name).to_be_enabled()
+    field.fill("https://example.com/one.bin")
+    height = field.bounding_box()["height"]
+    dialog.get_by_role("button", name="Add another link", exact=True).click()
+    expect(field).to_be_focused()
+    page.keyboard.type("https://example.com/two.bin")
+    # In a list, Enter adds a line instead of starting the import.
+    page.keyboard.press("Enter")
+    page.keyboard.insert_text(
+        "https://example.com/two.bin\n\nhttp://192.168.1.10/private.bin\n"
+        "magnet:?xt=urn:btih:" + "a" * 40
+    )
+    assert field.bounding_box()["height"] > height
+    expect(name).to_be_disabled()
+    submit = dialog.get_by_role("button", name="Start 4 Imports", exact=True)
+    submit.click()
+    # The connection dropped, so every line is still there.
+    expect(dialog.get_by_role("alert")).to_be_visible()
+    submit.click()
+    expect(field).to_have_value(
+        "http://192.168.1.10/private.bin\nmagnet:?xt=urn:btih:" + "a" * 40
+    )
+    problems = dialog.get_by_role("alert")
+    expect(problems).to_contain_text("Remote URL uses a non-public IP address")
+    expect(problems).to_contain_text("Use Import torrent for it.")
+    expect(field).to_have_attribute("aria-invalid", "true")
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.screenshot(path=ARTIFACTS / f"several-links-{width}.png")
+    first, second = requests
+    assert [link["url"] for link in first["links"]] == [
+        "https://example.com/one.bin",
+        "https://example.com/two.bin",
+        "http://192.168.1.10/private.bin",
+    ]
+    assert first == second
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    if width <= 720:
+        page.get_by_role("button", name="Open transfer progress", exact=True).click()
+    toggle = page.get_by_role("button", name="Show Transfer Details", exact=True)
+    if toggle.count():
+        toggle.click()
+    # Separate imports, in the order of the lines.
+    expect(page.locator(".transfer-item .transfer-item-name")).to_have_text(
+        ["one.bin", "two.bin"]
+    )

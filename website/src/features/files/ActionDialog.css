@@ -82,6 +82,74 @@
 .import-destination strong {
     color: var(--ink);
 }
+.modal .import-links > svg {
+    top: 23px;
+}
+.import-links textarea {
+    display: block;
+    width: 100%;
+    min-height: 46px;
+    padding: 11px 14px 11px 42px;
+    overflow: hidden auto;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface-subtle);
+    color: var(--ink);
+    font-size: 14px;
+    line-height: 22px;
+    white-space: pre;
+    resize: none;
+}
+.import-links textarea:focus {
+    outline: none;
+    border-color: var(--action);
+    background: var(--surface-raised);
+    box-shadow: 0 0 0 4px var(--action-soft);
+}
+.import-links textarea[aria-invalid] {
+    border-color: var(--danger);
+}
+.import-links-hint {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0 12px;
+}
+.modal .import-links-hint .muted {
+    margin: 0;
+    font-size: 12.5px;
+}
+#remote-filename + .check-field {
+    margin-top: 0;
+}
+.refused-links {
+    max-height: 168px;
+    margin-bottom: 16px;
+    padding: 12px 14px;
+    overflow: auto;
+    border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+    border-radius: 12px;
+    background: var(--danger-soft);
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 1.45;
+}
+.refused-links ul {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+}
+.refused-links span {
+    display: block;
+    overflow: hidden;
+    color: var(--muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 .item-name-field input {
     flex: 1;
     min-width: 0;

@@ -62,16 +62,20 @@ class TransferStarts:
         self._ttl = ttl_seconds
         self._max_entries = max_entries
         self._entries: dict[str, TransferStart] = {}
+        self._pruned_at = 0.0
 
     def _prune(self) -> None:
-        deadline = time.time() - self._ttl
+        now = time.time()
+        if 0 <= now - self._pruned_at < 1:
+            return  # A group of links claims many IDs at once.
+        self._pruned_at = now
+        deadline = now - self._ttl
         for key, entry in list(self._entries.items()):
             updated = entry.record.updated_at if entry.record else entry.updated_at
             if not entry.active and updated <= deadline:
                 del self._entries[key]
 
     def _new(self, request_id: str) -> TransferStart:
-        self._prune()
         if len(self._entries) >= self._max_entries:
             raise RequestCapacityError("Too many transfer requests; try again later")
         entry = TransferStart(request_id)
@@ -93,6 +97,10 @@ class TransferStarts:
                 "Request ID was already used for a different upload"
             )
         entry.fingerprint = fingerprint
+        if entry.error is not None and entry.record is None:
+            # The earlier start made no job, so this one cannot import twice.
+            entry.error = None
+            created = True
         return entry, created
 
     def bind(self, entry: TransferStart, record: TransferRecord) -> bool:

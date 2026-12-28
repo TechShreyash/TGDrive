@@ -8,7 +8,7 @@ import shutil
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.core.security import safe_name
@@ -18,6 +18,7 @@ from tgdrive.transfers.remote import (
     RemoteCancelled,
     RemoteError,
     RemoteTooLarge,
+    safe_filename,
 )
 from tgdrive.transfers.staging import (
     StorageUnavailable,
@@ -58,29 +59,54 @@ async def start_remote(
     if manager._check_upload_allowed is not None:
         await _worker(manager._check_upload_allowed)
     binding = await _worker(manager.store.upload_destination, destination)
-    destination = binding["path"]
     record = await manager.registry.create(
         "checking_source",
-        context=dict(
-            kind="remote",
-            source_kind="remote",
-            url=url,
-            destination=destination,
-            destination_id=binding["id"],
-            name=filename,
-            single_threaded=single_threaded,
+        context=url_import_context(
+            binding, url, filename=filename, single_threaded=single_threaded
         ),
     )
+    spawn_url_import(manager, record)
+    return record
+
+
+def url_import_context(
+    binding: dict[str, str],
+    url: str,
+    *,
+    filename: str | None = None,
+    single_threaded: bool = False,
+) -> dict[str, Any]:
+    return dict(
+        kind="remote",
+        source_kind="remote",
+        url=url,
+        destination=binding["path"],
+        destination_id=binding["id"],
+        # A name from the link is shown until the source gives the real one.
+        name=safe_name(filename)
+        if filename
+        else safe_filename(None, url, fallback="URL import"),
+        name_from_source=not filename,
+        single_threaded=single_threaded,
+    )
+
+
+def spawn_url_import(manager: TransferManager, record: TransferRecord) -> None:
+    context = record.context
     manager.registry.spawn(
         record.id,
         lambda transfer: manager._remote_pipeline(
             transfer,
-            url=url,
-            destination=destination,
-            filename=safe_name(filename) if filename else None,
+            url=context["url"],
+            destination=context["destination"],
+            filename=chosen_name(context),
         ),
     )
-    return record
+
+
+def chosen_name(context: dict[str, Any]) -> str | None:
+    """The name that the owner gave this import, if any."""
+    return None if context.get("name_from_source") else context.get("name")
 
 
 async def run_remote_pipeline(
@@ -314,6 +340,10 @@ async def run_remote_pipeline(
                     )
             record.context["download_mode"] = mode
 
+        def source_named(name: str) -> None:
+            # The first progress report saves it together with the new phase.
+            record.context["name"] = name
+
         if record.cancel_event.is_set():
             raise TransferCancelled("Transfer cancelled")
         try:
@@ -332,6 +362,7 @@ async def run_remote_pipeline(
                 retry=retry_scheduled,
                 retry_not_before=retry_not_before,
                 check_capacity=check_capacity,
+                named=source_named,
             )
         finally:
             released = release_background()

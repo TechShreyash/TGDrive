@@ -10,6 +10,12 @@ Open **Transfers** to see where each upload is. On desktop, you can expand the f
 2. **Telegram.** The server uploads the file to Telegram and confirms it in your drive. A bar at 100% can still be waiting for confirmation.
 3. **Completed.** The file is ready in **My Files**.
 
+Files and folders look the same: the name, the progress and the buttons are on the first line, and the second line says what happens now.
+
+- **Retry (3)** beside a folder sends its three failed files again. Open the folder to read why each one failed.
+- An extraction shows how many items it skipped. If it stops early, it shows how many files it saved, such as "12 of 40 files saved", and **Show in folder** opens them.
+- A button that is still waiting for the server turns off until the answer arrives.
+
 ## Transfer history
 
 - **Find a file.** Search by filename or filter by **Successful**, **Failed**, or **Cancelled**. Use the numbered page controls to browse older tasks. Leaving and returning to **Transfers** preserves your current page and status filter during normal browsing, while leaving clears the shared search box. Choose **Show in folder** to find a saved file.

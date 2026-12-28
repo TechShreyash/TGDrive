@@ -13,10 +13,6 @@
     padding: 40px 0;
     color: var(--muted);
 }
-.transfer-history-time {
-    color: var(--muted);
-    font-size: 11px;
-}
 .transfer-history-more {
     display: flex;
     justify-content: center;

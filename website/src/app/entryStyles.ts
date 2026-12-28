@@ -14,6 +14,7 @@ import "../features/files/ActionDialog.css";
 import "../features/files/ArchiveDialog.css";
 import "../shared/InlineNewFolder.css";
 import "../features/transfers/TransferPanel.css";
+import "../features/transfers/TransferRow.css";
 import "../features/transfers/TransferHistory.css";
 import "../features/transfers/FolderUpload.css";
 import "../features/transfers/DeletionNotice.css";

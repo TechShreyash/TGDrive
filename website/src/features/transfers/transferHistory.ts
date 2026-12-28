@@ -1,4 +1,8 @@
-import { summarizeBatches, batchCategory } from "./transferBatches";
+import {
+    batchCategory,
+    filterByTask,
+    summarizeBatches,
+} from "./transferBatches";
 import type { Job } from "../../shared/types";
 import { fromJob, type Transfer } from "./transfers";
 import { api, type TransferHistoryContext } from "../../shared/api";
@@ -109,26 +113,21 @@ export function mergeHistory(
         }
     }
     const all = [...records.values()];
-    const matching = new Set(
-        summarizeBatches(all, Date.now())
-            .filter(
-                (batch) =>
-                    filter === "all" ||
-                    (filter === "finished"
-                        ? !["running", "queued"].includes(batchCategory(batch))
-                        : batchCategory(batch) === filter),
-            )
-            .flatMap((batch) => batch.items.map((item) => item.key)),
+    const matching =
+        filter === "all"
+            ? all
+            : filterByTask(all, (category) =>
+                  filter === "finished"
+                      ? !["running", "queued"].includes(category)
+                      : category === filter,
+              );
+    return matching.map((item) =>
+        item.state === "completed" &&
+        !isArchiveTransfer(item) &&
+        !botCleanupPending(item)
+            ? { ...item, phase: "Upload completed" }
+            : item,
     );
-    return all
-        .filter((item) => matching.has(item.key))
-        .map((item) =>
-            item.state === "completed" &&
-            !isArchiveTransfer(item) &&
-            !botCleanupPending(item)
-                ? { ...item, phase: "Upload completed" }
-                : item,
-        );
 }
 
 /** Keep current batches above the selected terminal history page. */
@@ -145,20 +144,14 @@ export function visibleHistory(
         "all",
         selectedLocalTasks ? "selected" : firstPage,
     );
-    const matching = new Set(
-        summarizeBatches(rows, Date.now())
-            .filter((batch) => {
-                const category = batchCategory(batch);
-                return (
-                    category === "running" ||
-                    category === "queued" ||
-                    filter === "all" ||
-                    category === filter
-                );
-            })
-            .flatMap((batch) => batch.items.map((item) => item.key)),
+    if (filter === "all") return rows;
+    return filterByTask(
+        rows,
+        (category) =>
+            category === "running" ||
+            category === "queued" ||
+            category === filter,
     );
-    return rows.filter((item) => matching.has(item.key));
 }
 
 /** Search keeps every child of a matching folder together. */
@@ -178,13 +171,13 @@ export function matchHistoryTasks(
 }
 
 export function liveHistoryRows(items: Transfer[]): Transfer[] {
-    return summarizeBatches(items, Date.now())
-        .filter(
-            (task) =>
-                ["running", "queued"].includes(batchCategory(task)) ||
-                task.items.some(botCleanupPending),
-        )
-        .flatMap((task) => task.items);
+    return filterByTask(
+        items,
+        (category, task) =>
+            category === "running" ||
+            category === "queued" ||
+            task.some(botCleanupPending),
+    );
 }
 
 /** Merge browser-owned finished tasks into the same 20-task page budget. */
