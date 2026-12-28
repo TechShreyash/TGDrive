@@ -1092,7 +1092,7 @@
               nodes: ['client-pool', 'ingest-workers'],
               edges: ['e-pool-ingest'],
               badge: { x: 1630, y: 174 },
-              plain: 'Authorized Telegram admins can forward files to the Main Bot in private chat. With encryption ON (default), the server stages and re-uploads encrypted; with encryption OFF, Telegram copies the message natively with zero server disk/bandwidth.',
+              plain: 'Allowed Users can forward files to the Main Bot in private chat. With encryption ON (default), the server stages and re-uploads encrypted; with encryption OFF, Telegram copies the message natively with zero server disk/bandwidth.',
               tech: 'tgdrive/telegram/bot_mode.py & shared_intake.py. Multi-account encrypted bot imports can use a tagged temporary channel copy with journaled cleanup. Replayed messages reuse transfer identity; forwards use keep-both naming.'
             },
             {
@@ -1374,7 +1374,7 @@
           modules: [
             'HTTP/HTTPS URLs (strong ETag enables parallel ranges)',
             'BitTorrent / Magnet links (HTTP/S trackers, web seeds, UDP/DHT)',
-            'Telegram Bot private chat (restricted strictly to TELEGRAM_ADMIN_IDS)'
+            'Telegram Bot private chat (restricted strictly to Allowed Users)'
           ],
           limits: [
             'Default SSRF policy blocks private, loopback, link-local & CGNAT (100.64.0.0/10)',

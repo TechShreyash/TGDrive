@@ -268,6 +268,7 @@ class TransferRecovery:
                             + record.bot_restart_guidance,
                             require_new_upload=True,
                         )
+                    registry.bot_imports_ended.add(identity)
                     if lifecycle.local_path:
                         context["interrupted_bot_cleanup_pending"] = True
                 plan = context.get("bot_intake")

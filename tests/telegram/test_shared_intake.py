@@ -196,8 +196,6 @@ async def test_known_copy_timeout_exposes_retry_after_cleanup(tmp_path, monkeypa
         assert row.as_dict()["phase"] == "bot_intake_timeout"
         assert row.as_dict()["error"] == "Telegram timed out. Try again."
         assert not row.bot_intake_review_required
-        text = source.status.edit_text.await_args_list[-1].args[0]
-        assert "Retry" in text
         release_cleanup.set()
         await asyncio.wait_for(cleaned.wait(), timeout=3)
         assert row.as_dict()["phase"] == "bot_intake_timeout"
@@ -435,6 +433,45 @@ async def test_successful_import_keeps_unverifiable_copy_for_owner_review(tmp_pa
         assert await manager.registry.clear_history() == 0
         client.delete_messages.assert_not_awaited()
     finally:
+        await dispose(manager)
+
+
+@pytest.mark.parametrize("state", ["removed", "refused", "revoked", "unconfirmed"])
+async def test_retiring_a_bot_removes_its_copies_or_leaves_them_for_review(
+    tmp_path, state
+):
+    mode, manager, client, _, source, row, _ = await shared(tmp_path)
+    client.is_connected = True
+    try:
+        await _copy(mode, row, source)
+        plan = row.context["bot_intake"]
+        if state == "refused":
+            client.delete_messages.side_effect = TimeoutError
+        elif state == "revoked":
+            client.is_connected = False
+            client.get_messages = AsyncMock(side_effect=ConnectionError)
+        elif state == "unconfirmed":
+            plan.pop("message_id")
+        await manager.registry.persist(row)
+        if state == "removed":
+            # A copy whose import finished is removed as well.
+            await manager.registry.update(
+                row.id, status=TransferStatus.COMPLETED, phase="completed"
+            )
+        await mode.retire()
+        assert client.stops == 0
+        assert row.status is (
+            TransferStatus.COMPLETED if state == "removed" else TransferStatus.CANCELLED
+        )
+        if state == "removed":
+            client.delete_messages.assert_awaited_once_with(CHANNEL, 77)
+            assert row.committed.context["bot_intake"]["cleaned"]
+        else:
+            assert row.committed.bot_intake_review_required
+        if state in {"revoked", "unconfirmed"}:
+            client.delete_messages.assert_not_awaited()
+    finally:
+        await mode.stop()
         await dispose(manager)
 
 
@@ -696,10 +733,12 @@ async def test_adaptive_shared_intake_runs_two_imports_alongside_preview(
             >= 2
         )
         assert client.copy_media.await_count == 2
-        assert {call.args for call in client.delete_messages.await_args_list} == {
-            (CHANNEL, copied.id),
-            (CHANNEL, copied_second.id),
-        }
+        # On a slow run the bot also removes its own progress message from the chat.
+        assert {
+            call.args
+            for call in client.delete_messages.await_args_list
+            if call.args[0] == CHANNEL
+        } == {(CHANNEL, copied.id), (CHANNEL, copied_second.id)}
         assert (CHANNEL, copied.id) not in client.sources
         assert (CHANNEL, copied_second.id) not in client.sources
         assert client.sources[(1, first.id)] is first

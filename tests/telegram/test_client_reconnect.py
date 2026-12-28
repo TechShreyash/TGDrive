@@ -251,10 +251,10 @@ async def test_bot_messages_wait_for_verification_without_registering_twice(
     register = Mock()
     monkeypatch.setattr(client.native, "add_event_handler", register, raising=False)
     mode = SimpleNamespace(
-        settings=SimpleNamespace(telegram_admin_ids=(1,)), _help=AsyncMock()
+        allows=lambda user_id: user_id == 1, _help=AsyncMock(), _button=AsyncMock()
     )
     client.register_bot(cast(Any, mode))
-    dispatch = register.call_args.args[0]
+    dispatch, press = (call.args[0] for call in register.call_args_list)
     message = SimpleNamespace(
         id=1, sender_id=1, raw_text="/help", file=None, photo=None
     )
@@ -269,20 +269,52 @@ async def test_bot_messages_wait_for_verification_without_registering_twice(
 
     try:
         await client.start()
+        client.accept_messages()
         monkeypatch.setattr(client.native, "connect", connect)
         await client.native.disconnect()
         await asyncio.wait_for(entered.wait(), 2)
         await dispatch(event)
+        await press(event)
         mode._help.assert_not_awaited()
+        mode._button.assert_not_awaited()
         release.set()
         # The held message is answered once the account is verified again.
         await eventually(lambda: mode._help.await_count == 1)
         assert client.is_connected
         await dispatch(event)
         assert mode._help.await_count == 2
-        assert register.call_count == 1
+        await press(event)
+        mode._button.assert_awaited_once()
+        assert register.call_count == 2
     finally:
         release.set()
+        await client.stop()
+
+
+async def test_bot_messages_wait_until_the_bot_may_accept_files(tmp_path, monkeypatch):
+    client, _waits = client_for(tmp_path, monkeypatch, updates=True)
+    register = Mock()
+    monkeypatch.setattr(client.native, "add_event_handler", register, raising=False)
+    mode = SimpleNamespace(allows=lambda _user: True, _help=AsyncMock())
+    client.register_bot(cast(Any, mode))
+    dispatch = register.call_args_list[0].args[0]
+    message = SimpleNamespace(
+        id=1, sender_id=1, raw_text="/help", file=None, photo=None
+    )
+    event = SimpleNamespace(is_private=True, sender_id=1, message=message)
+    try:
+        # Telegram sends missed messages before the bot's permissions are known.
+        await client.start()
+        await dispatch(event)
+        # The bot lacks permissions, so it stops and is started again later.
+        await client.stop()
+        await client.start()
+        await dispatch(event)
+        await asyncio.sleep(0)
+        mode._help.assert_not_awaited()
+        client.accept_messages()
+        await eventually(lambda: mode._help.await_count == 2)
+    finally:
         await client.stop()
 
 
@@ -322,3 +354,33 @@ async def test_stop_joins_native_shielded_cleanup_before_returning(
     finally:
         release.set()
         await stopped
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+async def test_a_renewed_token_reconnects_only_a_revoked_session(
+    tmp_path, monkeypatch, revoked
+):
+    client, _waits = client_for(tmp_path, monkeypatch, updates=True)
+    renewed = "123456:" + "n" * 30
+    try:
+        await client.renew_token(renewed)  # Before the first start.
+        assert not client.native.connected
+        await client.start()
+        connection = client._connection_task
+        if revoked:
+            me = client.native.me
+            monkeypatch.setattr(client.native, "me", None)
+            client.native.authorized = False
+            original = client.native.sign_in
+
+            async def sign_in(**values):
+                await original(**values)
+                client.native.me = me
+
+            monkeypatch.setattr(client.native, "sign_in", sign_in)
+        await client.renew_token(renewed)
+        assert client.is_connected
+        assert (client._connection_task is connection) is not revoked
+        assert client.native.sign_ins == ([{"bot_token": renewed}] if revoked else [])
+    finally:
+        await client.stop()

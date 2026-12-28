@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from pydantic import ValidationError
 
 from tgdrive.core.governor import MANAGED
-from tgdrive.settings.bot_settings import BotUploadPreferences
+from tgdrive.settings.bot_settings import BotUploadPreferences, environment_users
 from tgdrive.settings.managed_settings import (
+    SETTINGS_BESIDE,
     ManagedDocument,
     initial_clients,
     read_document,
+    saved_value,
 )
 from tgdrive.settings.performance_preferences import (
     PerformancePreferences,
@@ -25,6 +28,10 @@ POLICIES = {
 }
 # Every version 2 backup holds these. A policy added later is optional.
 _FIRST_POLICIES = frozenset({"performance-preferences.json", "bot-preferences.json"})
+
+
+# Only backups hold this row; a restore turns it into the usual settings.
+BOTS_ROW = "backup-bots"
 
 
 def _performance_defaults(settings):
@@ -51,7 +58,39 @@ def portable_policy(filename, value):
     policy = POLICIES[filename].model_validate(value).model_dump()
     if filename == "performance-preferences.json":
         return readable_by_older_versions(policy)
-    return policy
+    return {key: value for key, value in policy.items() if key not in SETTINGS_BESIDE}
+
+
+def _backup_document(document):
+    """Keep what a restored drive needs in the form that 2.3 accepts."""
+    # Account sessions are live account access, not necessary drive recovery data.
+    clients = [row for row in document.clients if row.kind == "bot"]
+    return document.model_copy(update={"clients": clients, "main_bot": None})
+
+
+def bots_row(settings, rows):
+    """The Main Bot and the Allowed Users of a drive, as one row of its backup.
+
+    TGDrive 2.3 refuses unknown fields in the credentials but ignores this row, so
+    it can still restore the backup. MAIN_BOT_TOKEN and TELEGRAM_ADMIN_IDS count
+    while nothing is saved, because a new server may not have them.
+    """
+    saved = {row["_id"]: saved_value(row) for row in rows}
+    main_bot = saved.get("telegram", {}).get("main_bot")
+    if main_bot is None and (token := settings.main_bot_token_value):
+        main_bot = {"credential": token, "enabled": settings.managed_main_bot_enabled}
+    preferences = BotUploadPreferences.model_validate(saved.get("bot-preferences", {}))
+    users = preferences.allowed_users
+    if users is None:
+        users = environment_users(settings) or None
+    document: dict[str, Any] = {
+        "avoid_temporary_copies": preferences.avoid_temporary_copies
+    }
+    if main_bot is not None:
+        document["main_bot"] = main_bot
+    if users is not None:
+        document["allowed_users"] = [user.model_dump() for user in users]
+    return {"_id": BOTS_ROW, "document": document}
 
 
 def collect_credentials(settings, runtime):
@@ -75,17 +114,13 @@ def collect_credentials(settings, runtime):
             api_hash=settings.api_hash,
             clients=initial_clients(settings),
         )
-    document = document.model_copy(
-        update={
-            "clients": [client for client in document.clients if client.kind == "bot"]
-        }
-    )
+    document = _backup_document(document)
     credentials["managed_document"] = json.loads(document.private_bytes())
     backend = runtime.mongo
     preferences = {}
     for filename, model in POLICIES.items():
         row = backend.db.settings.find_one({"_id": filename.removesuffix(".json")})
-        raw = row["document"] if row else None
+        raw = saved_value(row) if row else None
         if raw is None:
             if model is PerformancePreferences:
                 raw = {}
@@ -100,7 +135,7 @@ def collect_credentials(settings, runtime):
 
 def credentials_from_snapshot(settings, records):
     """Use the same captured database generation as the recovery catalog."""
-    rows = {row["_id"]: row["document"] for row in records["settings"]}
+    rows = {row["_id"]: saved_value(row) for row in records["settings"]}
     raw = rows.get("telegram")
     document = (
         ManagedDocument.model_validate(raw)
@@ -112,12 +147,7 @@ def credentials_from_snapshot(settings, records):
             clients=initial_clients(settings),
         )
     )
-    # Account sessions are live account access, not necessary drive recovery data.
-    document = document.model_copy(
-        update={
-            "clients": [client for client in document.clients if client.kind == "bot"]
-        }
-    )
+    document = _backup_document(document)
     document = ManagedDocument.model_validate(json.loads(document.private_bytes()))
     credentials = {
         "api_id": settings.api_id,
