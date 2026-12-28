@@ -175,6 +175,8 @@ export default function App() {
     const [refresh, setRefresh] = useState(0);
     const [metadataRefresh, setMetadataRefresh] = useState(0);
     const [dialog, setDialog] = useState<ActionDialogState | null>(null);
+    /** Opens when the browser has left the page of the preview. */
+    const followingDialog = useRef<ActionDialogState | null>(null);
     const activeDialog = useRef(dialog);
     useLayoutEffect(() => {
         activeDialog.current = dialog;
@@ -549,7 +551,8 @@ export default function App() {
                       }
                     : next,
             );
-            setDialog(null);
+            setDialog(followingDialog.current);
+            followingDialog.current = null;
             shellRef.current?.dismissMenus();
         };
         window.addEventListener("popstate", pop);
@@ -641,14 +644,17 @@ export default function App() {
         location.auth,
     ]);
 
-    const closeDialog = () => {
+    const closeDialog = () => leaveDialog(null);
+    const leaveDialog = (following: ActionDialogState | null) => {
         if (dialog?.type !== "preview") {
-            setDialog(null);
+            setDialog(following);
             return;
         }
-        setDialog(null);
         const next = clearPreviewLocation(defaultLocationHost);
         if (next) setLocation(next);
+        // Going back in the history closes every dialog, so that opens it.
+        else followingDialog.current = following;
+        setDialog(next && following);
     };
 
     const title =
@@ -1426,6 +1432,15 @@ export default function App() {
                             item={dialog.item}
                             siblings={dialog.siblings}
                             onNavigate={openSibling}
+                            onExtract={
+                                authenticated &&
+                                !isPublic &&
+                                !directory.read_only &&
+                                !dialog.item.read_only
+                                    ? (item) =>
+                                          leaveDialog({ type: "extract", item })
+                                    : undefined
+                            }
                             auth={location.auth}
                             progressMode={progressMode}
                             onClose={closeDialog}

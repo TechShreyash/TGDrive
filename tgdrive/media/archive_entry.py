@@ -1,4 +1,4 @@
-"""Turn the stored bytes of one file in a ZIP into its content.
+"""Turn the stored bytes of one file in an archive into its content.
 
 Works on a few MiB at a time, whatever the size of the file, and never writes
 anything to disk.
@@ -16,17 +16,17 @@ from typing import Any
 from tgdrive.media.port import MediaInvalidError
 
 PIECE_BYTES = 1024 * 1024
-DAMAGED = "This file is damaged inside the ZIP. Download the ZIP instead."
+DAMAGED = "This file is damaged inside the archive. Download the archive instead."
 
 
 @dataclass(frozen=True, slots=True)
 class ArchiveEntry:
-    """Where one file lies in a ZIP, and what its directory says about it."""
+    """Where one file lies in an archive, and what the archive says about it."""
 
     name: str
     size: int
     stored_size: int
-    crc: int
+    crc: int | None  # A TAR has no checksum of its files.
     deflated: bool
     start: int
 
@@ -37,11 +37,12 @@ class ArchiveEntry:
             entry = cls(**{key: result[key] for key in cls.__slots__})
         except KeyError as error:
             raise MediaInvalidError(DAMAGED) from error
-        numbers = entry.size, entry.stored_size, entry.crc, entry.start
+        numbers = entry.size, entry.stored_size, entry.crc or 0, entry.start
         if (
             not isinstance(entry.name, str)
             or type(entry.deflated) is not bool
             or any(type(number) is not int or number < 0 for number in numbers)
+            or (entry.crc is None and entry.deflated)
             or entry.start + entry.stored_size > archive_size
         ):
             raise MediaInvalidError(DAMAGED)
@@ -86,7 +87,7 @@ class _Decoder:
         if (
             self.written != self.entry.size
             or (self._inflate is not None and not self._inflate.eof)
-            or self._crc != self.entry.crc
+            or self.entry.crc not in {None, self._crc}
         ):
             raise MediaInvalidError(DAMAGED)
 

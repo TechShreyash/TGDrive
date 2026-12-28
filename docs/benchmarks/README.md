@@ -321,14 +321,25 @@ Cells with “not measured” are open.
 | Same server | 2.5 | 1.6 | 12.4 | 7.3 |
 | Atlas, other region | not measured | not measured | not measured | not measured |
 
-**Version 2.2 and 2.3.** The suite uses the API of version 2.3. For 2.2, measure the same
-1 GiB file by hand in the browser: upload until the file appears, a first download, and a
-second download.
+**Version 2.2 and 2.3.** Measured on 28 December 2026 with one bot on a container with
+2 CPUs and 2 GB. Version 2.3 ran on the same drive right after the update. The drive had
+about 1,050 items, 990 of them in the measured folder. Folders and search were measured
+20 times. The large file had 1 GiB.
 
-| Version | To the server Mbps | To Telegram Mbps | Cold download Mbps | Warm download Mbps |
-| --- | --- | --- | --- | --- |
-| 2.2 | not measured | not measured | not measured | not measured |
-| 2.3 | not measured | not measured | not measured | not measured |
+| | 2.2 | 2.3 |
+| --- | --- | --- |
+| Folder page p95 | 2.7 ms | 6.7 ms |
+| Folder pages per second, 24 at once | 340 | 165 |
+| Search p95 | 19.8 ms | 11.6 ms |
+| To the server | 518 Mbps | 420 Mbps |
+| To Telegram | 63 Mbps | 124 Mbps |
+| Cold download | 124 Mbps | 141 Mbps |
+| Warm download | 1,067 Mbps | 998 Mbps |
+
+Version 2.2 is faster at small folders because it keeps the whole drive in memory and looks
+through every item for each page. Version 2.3 asks MongoDB for one page, so its memory use
+and speed do not depend on the [size of the drive](#very-large-drives).
+Each speed is one run, and the load came from the same server.
 
 **Import through the bot, with and without temporary copies.** Encryption is on and at
 least two storage accounts are healthy.

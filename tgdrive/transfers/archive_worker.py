@@ -279,10 +279,8 @@ class BoundedStream:
             raise self.failure
 
 
-@contextmanager
-def compressed_source(path, compression, maximum):
-    # Stdlib wrappers and the EOF drain verify compression trailers; native gzip
-    # filtering alone does not check its CRC or uncompressed length.
+def compression_opener(compression):
+    """The function that opens a path or a file object for unpacked reading."""
     import bz2
     import gzip
     import lzma
@@ -290,12 +288,17 @@ def compressed_source(path, compression, maximum):
     if compression == "zstd":
         from compression.zstd import ZstdFile
 
-        opener = ZstdFile
-    else:
-        opener = {None: open, "gzip": gzip.open, "bzip2": bz2.open, "xz": lzma.open}[
-            compression
-        ]
-    with opener(path, "rb") as stream:
+        return ZstdFile
+    return {None: open, "gzip": gzip.open, "bzip2": bz2.open, "xz": lzma.open}[
+        compression
+    ]
+
+
+@contextmanager
+def compressed_source(path, compression, maximum):
+    # Stdlib wrappers and the EOF drain verify compression trailers; native gzip
+    # filtering alone does not check its CRC or uncompressed length.
+    with compression_opener(compression)(path, "rb") as stream:
         bounded = BoundedStream(stream, maximum)
         try:
             yield bounded

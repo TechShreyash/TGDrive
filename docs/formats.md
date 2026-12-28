@@ -19,12 +19,35 @@ inspect supported files before downloading.
 | Audio: MP3, M4A, AAC, FLAC, Ogg, Opus, WAV and WebA | The browser's own audio player, with the stored artwork if there is one. It goes on [where you stopped](guides/files.md#resume-playback-or-reading). There is no choice of audio track. |
 | Markdown | Rendered headings, lists, task lists, tables, emphasis, strikethrough and code, with a source view. Shows the first 256 KiB. Files above 64 KiB, or with an unusual amount of markup, open as source first. Links can't be clicked, images appear as their captions, and HTML is left out, so opening a file never contacts another site. |
 | Other supported text and code | Read-only preview of the first 256 KiB. Examples include plain text, CSV, JSON, YAML, HTML, JavaScript, Python, and shell scripts. Common programming languages, JSON, YAML, TOML, INI, CSS, HTML and XML get colours. In a very long file, the end stays without them. See the [extension map](../tgdrive/media/previews.py). |
-| ZIP and ZIP64 | Browse the folders, and open or [download a single file](guides/files.md#open-one-file-from-a-zip) without extracting the ZIP. Single files work with Stored and Deflate, the usual compression. Pictures (PNG, JPEG, GIF, WebP and AVIF up to 32 MiB) and the first 256 KiB of text open in the viewer. Single-volume archives only, with up to 10,000 entries and a 2 MiB directory. An encrypted file can appear in the listing when its directory is readable. |
+| ZIP and ZIP64 | Browse the folders, and open or [download a single file](guides/files.md#open-one-file-from-an-archive) without extracting the ZIP. Single files work with Stored and Deflate, the usual compression. Pictures (PNG, JPEG, GIF, WebP and AVIF up to 32 MiB) and the first 256 KiB of text open in the viewer. Single-volume archives only, with up to 10,000 entries and a 2 MiB directory. An encrypted file can appear in the listing when its directory is readable. |
+| TAR, 7z, RAR and RAR5 | The same viewer as for ZIP, with up to 10,000 entries. Files that are stored without compression open or download on their own: all in a plain TAR, and often pictures and videos in a RAR. For the others, extract the archive. See [what opens without extraction](#tar-7z-and-rar-without-extraction). |
+| Compressed TAR, such as `.tar.gz` and `.tar.zst` | Lists the files. To open one, extract the archive. |
 | Office, OpenDocument, ebooks and comics | Original download. |
 
 [Open or download a file](guides/files.md#open-preview-and-download) ·
 [Fix a playback problem](guides/files.md#video-wont-start-or-keeps-buffering) ·
 [Preview API](api.md#previews-and-media)
+
+### TAR, 7z and RAR without extraction
+
+| Format | List of files | Open or download one file |
+| --- | --- | --- |
+| TAR | The start of a very long TAR | Yes |
+| 7z | Complete, also for a solid archive | Only if it is stored without compression |
+| RAR and RAR5 | The start of a very long RAR | Only if it is stored without compression |
+| Compressed TAR | The start of a very long archive | No |
+
+- **Long archives.** A TAR or RAR has no table of contents, so TGDrive goes from file
+  to file. For one list it reads at most 32 MiB from Telegram, in blocks of 1 MiB, and
+  stops after 30 seconds. That is about 30 large files, or thousands of small ones. The
+  viewer says when the list is not complete.
+- **Compressed files.** Reading one could mean unpacking everything before it. Extract
+  the archive instead, or download it.
+- **Not listed.** Split archives, a 7z or RAR with hidden file names, damaged archives,
+  and archives that contain unsafe paths or the same file twice. The viewer says why.
+- **Links and special files** are listed, but do not open.
+
+A single compressed file, such as `notes.txt.gz`, has no preview. It can be extracted.
 
 ### Video and audio codecs
 

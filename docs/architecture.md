@@ -1206,19 +1206,31 @@ the central directory before allocating entries. For each
 route deadline. On systems that support resource limits, the subprocess has
 **384 MiB** of address space and **10 seconds** of CPU time.
 
+**TAR, 7z and RAR** use the same process, reads, slots and cache. The process
+reads only their headers, in Python (`media/archive_headers.py`). libarchive, which
+extracts archives, does not tell where in the archive a stored file lies. A 7z
+keeps its headers at the end; packed ones may take **2 MiB**, and **8 MiB** unpacked.
+A TAR or RAR is a chain of headers, and a compressed TAR is unpacked in memory to
+follow it. When a chain reaches the 32 MiB, **30 seconds**, **6 seconds** of CPU time
+for unpacking, or 10,000 entries, the listing so far is returned as `incomplete`. The
+process may hold **112 MiB** of data, enough for the dictionary of `xz -9`, and runs
+at a low priority. Paths are checked like those of a ZIP and never reach the disk.
+
 The server caches listings for five minutes. They use 2 to 512 MiB of memory,
 depending on the size of the server.
-Concurrent requests for the same ZIP share one parse. Each request rechecks
+Concurrent requests for the same archive share one parse. Each request rechecks
 access and source identity, including cache hits and conditional responses.
 
-**One file from a ZIP** (`GET /api/v1/archive-entry`) takes two steps. The isolated
+**One file from an archive** (`GET /api/v1/archive-entry`) takes two steps. The isolated
 worker finds the file and compares its entry in the central directory with the header in
 front of it: name, compression, flags, checksum and sizes. The bytes must end before the
 next file and before the directory, so files cannot overlap. TGDrive caches this place
 like a listing. Then it reads only the stored bytes of this file through the shared
 media cache, and decodes them in worker threads in pieces of up to **1 MiB**. Nothing is
 written to disk. Decoding stops at the declared size, and the last piece waits for the
-checksum. Files above **64 MiB** may expand to at most 200 times their stored size. The
+checksum. For the other formats the worker follows the headers again and returns only
+files that are stored as they are, so nothing has to be unpacked. Files in a ZIP above
+**64 MiB** may expand to at most 200 times their stored size. The
 route has the pacing, shutdown and access checks of `/file`.
 
 ## Thumbnail rendering internals

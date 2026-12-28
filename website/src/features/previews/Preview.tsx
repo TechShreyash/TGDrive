@@ -68,7 +68,7 @@ const PdfPreview = lazyViewer(
     () => import("./pdf/PdfPreview"),
 );
 const ArchivePreview = lazyViewer(
-    "Loading ZIP contents…",
+    "Loading archive contents…",
     () => import("./archives/ArchivePreview"),
 );
 const MarkdownPreview = lazyViewer(
@@ -199,6 +199,7 @@ export default function Preview({
     item,
     siblings,
     onNavigate,
+    onExtract,
     auth,
     progressMode,
     inFrame = false,
@@ -208,6 +209,8 @@ export default function Preview({
     /** The files of the listing in its order, with this one among them. */
     siblings?: readonly DriveItem[];
     onNavigate?: (item: DriveItem) => void;
+    /** Given to an owner who can extract an archive into the drive. */
+    onExtract?: (item: DriveItem) => void;
     auth: string;
     progressMode?: ReaderProgressMode;
     inFrame?: boolean;
@@ -437,6 +440,7 @@ export default function Preview({
                     auth={auth}
                     progressMode={progressMode}
                     inFrame={inFrame}
+                    onExtract={onExtract}
                     onClose={onClose}
                     viewer={viewer}
                     navigation={navigation}
@@ -491,6 +495,7 @@ function PreviewContent({
     auth,
     progressMode,
     inFrame,
+    onExtract,
     onClose,
     viewer,
     navigation,
@@ -509,6 +514,7 @@ function PreviewContent({
     auth: string;
     progressMode?: ReaderProgressMode;
     inFrame: boolean;
+    onExtract?: (item: DriveItem) => void;
     onClose?: () => void;
     viewer: RefObject<HTMLDialogElement | null>;
     /** The buttons for the previous and the next file. */
@@ -1252,8 +1258,12 @@ function PreviewContent({
                             ) : descriptor?.kind === "archive" ? (
                                 <ArchivePreview
                                     key={path + auth}
+                                    name={item.name}
                                     path={path}
                                     auth={auth}
+                                    onExtract={
+                                        onExtract && (() => onExtract(item))
+                                    }
                                     onFailure={setLoadError}
                                     onReceiving={setReceiving}
                                 />

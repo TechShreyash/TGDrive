@@ -1,4 +1,4 @@
-"""Read ZIP listings through a bounded parser process."""
+"""Read archive listings through a bounded parser process."""
 
 from __future__ import annotations
 
@@ -11,9 +11,11 @@ import sys
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager, suppress
-from pathlib import Path, PurePath
+from pathlib import Path
 
+from tgdrive.media.archive_headers import PACKED
 from tgdrive.media.port import MediaInvalidError, MediaUnsupportedError
+from tgdrive.transfers.archive_worker import archive_format
 
 BLOCK = 1024 * 1024
 MAX_READ = 32 * BLOCK
@@ -21,10 +23,24 @@ MAX_OUTPUT = 24 * BLOCK
 PROJECT_ROOT = str(Path(__file__).resolve().parents[2])
 
 
+def listable_format(name: str) -> tuple[str, str | None] | None:
+    """The container and compression of an archive that opens as a folder."""
+    try:
+        _, (container, compression) = archive_format(name)
+    except ValueError:
+        return None
+    # A lone compressed file has no list of files.
+    return None if container == "raw" else (container, compression)
+
+
 async def parse_archive(data, fetch, entry=None):
-    fmt = PurePath(data["name"]).suffix.lower().lstrip(".")
-    if fmt != "zip":
-        raise MediaUnsupportedError("This file has no ZIP preview.")
+    selected = listable_format(data["name"])
+    if selected is None:
+        raise MediaUnsupportedError("This file has no archive preview.")
+    container, compression = selected
+    if entry is not None and compression:
+        # Do not unpack the archive again only to give this answer.
+        raise MediaUnsupportedError(PACKED)
     # Deliberately do not pass Telegram credentials, owner secrets or inherited
     # application environment into a parser handling untrusted archive bytes.
     environment = {
@@ -51,6 +67,8 @@ async def parse_archive(data, fetch, entry=None):
                     {
                         "size": data["size"],
                         "entry": entry,
+                        "container": container,
+                        "compression": compression,
                     }
                 ).encode()
                 + b"\n"
@@ -60,7 +78,7 @@ async def parse_archive(data, fetch, entry=None):
                 line = await process.stdout.readline()
                 if not line or len(line) > MAX_OUTPUT:
                     raise MediaInvalidError(
-                        "The ZIP exceeds the preview limits or is damaged. "
+                        "The archive exceeds the preview limits or is damaged. "
                         "Download it instead.",
                     )
                 message = json.loads(line)
@@ -75,7 +93,7 @@ async def parse_archive(data, fetch, entry=None):
                         or total + count > MAX_READ
                     ):
                         raise MediaInvalidError(
-                            "This ZIP needs too much data for a selective preview. "
+                            "This archive needs too much data for a selective preview. "
                             "Download it instead.",
                         )
                     total += count
@@ -95,10 +113,10 @@ async def parse_archive(data, fetch, entry=None):
                 elif isinstance(message.get("result"), dict):
                     return message["result"]
                 else:
-                    raise MediaInvalidError("The ZIP could not be read.")
+                    raise MediaInvalidError("The archive could not be read.")
     except TimeoutError as exc:
         raise MediaInvalidError(
-            "This ZIP took too long to read. Download the original instead."
+            "This archive took too long to read. Download the original instead."
         ) from exc
     except (
         ValueError,
@@ -108,7 +126,7 @@ async def parse_archive(data, fetch, entry=None):
         asyncio.IncompleteReadError,
     ) as exc:
         raise MediaInvalidError(
-            "This ZIP could not be read. Download the original instead."
+            "This archive could not be read. Download the original instead."
         ) from exc
     finally:
         if process.returncode is None:
@@ -120,7 +138,7 @@ async def parse_archive(data, fetch, entry=None):
 
 
 class ArchivePreviewCache:
-    """Bounded ZIP listing reuse; authorization stays in the route."""
+    """Bounded archive listing reuse; authorization stays in the route."""
 
     def __init__(self, *, maximum=64 * BLOCK, entries=16, ttl=300):
         self.maximum, self.entries, self.ttl = maximum, entries, ttl

@@ -10,10 +10,11 @@ import {
     type EntryView,
 } from "./archiveEntry";
 
-/** One file out of a ZIP, shown in place of the list. */
+/** One file out of an archive, shown in place of the list. */
 export default function ArchiveEntryView({
     path,
     auth,
+    label,
     entry,
     view,
     onBack,
@@ -22,11 +23,13 @@ export default function ArchiveEntryView({
 }: {
     path: string;
     auth: string;
-    /** The full name inside the ZIP. */
+    /** What the archive is called: ZIP, TAR, 7z or RAR. */
+    label: string;
+    /** The full name inside the archive. */
     entry: string;
     view: EntryView;
     onBack: () => void;
-    /** The preview dialog explains that the ZIP itself is out of reach. */
+    /** The preview dialog explains that the archive itself is out of reach. */
     onAccessLost: (error: unknown) => void;
     onReceiving?: (receiving: boolean) => void;
 }) {
@@ -71,10 +74,10 @@ export default function ArchiveEntryView({
     }, [onReceiving, receiving]);
     const failure = error === null ? null : previewFailure(error, auth);
     return (
-        <section className="archive-preview" aria-label="File in ZIP">
+        <section className="archive-preview" aria-label={"File in " + label}>
             <div className="archive-entry-bar">
                 <button className="secondary-button" onClick={onBack}>
-                    <ArrowLeft size={16} aria-hidden="true" /> Back to ZIP
+                    <ArrowLeft size={16} aria-hidden="true" /> Back to {label}
                 </button>
                 <a
                     className="secondary-button"
@@ -96,7 +99,7 @@ export default function ArchiveEntryView({
                 <>
                     <ErrorNotice
                         message={
-                            // The reason is about the ZIP, so anyone may see it.
+                            // The reason is about the archive, so anyone may see it.
                             failure.kind === "unsupported" &&
                             error instanceof ApiError
                                 ? error.message

@@ -1604,6 +1604,58 @@ async def seed_zip(request: Request):
     return {"path": runtime.preview_path + "/" + item["id"]}
 
 
+@app.post("/__test__/other-archives")
+async def seed_other_archives(request: Request):
+    """Archives other than ZIP: plain, compressed, and too long to list."""
+    import gzip
+    import tarfile
+    import tempfile
+
+    import libarchive
+
+    from tests.support.book_samples import png
+
+    _control(request)
+
+    def make_tar(files):
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w") as archive:
+            for name, content in files.items():
+                item = tarfile.TarInfo(name)
+                item.size = len(content)
+                archive.addfile(item, io.BytesIO(content))
+        return output.getvalue()
+
+    files = {
+        "Documents/nested/notes.txt": b"hello",
+        "page.html": b"<script>window.archiveRan = 1</script>",
+        "photo.png": png(),
+    }
+    plain = make_tar(files)
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "made.7z"
+        with libarchive.file_writer(str(path), "7zip") as archive:
+            for name, content in files.items():
+                archive.add_file_from_memory(name, len(content), content)
+        packed = path.read_bytes()
+    samples = {
+        "folders.tar": plain,
+        "packed.tar.gz": gzip.compress(plain),
+        "packed.7z": packed,
+        "long.tar": make_tar(
+            {f"clip-{index:02}.bin": bytes(1024**2 + 1) for index in range(40)}
+        ),
+    }
+    paths = {}
+    for message_id, (name, content) in enumerate(samples.items(), 971):
+        runtime.payloads[message_id] = content
+        item = runtime.store.add_file(
+            runtime.preview_path, name, message_id, len(content)
+        )
+        paths[name] = runtime.preview_path + "/" + item["id"]
+    return {"paths": paths}
+
+
 @app.post("/__test__/document-samples")
 async def seed_document_samples(request: Request):
     _control(request)

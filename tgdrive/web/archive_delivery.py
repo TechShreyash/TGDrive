@@ -1,4 +1,4 @@
-"""List the files in a stored ZIP, and deliver one of them on its own."""
+"""List the files in a stored archive, and deliver one of them on its own."""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ from tgdrive.web.media_streaming import (
     _prime_response,
 )
 
-_BUSY = "The ZIP preview is busy. Try again shortly."
-_CHANGED = "The stored ZIP changed. Reopen it."
+_BUSY = "The archive preview is busy. Try again shortly."
+_CHANGED = "The stored archive changed. Reopen it."
 _MEDIA_STATUS: tuple[tuple[type[Exception], int], ...] = (
     (MediaUnsupportedError, 415),
     (MediaInvalidError, 422),
@@ -71,7 +71,7 @@ def build_archive_delivery_router(service: FileDeliveryService) -> APIRouter:
         entry: str | None,
         authorize: Callable[[], Awaitable[None]],
     ) -> tuple[bytes, str]:
-        """All entries of a ZIP, or the place of one, as JSON with its tag."""
+        """All entries of an archive, or the place of one, as JSON with its tag."""
         from tgdrive.media.archive_preview import parse_archive
         from tgdrive.media.file_range import read_range
 
@@ -166,9 +166,9 @@ def build_archive_delivery_router(service: FileDeliveryService) -> APIRouter:
         auth: Annotated[str | None, Query(max_length=512)] = None,
         preview: bool = False,
     ) -> Response:
-        """Send one file out of a ZIP, always as a download.
+        """Send one file out of an archive, always as a download.
 
-        Whoever made the ZIP chose its content, so nothing but a plain picture
+        Whoever made the archive chose its content, so nothing but a plain picture
         gets a type that a browser would act on.
         """
         from tgdrive.media.file_range import stream_range

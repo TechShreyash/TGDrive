@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { archiveEntries } from "./ArchivePreview";
 import {
+    archiveLabel,
     decodeText,
     entryUrl,
     entryView,
@@ -17,6 +18,17 @@ const open = (entry: string, auth = "") =>
     );
 
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+    ["files.ZIP", "ZIP"],
+    ["files.7Z", "7z"],
+    ["files.part1.rar", "RAR"],
+    ["zip.tar", "TAR"],
+    ["7z.tar.gz", "TAR"],
+    ["files.tzst", "TAR"],
+])("calls %s a %s", (name, label) => {
+    expect(archiveLabel(name)).toBe(label);
+});
 
 function answer(body: BodyInit | null, init?: ResponseInit) {
     const fetching = vi.fn(async (_url: string, _init: RequestInit) => {

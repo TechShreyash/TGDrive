@@ -1,4 +1,4 @@
-"""ZIP listing uses real authenticated routes and the isolated parser."""
+"""Archive listing uses real authenticated routes and the isolated parser."""
 
 import time
 from pathlib import Path
@@ -93,7 +93,7 @@ def test_single_files_open_and_download_from_a_zip(
     dialog.get_by_role("button", name="Back to ZIP", exact=True).click()
 
     dialog.get_by_role("button", name="damaged.txt", exact=True).click()
-    expect(dialog.get_by_role("alert")).to_contain_text("damaged inside the ZIP")
+    expect(dialog.get_by_role("alert")).to_contain_text("damaged inside the archive")
     dialog.get_by_role("button", name="Back to ZIP", exact=True).click()
 
     # The first file is marked as encrypted.
@@ -105,6 +105,87 @@ def test_single_files_open_and_download_from_a_zip(
     assert download.value.suggested_filename == "notes.txt"
     assert Path(download.value.path()).read_bytes() == b"hello"
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("width,theme", [(1536, "light"), (390, "dark")])
+def test_other_archives_open_as_folders(server: Server, desktop, width, theme):
+    _, page = desktop
+    page.set_viewport_size({"width": width, "height": 844 if width == 390 else 695})
+    page.add_init_script(f"localStorage.setItem('tgdrive.appearance', '{theme}')")
+    login(page, server.url)
+    server.control("/other-archives", method="POST")
+    page.reload()
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+
+    def show(name):
+        page.get_by_role("button", name=name, exact=True).dblclick()
+        return preview_dialog(page)
+
+    def close(dialog):
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+
+    # Single files open and download from a plain TAR, as from a ZIP.
+    dialog = show("folders.tar")
+    expect(dialog.get_by_role("region", name="TAR contents")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Extract archive")).to_have_count(0)
+    dialog.get_by_role("button", name="page.html", exact=True).click()
+    expect(dialog.get_by_role("region", name="Contents of page.html")).to_have_text(
+        "<script>window.archiveRan = 1</script>"
+    )
+    assert page.evaluate("window.archiveRan") is None
+    dialog.get_by_role("button", name="Back to TAR", exact=True).click()
+    dialog.get_by_role("button", name="photo.png", exact=True).click()
+    expect(dialog.get_by_role("img", name="photo.png", exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="Back to TAR", exact=True).click()
+    dialog.get_by_role("button", name="Documents", exact=True).click()
+    dialog.get_by_role("button", name="nested", exact=True).click()
+    with page.expect_download() as download:
+        dialog.get_by_role("link", name="Download notes.txt", exact=True).click()
+    assert Path(download.value.path()).read_bytes() == b"hello"
+    close(dialog)
+
+    dialog = show("long.tar")
+    expect(dialog.get_by_text("This list is not complete.")).to_be_visible()
+    expect(dialog.get_by_role("link", name="Download clip-00.bin")).to_be_visible()
+    close(dialog)
+
+    dialog = show("packed.tar.gz")
+    expect(dialog.get_by_text("The files in this TAR are compressed.")).to_be_visible()
+    expect(dialog.get_by_text("photo.png", exact=True)).to_be_visible()
+    close(dialog)
+
+    # Compressed files are listed, and the owner can extract them from there.
+    dialog = show("packed.7z")
+    expect(dialog.get_by_role("region", name="7z contents")).to_be_visible()
+    expect(dialog.get_by_text("photo.png", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("link", name="Download photo.png")).to_have_count(0)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    ARTIFACTS.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=ARTIFACTS / f"7z-{width}-{theme}.png")
+    dialog.get_by_role("button", name="Extract archive", exact=True).click()
+    extract = page.get_by_role("dialog", name="Extract archive", exact=True)
+    expect(extract).to_be_visible()
+    expect(extract.get_by_text("packed.7z")).to_be_visible()
+    expect(extract.get_by_label("New folder name", exact=True)).to_be_focused()
+    assert "preview=" not in page.url
+    page.keyboard.press("Escape")
+    expect(extract).to_have_count(0)
+
+
+def test_a_shared_7z_offers_no_extraction(server: Server, desktop, browser):
+    _, owner = desktop
+    login(owner, server.url)
+    path = server.control("/other-archives", method="POST")["paths"]["packed.7z"]
+    share = owner.request.post(server.url + "/api/v1/shares", data={"path": path})
+    auth = share.json()["auth"]
+    with browser.new_context() as guest:
+        page = guest.new_page()
+        page.goto(server.url + "/embed?" + urlencode({"path": path, "auth": auth}))
+        expect(
+            page.get_by_text("Download the 7z and extract it to open them.")
+        ).to_be_visible()
+        expect(page.get_by_role("button", name="Extract archive")).to_have_count(0)
 
 
 def test_zip_preview_share_is_scoped_and_revocable(server: Server, desktop, browser):

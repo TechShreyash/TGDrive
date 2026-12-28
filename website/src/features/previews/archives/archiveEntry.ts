@@ -28,7 +28,14 @@ const TEXT_NAMES = /^(dockerfile|makefile|license|readme|\.gitignore|\.env)$/i;
 
 export type EntryView = "text" | "image";
 
-/** How a file inside a ZIP can be shown here, or null for a download only. */
+/** What people call this kind of archive. */
+export function archiveLabel(name: string): string {
+    const [, kind] = /\.(zip|7z|rar)$/i.exec(name) ?? [];
+    if (!kind) return "TAR";
+    return kind.toLowerCase() === "7z" ? "7z" : kind.toUpperCase();
+}
+
+/** How a file inside an archive can be shown here, or null for a download only. */
 export function entryView(name: string, size: number): EntryView | null {
     const file = name.slice(name.lastIndexOf("/") + 1);
     const dot = file.lastIndexOf(".");
@@ -127,7 +134,7 @@ export type EntryContent =
     | { view: "text"; text: string; cut: boolean }
     | { view: "image"; image: Blob };
 
-/** Read one file out of a ZIP to show it. */
+/** Read one file out of an archive to show it. */
 export async function readEntry(
     {
         path,

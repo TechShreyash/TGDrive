@@ -477,10 +477,10 @@ new receipt for a missing file.
 
 Access is **Owner** or **Share**. Pass `path` and optional `auth` as for `/file`.
 An explicit share uses the link's permissions even in an owner session. Buffered
-previews and ZIP listings recheck access after preparing the response. A stored
+previews and archive listings recheck access after preparing the response. A stored
 file that is missing from Telegram returns `404 TELEGRAM_FILE_MISSING`; `detail`
 tells the owner how to restore it, and tells a visitor only that the file is
-unavailable. Cached ZIP
+unavailable. Cached archive
 listings, thumbnails and posters also require current access, including on
 conditional `304` responses. Revoked or expired links are denied. A changed share
 password requires a new unlock.
@@ -488,8 +488,8 @@ password requires a new unlock.
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
 | `GET /api/v1/preview` | `kind`: `text`, `pdf`, `video`, `archive` or `unsupported` | [Text preview limits](formats.md#file-previews) |
-| `GET /api/v1/books` | ZIP contents | ZIP returns `kind: archive` and entries with `name`, `directory`, uncompressed `size` and `encrypted`. A file that cannot be opened on its own also has `problem`, a sentence that says why. [Preview limits](architecture.md#pdf-and-zip-preview-internals) |
-| `GET /api/v1/archive-entry` | One file out of a ZIP, without extracting the rest | `entry` is the exact `name` from the listing. [Details](#one-file-from-a-zip) |
+| `GET /api/v1/books` | Contents of a ZIP, TAR, 7z or RAR | Returns `kind: archive` and entries with `name`, `directory`, uncompressed `size` and `encrypted`. A file that cannot be opened on its own also has `problem`, a sentence that says why, and `packed: true` if extracting the archive helps. `incomplete: true` means that only the start of a long TAR or RAR is listed. `415` and `422` say why an archive has no list. [Formats](formats.md#tar-7z-and-rar-without-extraction) and [preview limits](architecture.md#pdf-and-zip-preview-internals) |
+| `GET /api/v1/archive-entry` | One file out of an archive, without extracting the rest | `entry` is the exact `name` from the listing. [Details](#one-file-from-an-archive) |
 | `GET /api/v1/media` | Original metadata and stored image variants | `/file?quality=<id>` selects an image variant. Unsupported IDs return `404` |
 | `GET /api/v1/thumbnail` | Cover JPEG up to 128 KiB | `204` none; `304` unchanged; `503 THUMBNAIL_BUSY` with `Retry-After: 5` |
 | `GET /api/v1/poster` | Stored video poster up to 1 MiB | `204` none; `304`; `503 POSTER_BUSY` with `Retry-After: 5` |
@@ -500,21 +500,24 @@ password requires a new unlock.
 | `POST /api/v1/settings/thumbnails/rebuild/pause`, `POST /api/v1/settings/thumbnails/rebuild/resume` | Owner: pause the rebuild, or continue it | `503` when the media tools are unavailable |
 | `POST /api/v1/settings/thumbnails/rebuild/cancel` | Owner: stop the rebuild | |
 
-### One file from a ZIP
+### One file from an archive
 
-`GET /api/v1/archive-entry?path=<ZIP>&entry=<name>` follows the access, bandwidth and
-cache rules of `/file`. It works for files that are stored or use Deflate.
+`GET /api/v1/archive-entry?path=<archive>&entry=<name>` follows the access, bandwidth and
+cache rules of `/file`. It works for files in a ZIP that are stored or use Deflate, and
+for stored files in a plain TAR, 7z or RAR.
 
 - The answer is always a download (`Content-Disposition: attachment`) with `nosniff` and
   a sandbox policy. Its type is `application/octet-stream`, except for PNG, JPEG, GIF,
   WebP and AVIF pictures. HTML and SVG are never sent as such.
-- `Content-Length` is the size from the directory. Byte ranges are not supported.
+- `Content-Length` is the size that the archive states. Byte ranges are not supported.
 - `preview=1` gives the read the priority of a preview. The answer stays the same.
-- `415` means the file is encrypted, uses another compression, or is larger than 64 MiB
+- `415` means the file is encrypted, a link, uses another compression, or is larger than 64 MiB
   and would grow to more than 200 times its stored size.
-- `422` means the ZIP or this file is damaged, or has no file with this name.
+- `422` means the archive or this file is damaged, or there is no file with this name in
+  the part that TGDrive can list.
 - `503` with `Retry-After` means the server is busy.
-- TGDrive holds back the last piece until the checksum matches. If a large file turns out
+- TGDrive holds back the last piece until the checksum matches. A TAR has no
+  checksums, so there only the length is checked. If a large file turns out
   to be damaged on the way, the connection closes before `Content-Length` is reached.
 
 ### Saved progress

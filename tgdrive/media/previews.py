@@ -10,6 +10,7 @@ from pathlib import PurePath
 from typing import Any
 from urllib.parse import urlencode
 
+from tgdrive.media.archive_preview import listable_format
 from tgdrive.media.logical_media import read_logical_prefix
 from tgdrive.media.media_metadata import get_message
 from tgdrive.media.media_reader import media_cache_for, stream_pooled_media
@@ -215,7 +216,7 @@ async def describe_preview(
     extension = PurePath(file_name).suffix.lower().lstrip(".")
     language = _TEXT_LANGUAGES.get(extension or file_name.lower().lstrip("."))
     base: dict[str, Any] = {"name": file_name, "size": size}
-    if extension == "zip":
+    if listable_format(file_name):
         return base | {"kind": "archive"}
     if extension == "pdf":
         if size > PDF_PREVIEW_BYTES:

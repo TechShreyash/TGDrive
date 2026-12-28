@@ -46,6 +46,19 @@ describe("ZIP contents", () => {
             ).toThrow("invalid directory entry");
         },
     );
+    it("keeps which files need the archive extracted", () => {
+        const entries = [
+            { ...file("a.txt"), problem: "Compressed.", packed: true },
+        ];
+        expect(archiveEntries({ kind: "archive", entries })).toEqual(entries);
+        expect(archiveFolder(entries, "")[0]?.packed).toBe(true);
+        expect(() =>
+            archiveEntries({
+                kind: "archive",
+                entries: [{ ...file("a.txt"), packed: "yes" }],
+            }),
+        ).toThrow("invalid directory entry");
+    });
     it("rejects malformed sizes and unbounded entry counts", () => {
         for (const size of [-1, NaN, Infinity, 1.5])
             expect(() =>

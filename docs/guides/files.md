@@ -107,15 +107,16 @@ A picture opens as large as the window allows, but never larger than it is. 100%
 
 To change password protection, choose **PDF password** from the file menu. TGDrive saves a new copy. If the old password was incorrect, use **Retry** in **Transfers**.
 
-### Open one file from a ZIP
+### Open one file from an archive
 
-Open the ZIP to see its folders and files. The ZIP stays as it is, and nothing is added to your drive.
+Open a ZIP, TAR, 7z, or RAR to see its folders and files. The archive stays as it is, and nothing is added to your drive.
 
 - **Look at a file.** Choose its name. This works for pictures up to 32 MiB and for text, which shows its first 256 KB. A web page or an SVG picture opens as text, so it can't run anything.
 - **Save a file.** Choose the download button in its row.
-- **A file has no download button.** Its row says why: it is password protected, uses a compression TGDrive can't open here, or would grow to more than 200 times its size. Download the ZIP and open it on your device, or [extract it](#create-zips-and-extract-archives).
+- **A file has no download button.** Its row or the note above the list says why. Files in a 7z, a RAR, or a compressed TAR such as `.tar.gz` are usually packed together: choose **Extract archive**. Files with a password, or a compression TGDrive can't open here, need the archive on your device. The same goes for a file that would grow to more than 200 times its size.
+- **The list is not complete.** A long TAR or RAR shows only its first files, because TGDrive would have to read most of the archive to find the rest. Download it to see everything. [What opens without extraction](../formats.md#tar-7z-and-rar-without-extraction)
 
-A share link to the ZIP lets visitors do the same.
+A share link to the archive lets visitors do the same, but not extract it into your drive.
 
 ### Resume playback or reading
 

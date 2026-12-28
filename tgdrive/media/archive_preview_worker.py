@@ -1,4 +1,4 @@
-"""Read ZIP directories in an isolated process without extracting files."""
+"""List archives in an isolated process without extracting files."""
 
 from __future__ import annotations
 
@@ -6,15 +6,35 @@ import base64
 import contextlib
 import io
 import json
+import os
 import struct
 import sys
+import time
 from collections import OrderedDict
 from typing import Any
 from zipfile import ZipFile, ZipInfo
 
-BLOCK = 1024 * 1024
+from tgdrive.media.archive_headers import (
+    BLOCK,
+    MAX_ENTRIES,
+    ReadLimitError,
+    describe,
+    list_contents,
+    locate,
+)
+from tgdrive.media.archive_headers import (
+    ArchiveError as ZipPreviewError,
+)
+from tgdrive.media.archive_headers import (
+    ArchiveUnsupportedError as ZipUnsupportedError,
+)
+
 MAX_READ = 32 * BLOCK
-MAX_ENTRIES = 10000
+# Shorter than the 45 seconds that TGDrive waits, so that a list that ends early
+# still arrives.
+MAX_SECONDS = 30
+# Enough for the largest dictionary of xz -9, and near what TGDrive reserves.
+MAX_DATA_BYTES = 112 * BLOCK
 
 
 # A file beyond this size may not expand to more than 200 times its stored size.
@@ -26,14 +46,6 @@ SIZES_FOLLOW_FLAG = 1 << 3
 PATCH_FLAG = 1 << 5
 UTF8_FLAG = 1 << 11
 DAMAGED_ENTRY = "This file is damaged inside the ZIP. Download the ZIP instead."
-
-
-class ZipPreviewError(ValueError):
-    pass
-
-
-class ZipUnsupportedError(ZipPreviewError):
-    """The ZIP is readable, but this file in it cannot be opened alone."""
 
 
 def safe_name(name):
@@ -57,6 +69,7 @@ class RemoteFile(io.RawIOBase):
         self.maximum = maximum
         self.cache = OrderedDict()
         self.used = 0
+        self.deadline = time.monotonic() + MAX_SECONDS
 
     def readable(self):
         return True
@@ -78,7 +91,7 @@ class RemoteFile(io.RawIOBase):
             else -1
         )
         if not 0 <= value <= self.size:
-            raise ZipPreviewError("The ZIP requests an invalid byte range.")
+            raise ZipPreviewError("This archive is damaged. Download it instead.")
         self.pos = value
         return value
 
@@ -86,8 +99,8 @@ class RemoteFile(io.RawIOBase):
         if amount is None or amount < 0:
             amount = self.size - self.pos
         if amount > self.maximum:
-            raise ZipPreviewError(
-                "This ZIP needs too much data for a selective preview. "
+            raise ReadLimitError(
+                "This archive needs too much data for a selective preview. "
                 "Download it instead."
             )
         end = min(self.size, self.pos + amount)
@@ -97,14 +110,18 @@ class RemoteFile(io.RawIOBase):
             if block not in self.cache:
                 count = min(BLOCK, self.size - block * BLOCK)
                 if self.used + count > self.maximum:
-                    raise ZipPreviewError(
+                    raise ReadLimitError(
                         f"This archive needs more than {self.maximum // BLOCK} MiB "
                         "to list its contents. "
                         "Download it instead."
                     )
+                if time.monotonic() > self.deadline:
+                    raise ReadLimitError(
+                        "This archive took too long to read. Try again, or download it."
+                    )
                 data = self.fetch(block * BLOCK, count)
                 if len(data) != count:
-                    raise ZipPreviewError("The ZIP ended before its declared length.")
+                    raise ZipPreviewError("The archive ended before its stated length.")
                 self.used += count
                 self.cache[block] = data
                 while len(self.cache) > 4:
@@ -308,6 +325,9 @@ def run():
         resource.setrlimit(resource.RLIMIT_AS, (384 * BLOCK, 384 * BLOCK))
         resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
         resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_DATA, (MAX_DATA_BYTES, MAX_DATA_BYTES))
+        # Unpacking a compressed TAR must not slow down downloads.
+        os.nice(10)
     except ImportError:
         pass
     # Under memory pressure the kernel kills this worker, not TGDrive.
@@ -323,14 +343,23 @@ def run():
     try:
         source = RemoteFile(request["size"], fetch)
         entry = request.get("entry")
-        result = list_zip(source) if entry is None else locate_entry(source, entry)
+        container = request["container"]
+        if container == "zip":
+            result = list_zip(source) if entry is None else locate_entry(source, entry)
+        else:
+            contents = list_contents(
+                source, source.size, container, request["compression"]
+            )
+            result = describe(contents) if entry is None else locate(contents, entry)
         print(json.dumps({"result": result}), flush=True)
     except Exception as exc:
         message = (
             str(exc)
             if isinstance(exc, ZipPreviewError)
+            else "This archive needs too much memory to list. Download it instead."
+            if isinstance(exc, MemoryError) or "memory" in str(exc).lower()
             else (
-                "This ZIP is damaged, encrypted or uses an unsupported feature. "
+                "This archive is damaged, encrypted or uses an unsupported feature. "
                 "Download it to open in an archive app."
             )
         )
