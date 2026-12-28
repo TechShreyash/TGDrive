@@ -265,7 +265,6 @@
     clip-path: inset(50%);
 }
 .transfer-eta[data-short]::after {
-    content: attr(data-short);
     content: attr(data-short) / "";
 }
 

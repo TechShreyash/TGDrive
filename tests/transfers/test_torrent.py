@@ -690,7 +690,7 @@ async def test_default_peer_upload_limit_yields_to_the_owners_limit(tmp_path):
 def test_configured_peer_port_is_used_only_while_it_is_free():
     assert torrent._peer_ports(None) == torrent.PEER_PORTS
     with socket.socket() as listener:
-        listener.bind(("", 0))
+        listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
         assert torrent._peer_ports(port) == torrent.PEER_PORTS

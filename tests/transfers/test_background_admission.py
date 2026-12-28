@@ -102,6 +102,8 @@ async def test_waiting_background_stage_is_cancellable_without_leaking_admission
         ("/file", b"path=%2Fvideo", False),
         ("/api/v1/preview", b"", True),
         ("/api/v1/books", b"", True),
+        ("/api/v1/archive-entry", b"preview=1", True),
+        ("/api/v1/archive-entry", b"entry=a.txt", False),
         ("/api/v1/thumbnail", b"", True),
         ("/api/v1/poster", b"", True),
         ("/api/v1/media", b"", True),

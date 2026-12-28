@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import { File, Folder, LockKeyhole } from "lucide-react";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { Download, File, Folder, LockKeyhole } from "lucide-react";
 import { Spinner } from "../../../shared/components";
 import { formatBytes } from "../../../shared/types";
 import { cannotDisplay } from "../previewFailure";
 import { readPreviewJson } from "../previewIO";
+import ArchiveEntryView from "./ArchiveEntryView";
+import { entryUrl, entryView, type EntryView } from "./archiveEntry";
 import "./ArchivePreview.css";
 
 export interface ArchiveEntry {
@@ -11,6 +13,8 @@ export interface ArchiveEntry {
     directory: boolean;
     size: number;
     encrypted: boolean;
+    /** Why this file cannot be opened without the whole ZIP. */
+    problem?: string;
 }
 
 export function archiveEntries(value: unknown): ArchiveEntry[] {
@@ -38,6 +42,7 @@ export function archiveEntries(value: unknown): ArchiveEntry[] {
                 .some((part: string) => part === "." || part === "..") ||
             typeof entry.directory !== "boolean" ||
             typeof entry.encrypted !== "boolean" ||
+            !["string", "undefined"].includes(typeof entry.problem) ||
             !Number.isSafeInteger(entry.size) ||
             entry.size < 0
         )
@@ -77,6 +82,88 @@ export function archiveFolder(
     return [...folders.values()].sort(byName).concat(files.sort(byName));
 }
 
+function ArchiveRow({
+    entry,
+    href,
+    button,
+    onFolder,
+    onOpen,
+}: {
+    entry: ArchiveEntry;
+    href: string;
+    button?: RefObject<HTMLButtonElement | null>;
+    onFolder: () => void;
+    onOpen: (view: EntryView) => void;
+}) {
+    const { name, directory, size, encrypted, problem } = entry;
+    if (directory)
+        return (
+            <tr>
+                <td>
+                    <button className="archive-folder" onClick={onFolder}>
+                        <Folder size={18} aria-hidden="true" />
+                        <span>{name}</span>
+                    </button>
+                </td>
+                <td>—</td>
+                <td />
+            </tr>
+        );
+    const blocked = encrypted || !!problem;
+    const view = blocked ? null : entryView(name, size);
+    const label = (
+        <>
+            <File size={18} aria-hidden="true" />
+            <span>{name}</span>
+        </>
+    );
+    return (
+        <tr>
+            <td>
+                {view ? (
+                    <button
+                        ref={button}
+                        className="archive-folder"
+                        onClick={() => onOpen(view)}
+                    >
+                        {label}
+                    </button>
+                ) : (
+                    <span className="archive-file">
+                        {label}
+                        {encrypted ? (
+                            <span className="archive-problem">
+                                <LockKeyhole size={14} aria-hidden="true" />{" "}
+                                Password protected
+                            </span>
+                        ) : (
+                            problem && (
+                                <span className="archive-problem">
+                                    {problem}
+                                </span>
+                            )
+                        )}
+                    </span>
+                )}
+            </td>
+            <td>{formatBytes(size)}</td>
+            <td>
+                {!blocked && (
+                    <a
+                        className="icon-button"
+                        href={href}
+                        download
+                        aria-label={"Download " + name}
+                        title={"Download " + name}
+                    >
+                        <Download size={18} aria-hidden="true" />
+                    </a>
+                )}
+            </td>
+        </tr>
+    );
+}
+
 export default function ArchivePreview({
     path,
     auth,
@@ -93,12 +180,20 @@ export default function ArchivePreview({
     const [entries, setEntries] = useState<ArchiveEntry[] | null>(null);
     const [prefix, setPrefix] = useState("");
     const [page, setPage] = useState(0);
+    const [opened, setOpened] = useState<{
+        name: string;
+        view: EntryView;
+    } | null>(null);
     const heading = useRef<HTMLHeadingElement>(null);
+    // The row of the file that was open gets the focus back.
+    const returnTo = useRef("");
+    const returnButton = useRef<HTMLButtonElement>(null);
     useEffect(() => {
         const controller = new AbortController();
         const params = new URLSearchParams({ path });
         if (auth) params.set("auth", auth);
         setEntries(null);
+        setOpened(null);
         readPreviewJson("/api/v1/books?" + params, {
             auth,
             limit: 8 * 1024 * 1024,
@@ -116,6 +211,11 @@ export default function ArchivePreview({
     }, [path, auth, onFailure]);
     const receiving = !entries;
     useEffect(() => onReceiving?.(receiving), [onReceiving, receiving]);
+    useEffect(() => {
+        if (opened || !returnTo.current) return;
+        returnTo.current = "";
+        (returnButton.current ?? heading.current)?.focus();
+    }, [opened]);
     function navigate(next: string) {
         setPrefix(next);
         setPage(0);
@@ -126,6 +226,19 @@ export default function ArchivePreview({
             <div className="preview-loading" role="status">
                 <Spinner /> Reading ZIP directory…
             </div>
+        );
+    if (opened)
+        return (
+            <ArchiveEntryView
+                key={opened.name}
+                path={path}
+                auth={auth}
+                entry={opened.name}
+                view={opened.view}
+                onBack={() => setOpened(null)}
+                onAccessLost={onFailure}
+                onReceiving={onReceiving}
+            />
         );
     const rows = archiveFolder(entries, prefix);
     const parts = prefix.split("/").filter(Boolean);
@@ -159,8 +272,8 @@ export default function ArchivePreview({
                 {parts.at(-1) || "ZIP contents"}
             </h3>
             <p className="muted">
-                {rows.length} {rows.length === 1 ? "item" : "items"} · Read-only
-                preview. Files have not been extracted.
+                {rows.length} {rows.length === 1 ? "item" : "items"} · Open or
+                download single files here. The ZIP stays as it is.
             </p>
             {rows.length ? (
                 <table>
@@ -171,56 +284,37 @@ export default function ArchivePreview({
                         <tr>
                             <th scope="col">Name</th>
                             <th scope="col">Size</th>
+                            <th scope="col">
+                                <span className="sr-only">Download</span>
+                            </th>
                         </tr>
                     </thead>
                     <tbody>
                         {rows
                             .slice(page * 100, (page + 1) * 100)
                             .map((entry, index) => (
-                                <tr key={index}>
-                                    <td>
-                                        {entry.directory ? (
-                                            <button
-                                                className="archive-folder"
-                                                onClick={() =>
-                                                    navigate(
-                                                        prefix +
-                                                            entry.name +
-                                                            "/",
-                                                    )
-                                                }
-                                            >
-                                                <Folder
-                                                    size={18}
-                                                    aria-hidden="true"
-                                                />
-                                                <span>{entry.name}</span>
-                                            </button>
-                                        ) : (
-                                            <span className="archive-file">
-                                                <File
-                                                    size={18}
-                                                    aria-hidden="true"
-                                                />
-                                                <span>{entry.name}</span>
-                                                {entry.encrypted && (
-                                                    <span className="archive-encrypted">
-                                                        <LockKeyhole
-                                                            size={14}
-                                                            aria-hidden="true"
-                                                        />{" "}
-                                                        Password protected
-                                                    </span>
-                                                )}
-                                            </span>
-                                        )}
-                                    </td>
-                                    <td>
-                                        {entry.directory
-                                            ? "—"
-                                            : formatBytes(entry.size)}
-                                    </td>
-                                </tr>
+                                <ArchiveRow
+                                    key={index}
+                                    entry={entry}
+                                    href={entryUrl(
+                                        path,
+                                        prefix + entry.name,
+                                        auth,
+                                    )}
+                                    button={
+                                        returnTo.current === prefix + entry.name
+                                            ? returnButton
+                                            : undefined
+                                    }
+                                    onFolder={() =>
+                                        navigate(prefix + entry.name + "/")
+                                    }
+                                    onOpen={(view) => {
+                                        const name = prefix + entry.name;
+                                        returnTo.current = name;
+                                        setOpened({ name, view });
+                                    }}
+                                />
                             ))}
                     </tbody>
                 </table>

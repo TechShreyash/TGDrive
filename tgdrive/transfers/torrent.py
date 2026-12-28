@@ -556,7 +556,8 @@ def _peer_ports(port: int | None) -> str:
             with socket.socket(type=kind) as probe:
                 if kind == socket.SOCK_STREAM:
                     probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                probe.bind(("", port))
+                # This also fails while another torrent holds the port everywhere.
+                probe.bind(("127.0.0.1", port))
     except OSError:
         return PEER_PORTS
     return str(port)

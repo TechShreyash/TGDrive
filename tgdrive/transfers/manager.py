@@ -59,6 +59,7 @@ from tgdrive.transfers.tasks import (
 
 if TYPE_CHECKING:
     from tgdrive.transfers.link_imports import LinkKind
+    from tgdrive.transfers.maintenance import TransferMaintenance
     from tgdrive.transfers.uploads import ResumableUploads
 
 logger = logging.getLogger(__name__)
@@ -216,6 +217,7 @@ class TransferManager:
             Callable[[str, dict[str, bytes]], Awaitable[None]] | None
         ) = None
         self._workspace_cleanup_lock = asyncio.Lock()
+        self._maintenance: TransferMaintenance | None = None
         self._recovery = TransferRecovery(self.registry, self)
         # Startup settlement can now also ask the catalog what was saved.
         self.registry._recovery = self._recovery
@@ -333,8 +335,13 @@ class TransferManager:
         if declared_size == 0:
             await upload.close()
             raise TransferEmptyFile("Empty files cannot be uploaded to Telegram")
+        # The one-shot route receives the file in staging already; see staged_form.
+        move_to = getattr(getattr(upload, "file", None), "move_to", None)
+        arrived = declared_size if move_to is not None and declared_size else 0
         try:
-            check_staging(self.settings, self, declared_size or admission_limit)
+            check_staging(
+                self.settings, self, declared_size or admission_limit, written=arrived
+            )
         except BaseException:
             await upload.close()
             raise
@@ -346,7 +353,7 @@ class TransferManager:
             kind="receiving",
             name=file_name,
             staging_size=declared_size or admission_limit,
-            staging_written=0,
+            staging_written=arrived,
             local_path=str(local_path),
             destination=destination,
             destination_id=binding["id"],
@@ -396,11 +403,13 @@ class TransferManager:
                 raise TransferCancelled("Transfer cancelled")
             upload_dir.mkdir(parents=True, exist_ok=True)
             await self._check_capacity(upload_dir)
+            if move_to is not None:
+                await asyncio.to_thread(move_to, local_path)
             # The client is sending already. Waiting behind whole Telegram uploads
             # here would only make it give up.
             async with (
                 self._semaphore,
-                aiofiles.open(local_path, "xb") as output,
+                aiofiles.open(local_path, "xb" if move_to is None else "r+b") as output,
             ):
                 while True:
                     if record.cancel_event.is_set():
@@ -419,12 +428,13 @@ class TransferManager:
                             self,
                             record.context["staging_size"],
                             exclude=record.id,
-                            written=written - len(chunk),
+                            written=max(arrived, written - len(chunk)),
                             directory=upload_dir,
                         )
-                    await output.write(chunk)
+                    if move_to is None:
+                        await output.write(chunk)
                     await asyncio.to_thread(digest.update, chunk)
-                    record.context["staging_written"] = written
+                    record.context["staging_written"] = max(arrived, written)
                     await self.registry.update(
                         record.id,
                         current=written,
@@ -1403,9 +1413,19 @@ class TransferManager:
             cancel_on_exception=True,
         )
 
+    def start_maintenance(self) -> None:
+        """Clean up after ended uploads and old history in the background."""
+        from tgdrive.transfers.maintenance import TransferMaintenance
+
+        if self._maintenance is None:
+            self._maintenance = TransferMaintenance(self)
+            self._maintenance.start()
+
     async def close(self) -> None:
         uploads = getattr(self, "uploads", None)
         try:
+            if self._maintenance is not None:
+                await self._maintenance.close()
             if uploads is not None:
                 await uploads.save_progress()
         finally:

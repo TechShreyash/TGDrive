@@ -8,6 +8,7 @@ import secrets
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import suppress
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from tgdrive.core import encryption
@@ -62,6 +63,19 @@ async def decrypted(nonce: str | None, offset: int, data: bytes) -> bytes:
     return await owned_cpu(len(data), encryption.crypt, nonce, offset, data)
 
 
+@dataclass(slots=True)
+class DeliveryPace:
+    """What one stored part learned about the delivery, for the part after it.
+
+    A file with several parts is one download to its reader. Without this, every
+    part would begin with the two blocks of an unknown reader.
+    """
+
+    window: int = 0
+    rate: float | None = None
+    latency: float | None = None
+
+
 class _AdaptiveReadAhead:
     """Size a response pipeline from demonstrated delivery, not codec bitrate.
 
@@ -82,6 +96,14 @@ class _AdaptiveReadAhead:
         self._latency: float | None = None
         self.bulk = False
         self._drain_seconds = 0.0
+
+    def resume(self, pace: DeliveryPace) -> None:
+        """Begin with the reader that the previous part already measured."""
+        self.window = min(max(self.window, pace.window), self.maximum)
+        self._rate, self._latency = pace.rate, pace.latency
+
+    def remember(self, pace: DeliveryPace) -> None:
+        pace.window, pace.rate, pace.latency = self.window, self._rate, self._latency
 
     def observe_fetch(self, elapsed: float) -> None:
         elapsed = max(0.001, elapsed)
@@ -422,6 +444,7 @@ async def stream_pooled_media(
     cache: MediaReadCache | None = None,
     nonce: str | None = None,
     checksum: Checksum | None = None,
+    pace: DeliveryPace | None = None,
     _read_ahead_cls: type[_AdaptiveReadAhead] | None = None,
     _cache_resolver: Callable[[TelegramMediaPort], MediaReadCache] | None = None,
 ) -> AsyncGenerator[bytes]:
@@ -434,7 +457,8 @@ async def stream_pooled_media(
     clients; Telegram access hashes are not.
 
     ``nonce`` is the one the catalog stores for an encrypted document. ``checksum``
-    gets every yielded block in order, before the last access check.
+    gets every yielded block in order, before the last access check. ``pace`` is
+    shared by the parts of one file, read one after the other.
     """
     if limit <= 0:
         return
@@ -648,6 +672,8 @@ async def stream_pooled_media(
         )
     )
     controller.bulk = transfer in {"download", "intake"} and not background
+    if pace is not None:
+        controller.resume(pace)
     head_index = offset
     frames = _StreamFrames(scratch, read)
 
@@ -762,6 +788,8 @@ async def stream_pooled_media(
     finally:
         if idle_timer is not None:
             idle_timer.cancel()
+        if pace is not None:
+            controller.remember(pace)
         del data, frame
         try:
             await frames.close()

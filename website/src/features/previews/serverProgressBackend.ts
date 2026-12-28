@@ -46,6 +46,7 @@ interface ServerWriterState<K extends ReaderKind> {
 export function createServerProgressBackend<K extends ReaderKind>(options: {
     fileId: string;
     kind: K;
+    media?: "video" | "audio";
     onProblem: (message: string) => void;
     observedGeneration?: string | null;
     transport: ProgressTransport;
@@ -54,13 +55,16 @@ export function createServerProgressBackend<K extends ReaderKind>(options: {
     const {
         fileId,
         kind,
+        media = "video",
         onProblem,
         observedGeneration,
         transport,
         storagePort,
     } = options;
 
-    const subject = kind === "video" ? "video" : "PDF";
+    const subject = kind === "video" ? media : "PDF";
+    const title = { video: "Video", audio: "Audio", PDF: "PDF" }[subject];
+    const file = subject === "audio" ? "file" : subject;
     const sessionName = kind === "video" ? "playback" : "reading";
     const activity = kind === "video" ? "Playback" : "Reading";
     const prefix = kind.toUpperCase() + "_PROGRESS_";
@@ -114,9 +118,9 @@ export function createServerProgressBackend<K extends ReaderKind>(options: {
             onProblem(
                 conflict
                     ? apiError?.code === prefix + "SEQUENCE_STALE"
-                        ? `A newer ${subject} position is already saved. Reopen this ${subject} to save from here.`
-                        : `Another ${sessionName} session has newer ${subject} progress. Reopen this ${subject} to save from here.`
-                    : `${subject === "video" ? "Video" : "PDF"} progress could not be saved to the server. ${activity} still works; reopen this ${subject} to reload saved progress.`,
+                        ? `A newer ${subject} position is already saved. Reopen this ${file} to save from here.`
+                        : `Another ${sessionName} session has newer ${subject} progress. Reopen this ${file} to save from here.`
+                    : `${title} progress could not be saved to the server. ${activity} still works; reopen this ${file} to reload saved progress.`,
             );
     };
 

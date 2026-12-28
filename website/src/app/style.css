@@ -140,7 +140,6 @@ body,
     stroke-width: 2;
 }
 body {
-    font-family: var(--font-ui);
     color: var(--ink);
     background: var(--canvas);
     margin: 0;
@@ -292,10 +291,8 @@ form > select {
 }
 .sidebar {
     height: 100%;
-    padding: 0 16px 18px;
     display: flex;
     flex-direction: column;
-    overflow-y: auto;
     overscroll-behavior-y: contain;
     min-height: 0;
 }
@@ -309,17 +306,11 @@ form > select {
     width: max-content;
     flex-shrink: 0;
 }
-.sidebar > .brand {
-    height: 58px;
-    margin: 0 10px 8px;
-}
 .new-button {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 9px;
-    background: var(--action);
-    color: var(--on-action);
     height: 42px;
     min-width: 116px;
     font-size: 13.5px;
@@ -331,15 +322,9 @@ form > select {
     flex-shrink: 0;
     margin: 0 4px 16px;
     box-shadow: var(--shadow-sm, 0 1px 2px rgba(42, 35, 22, 0.06));
-    transition:
-        background 0.15s ease,
-        transform 0.1s ease;
 }
 .new-button:active {
     transform: scale(0.985);
-}
-.new-button:hover {
-    background: var(--action-hover);
 }
 .new-button[aria-expanded="true"] {
     position: relative;
@@ -348,7 +333,6 @@ form > select {
 .drive-nav {
     display: flex;
     flex-direction: column;
-    gap: 2px;
     flex: 0 0 auto;
 }
 .drive-nav a,
@@ -386,12 +370,7 @@ form > select {
 .nav-count {
     margin-left: auto;
     font-size: 11px;
-    min-width: 20px;
     text-align: center;
-    background: var(--line-subtle);
-    color: var(--muted);
-    border-radius: 10px;
-    padding: 1px 5px;
 }
 .nav-group {
     display: flex;
@@ -406,7 +385,6 @@ form > select {
 .nav-section-label {
     display: block;
     padding: 3px 13px 2px;
-    color: var(--muted);
     font-size: 11px;
     font-weight: 600;
     line-height: 18px;
@@ -457,9 +435,7 @@ form > select {
 
 .sidebar-bottom {
     flex-shrink: 0;
-    margin-top: 16px;
     padding: 12px 0 0;
-    border-top: 1px solid var(--line-subtle);
     color: var(--muted);
 }
 .sidebar-bottom p {
@@ -516,7 +492,6 @@ form > select {
     min-height: 44px;
     margin-top: 8px;
     padding: 0 13px;
-    border-radius: 8px;
     color: var(--muted);
     text-align: start;
 }
@@ -540,7 +515,6 @@ form > select {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    padding: 0 16px 14px 0;
     outline: none;
 }
 .topbar {
@@ -557,19 +531,10 @@ form > select {
     display: flex;
     align-items: center;
     gap: 8px;
-    background: var(--search);
-    border: 1px solid var(--line-subtle);
-    border-radius: 10px;
     max-width: 640px;
     width: 100%;
     min-width: 0;
-    padding: 0 6px 0 12px;
-    height: 42px;
     color: var(--muted);
-    transition:
-        background 0.14s ease,
-        border-color 0.14s ease,
-        box-shadow 0.14s ease;
 }
 .search-form input {
     border: 0 !important;
@@ -585,12 +550,7 @@ form > select {
 .search-form input:focus-visible {
     outline: none;
 }
-.search-form:focus-within {
-    background: var(--surface);
-    border-color: var(--input-line);
-}
 .search-form:has(input:focus-visible) {
-    outline: 2px solid var(--action);
     outline-offset: 0;
 }
 .search-form .icon-button {
@@ -607,9 +567,6 @@ form > select {
     min-width: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    background: var(--surface);
-    border-radius: 16px;
-    padding: 24px 24px 88px;
     scrollbar-gutter: stable;
 }
 .page-heading {
@@ -617,7 +574,6 @@ form > select {
     align-items: center;
     gap: 16px;
     min-height: 32px;
-    margin-bottom: 18px;
 }
 .page-heading > div:first-child {
     min-width: 0;
@@ -641,7 +597,6 @@ form > select {
 .breadcrumbs {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
     margin-bottom: 10px;
     font-size: 12px;
     color: var(--muted);
@@ -660,9 +615,6 @@ form > select {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.breadcrumbs a:hover {
-    text-decoration: underline;
-}
 .inline-actions {
     display: flex;
     align-items: center;
@@ -679,7 +631,6 @@ form > select {
     justify-content: center;
     gap: 8px;
     white-space: nowrap;
-    border-radius: 8px;
     font-weight: 500;
 }
 .primary-button,
@@ -741,16 +692,10 @@ form > select {
     flex-direction: column;
     text-align: center;
     color: var(--muted);
-    gap: 12px;
-}
-.empty-state > svg {
-    color: var(--icon);
-    margin-bottom: 5px;
 }
 .empty-state h2 {
     margin: 0;
     color: var(--ink);
-    font-size: 19px;
 }
 .empty-state p {
     max-width: 430px;
@@ -805,54 +750,24 @@ form > select {
 
 /* Shared menu surface base for the shell New menu. */
 .new-menu {
-    position: fixed;
-    top: 134px;
-    left: 20px;
-    z-index: 41;
     width: 224px;
     max-width: calc(100vw - 24px);
-    padding: 6px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
     color: var(--ink);
-    background: var(--surface-raised);
-    box-shadow: var(--menu-shadow);
 }
 .new-menu button {
     display: flex;
     align-items: center;
     gap: 12px;
     width: 100%;
-    padding: 11px 12px;
-    border-radius: 6px;
     text-align: left;
-    font-size: 13px;
-}
-.new-menu button:hover {
-    background: var(--hover);
 }
 
 progress {
     appearance: none;
     width: 100%;
-    height: 4px;
     border: 0;
-    border-radius: 6px;
     margin: 5px 0;
-    background: var(--line);
     accent-color: var(--action);
-}
-progress::-webkit-progress-bar {
-    background: var(--line);
-    border-radius: 6px;
-}
-progress::-webkit-progress-value {
-    background: var(--action);
-    border-radius: 6px;
-}
-progress::-moz-progress-bar {
-    background: var(--action);
-    border-radius: 6px;
 }
 .section-description {
     max-width: 650px;
@@ -1018,35 +933,24 @@ progress::-moz-progress-bar {
     }
 }
 .startup-status {
-    display: inline-flex;
-    align-items: center;
     gap: 10px;
 }
 .toast {
     position: fixed;
     inset: auto;
     margin: 0;
-    border: 0;
     bottom: 24px;
     left: 50%;
     transform: translateX(-50%);
     z-index: 100;
     display: flex;
     align-items: center;
-    gap: 18px;
-    background: var(--toast-surface);
-    color: var(--toast-ink);
-    border-radius: 10px;
-    padding: 10px 12px 10px 20px;
     max-width: min(560px, calc(100vw - 32px));
-    box-shadow: 0 5px 22px #14243b22;
-    font-size: 13px;
 }
 .toast[popover]:not(:popover-open) {
     display: none;
 }
 .toast .icon-button {
-    color: inherit;
     flex-shrink: 0;
 }
 .toast > span {
@@ -1055,9 +959,6 @@ progress::-moz-progress-bar {
     overflow-y: auto;
     overflow-wrap: anywhere;
     overscroll-behavior: contain;
-}
-.toast .icon-button:hover {
-    background: #ffffff18;
 }
 .toast-error {
     background: var(--danger);
@@ -1085,9 +986,6 @@ progress::-moz-progress-bar {
 .public-shell {
     grid-template-columns: minmax(0, 1fr);
 }
-.public-shell .main-content {
-    padding: 0 16px 14px;
-}
 .public-shell .topbar {
     justify-content: space-between;
 }
@@ -1106,13 +1004,8 @@ progress::-moz-progress-bar {
         transform: rotate(360deg);
     }
 }
-
-.toast {
-    color: var(--toast-ink);
-}
 .toast.toast-error {
     background: var(--danger);
-    color: var(--on-danger);
 }
 
 .search-form[aria-busy="true"] > .spinner {
@@ -1369,11 +1262,6 @@ textarea,
     width: 168px;
     max-height: var(--available-height, calc(100dvh - 24px));
     overflow-y: auto;
-    padding: 6px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface-raised);
-    box-shadow: var(--menu-shadow);
     z-index: 50;
 }
 .theme-menu button {
@@ -1381,21 +1269,12 @@ textarea,
     align-items: center;
     gap: 10px;
     width: 100%;
-    padding: 10px;
     background: transparent;
     border: 0;
-    border-radius: 6px;
     text-align: left;
 }
 .theme-menu button > span:first-of-type {
     flex: 1;
-}
-.theme-menu button:hover {
-    background: var(--hover);
-}
-.theme-menu button[aria-checked="true"] {
-    color: var(--action);
-    background: var(--action-soft);
 }
 .page-heading > .theme-control {
     margin-inline-start: auto;
@@ -1422,15 +1301,9 @@ textarea,
 .demo-marker {
     display: inline-flex;
     align-items: center;
-    padding: 2px 7px;
     border: 1px solid var(--line);
-    border-radius: 999px;
-    font-size: 10px;
-    font-weight: 650;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--muted);
-    background: var(--surface-subtle);
 }
 
 .brand-mark {
@@ -1508,15 +1381,6 @@ textarea,
     .app-shell {
         grid-template-columns: 232px minmax(0, 1fr);
     }
-    .sidebar {
-        padding-inline: 16px;
-    }
-    .workspace {
-        padding: 24px 24px 100px;
-    }
-    .main-content {
-        padding-right: 16px;
-    }
     .desktop-action {
         display: none;
     }
@@ -1533,23 +1397,13 @@ textarea,
     .main-content,
     .public-shell .main-content {
         height: 100dvh;
-        padding: 0;
     }
     .topbar {
         height: auto;
-        min-height: 52px;
         padding: env(safe-area-inset-top) 8px 0;
-        gap: 4px;
-        background: var(--surface);
-        border-bottom: 1px solid var(--line-subtle);
     }
     .search-form {
-        padding: 0 4px;
         gap: 2px;
-        height: 44px;
-    }
-    .search-form input {
-        font-size: 14px;
     }
     .mobile-menu {
         display: flex;
@@ -1558,18 +1412,12 @@ textarea,
         display: none;
     }
     .workspace {
-        padding: 16px 12px 24px;
-        border-radius: 0;
         min-height: 0;
         scrollbar-gutter: auto;
     }
     .page-heading {
         gap: 8px;
-        margin-bottom: 16px;
         align-items: center;
-    }
-    .page-heading h1 {
-        font-size: 24px;
     }
     .page-heading .primary-button {
         padding: 9px 11px;
@@ -1609,14 +1457,8 @@ textarea,
     .mobile-transfer-status {
         display: flex;
         align-items: center;
-        gap: 10px;
         flex: 0 0 auto;
-        width: 100%;
-        min-height: 48px;
-        padding: 10px 16px max(10px, env(safe-area-inset-bottom));
         border-top: 1px solid var(--line);
-        background: var(--surface);
-        color: var(--action);
         text-align: start;
         font-size: 13px;
     }
@@ -1640,10 +1482,6 @@ textarea,
         height: 44px;
     }
     .new-menu {
-        top: calc(52px + env(safe-area-inset-top));
-        bottom: auto;
-        left: auto;
-        right: 8px;
         max-width: calc(100vw - 16px);
         max-height: calc(
             100dvh - 64px - env(safe-area-inset-top) -
@@ -1672,10 +1510,6 @@ textarea,
     }
     .toast {
         bottom: 22px;
-        width: max-content;
-    }
-    .toast span {
-        max-width: calc(100vw - 110px);
     }
     .empty-state {
         padding: 64px 12px;
@@ -1707,7 +1541,6 @@ textarea,
         justify-content: flex-start;
     }
     .topbar {
-        gap: 8px;
         padding-inline: max(8px, env(safe-area-inset-left))
             max(8px, env(safe-area-inset-right));
     }

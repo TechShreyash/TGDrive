@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-    displayText,
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { displayText } from "./CodeText";
+import Preview, {
     imagePlaceholder,
     loadPreview,
     nativePreviewKind,
@@ -9,6 +11,43 @@ import {
 import { fileUrl, type DriveItem } from "../../shared/types";
 import { api } from "../../shared/api";
 afterEach(() => vi.unstubAllGlobals());
+
+describe("the files beside the open one", () => {
+    const file = (name: string) =>
+        ({ id: name, name, type: "file", path: "/" }) as DriveItem;
+    const files = [file("a.png"), file("b.png"), file("c.zip")];
+    const render = (item: DriveItem, siblings?: DriveItem[]) =>
+        renderToStaticMarkup(
+            createElement(Preview, {
+                item,
+                siblings,
+                auth: "",
+                onNavigate: vi.fn(),
+                onClose: vi.fn(),
+            }),
+        );
+    const state = (html: string, name: string) =>
+        new RegExp(`aria-label="${name}"[^>]*aria-disabled="(\\w+)"`).exec(
+            html,
+        )?.[1];
+
+    it("ends at the first and the last file", () => {
+        const first = render(files[0]!, files);
+        expect(state(first, "Previous file")).toBe("true");
+        expect(state(first, "Next file")).toBe("false");
+        expect(first).toContain('title="Next: b.png"');
+        // A file without a preview must not end the walk.
+        const last = render(files[2]!, files);
+        expect(last).toContain("file-details");
+        expect(state(last, "Previous file")).toBe("false");
+        expect(state(last, "Next file")).toBe("true");
+    });
+
+    it("offers no other file when there is none", () => {
+        expect(render(files[0]!, [files[0]!])).not.toContain("Next file");
+        expect(render(files[0]!)).not.toContain("Next file");
+    });
+});
 describe("bounded safe previews", () => {
     it("retries a full Telegram queue twice without shortening its retry delay", () => {
         const status = {

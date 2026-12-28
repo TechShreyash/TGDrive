@@ -116,6 +116,48 @@ describe("ReaderProgress formatting and resume boundaries", () => {
     });
 });
 
+describe("Messages about audio positions", () => {
+    it("names the file as audio in the server and the browser store", async () => {
+        const problems: string[] = [];
+        const options = {
+            fileId: "song",
+            kind: "video",
+            media: "audio",
+            onProblem: (message: string) => problems.push(message),
+        } as const;
+        const server = createReaderProgress({
+            ...options,
+            mode: "server",
+            transport: {
+                ...noopTransport(),
+                beginSession: async () => {
+                    throw new ApiError("offline", 503);
+                },
+            },
+            storage: memoryStoragePort().port,
+        });
+        await Promise.resolve();
+        server.observeActivation();
+        await server.start();
+        await vi.waitFor(() => expect(problems).toHaveLength(1));
+        expect(problems[0]).toMatch(/^Audio progress .* reopen this file /);
+        const local = createReaderProgress({
+            ...options,
+            mode: "share",
+            storage: memoryStoragePort(
+                {},
+                {
+                    getItem: () => {
+                        throw new Error("blocked");
+                    },
+                },
+            ).port,
+        });
+        await local.load(new AbortController().signal);
+        expect(problems[1]).toContain("Your audio position");
+    });
+});
+
 describe("ReaderProgress local storage adapter and legacy bookmarks", () => {
     it("reads legacy v1 video bookmarks and masks them on zero without deleting v1", async () => {
         const { port, stored } = memoryStoragePort({

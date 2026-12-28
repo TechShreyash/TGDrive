@@ -166,7 +166,7 @@ async def local_source():
     async def serve(request):
         seen.append((request.headers["User-Agent"], dict(request.cookies)))
         if "session" not in request.cookies:
-            response = web.HTTPFound(request.path)
+            response = web.HTTPFound("/file.bin")
             response.set_cookie("session", "one-import")
             raise response
         return web.Response(body=b"data")

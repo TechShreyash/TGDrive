@@ -333,7 +333,7 @@ All routes are **Owner**. Field meanings and limits are in
 | `GET /api/v1/performance/history` | `start`, `end` (Unix seconds, within 31 days): up to 360 bins plus lifetime `totals` | `422` bad range; `503` storage unavailable. Don't add the totals together |
 | `GET /api/v1/preloads` | Cached files, coverage as `[start, end)` intervals and jobs | |
 | `POST /api/v1/preloads` | `{"path"}`: preload a file | Rejected if it can't fit RAM or disk cache |
-| `POST /api/v1/preloads/clear` | `{"file_id"}` evicts one file; `{}` clears all cached bytes | Originals stay in Telegram |
+| `POST /api/v1/preloads/clear` | `{"file_id"}` evicts one file, by its ID in the list of `GET /api/v1/preloads`; `{}` clears all cached bytes | Originals stay in Telegram |
 | `POST /api/v1/preloads/{job_id}/cancel` | Cancel a preload | Keeps work other readers still need |
 
 The [speed check](performance-tuning.md#run-a-speed-check) has its own routes. Visitors
@@ -484,7 +484,8 @@ password requires a new unlock.
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
 | `GET /api/v1/preview` | `kind`: `text`, `pdf`, `video`, `archive` or `unsupported` | [Text preview limits](formats.md#file-previews) |
-| `GET /api/v1/books` | ZIP contents | ZIP returns `kind: archive` and entries with `name`, `directory`, uncompressed `size` and `encrypted`. [Preview limits](architecture.md#pdf-and-zip-preview-internals) |
+| `GET /api/v1/books` | ZIP contents | ZIP returns `kind: archive` and entries with `name`, `directory`, uncompressed `size` and `encrypted`. A file that cannot be opened on its own also has `problem`, a sentence that says why. [Preview limits](architecture.md#pdf-and-zip-preview-internals) |
+| `GET /api/v1/archive-entry` | One file out of a ZIP, without extracting the rest | `entry` is the exact `name` from the listing. [Details](#one-file-from-a-zip) |
 | `GET /api/v1/media` | Original metadata and stored image variants | `/file?quality=<id>` selects an image variant. Unsupported IDs return `404` |
 | `GET /api/v1/thumbnail` | Cover JPEG up to 128 KiB | `204` none; `304` unchanged; `503 THUMBNAIL_BUSY` with `Retry-After: 5` |
 | `GET /api/v1/poster` | Stored video poster up to 1 MiB | `204` none; `304`; `503 POSTER_BUSY` with `Retry-After: 5` |
@@ -495,18 +496,37 @@ password requires a new unlock.
 | `POST /api/v1/settings/thumbnails/rebuild/pause`, `POST /api/v1/settings/thumbnails/rebuild/resume` | Owner: pause the rebuild, or continue it | `503` when the media tools are unavailable |
 | `POST /api/v1/settings/thumbnails/rebuild/cancel` | Owner: stop the rebuild | |
 
-Owner or independently authenticated demo-admin cookies can use video and PDF progress;
+### One file from a ZIP
+
+`GET /api/v1/archive-entry?path=<ZIP>&entry=<name>` follows the access, bandwidth and
+cache rules of `/file`. It works for files that are stored or use Deflate.
+
+- The answer is always a download (`Content-Disposition: attachment`) with `nosniff` and
+  a sandbox policy. Its type is `application/octet-stream`, except for PNG, JPEG, GIF,
+  WebP and AVIF pictures. HTML and SVG are never sent as such.
+- `Content-Length` is the size from the directory. Byte ranges are not supported.
+- `preview=1` gives the read the priority of a preview. The answer stays the same.
+- `415` means the file is encrypted, uses another compression, or is larger than 64 MiB
+  and would grow to more than 200 times its stored size.
+- `422` means the ZIP or this file is damaged, or has no file with this name.
+- `503` with `Retry-After` means the server is busy.
+- TGDrive holds back the last piece until the checksum matches. If a large file turns out
+  to be damaged on the way, the connection closes before `Content-Length` is reached.
+
+### Saved progress
+
+Owner or independently authenticated demo-admin cookies can use video, audio and PDF progress;
 a share token or public-demo access alone does not authorize these routes. The
 response uses `Cache-Control: no-store` and progress is not included in ordinary
 file or share responses.
 
 | Method and route | Body | Result |
 | --- | --- | --- |
-| `GET /api/v1/files/{file_id}/progress?kind=video\|pdf` | — | `progress` is null or contains `position_seconds`, `duration_seconds` and `updated_at` (`video`) or `page_number`, `page_count` and `updated_at` (`pdf`) |
+| `GET /api/v1/files/{file_id}/progress?kind=video\|pdf` | — | `progress` is null or contains `position_seconds`, `duration_seconds` and `updated_at` (`video`, also for audio files) or `page_number`, `page_count` and `updated_at` (`pdf`) |
 | `GET /api/v1/files/{file_id}/progress/session?kind=video\|pdf` | — | `generation` is opaque or null |
 | `POST /api/v1/files/{file_id}/progress/session?kind=video\|pdf` | `expected_generation` (including null) | Starts a writer and returns `session_id`, `generation`, current `progress` and `save_interval_seconds` |
 | `PUT /api/v1/files/{file_id}/progress?kind=video\|pdf` | `session_id`, increasing `sequence`, video (`position_seconds`, `duration_seconds`) or PDF (`page_number`, `page_count`), optional `final` | Saves progress; a final save closes the writer |
-| `POST /api/v1/progress/summaries` | `{"kind": "video" \| "pdf", "file_ids": [...]}` (`kind` defaults to `"video"`; 0–128 entries before deduplication) | `progress` maps eligible file IDs to saved progress; unsaved, missing, trashed or non-matching items are omitted |
+| `POST /api/v1/progress/summaries` | `{"kind": "video" \| "pdf", "file_ids": [...]}` (`kind` defaults to `"video"`; 0–128 entries before deduplication) | `progress` maps eligible file IDs to saved progress; unsaved, missing, trashed or non-matching items are omitted, and so are audio files |
 
 Read the writer generation before starting playback or navigating a PDF. A successful start
 supersedes the previous writer and keeps the saved bookmark until the new writer
@@ -628,6 +648,10 @@ All routes are **Owner** and `no-store`. Storage: [finished history](architectur
 | `GET /api/v1/transfers/history` | `page` for numbered pages, or `before` + `before_id` cursors; `status`, `limit`, `q` | Returns the complete members of each selected task. Combining page and cursor returns `400` |
 | `DELETE /api/v1/transfers/history` | `{"exclude_folders": []}` clears finished display history | `{"cleared": N}` counts hidden live jobs and removed archived summaries. Active work and stored files remain available |
 | `POST /api/v1/transfers/location` | `transfer_id`, `destination`, `completed`: find a transfer's folder and item | `available: false` if moved to Trash or missing |
+
+History entries expire 90 days after their last change. With more than 20,000
+entries, the oldest ones expire after 7 days. Jobs that can still run or be retried do
+not expire.
 
 Statuses: `all`, `queued`, `running`, `finished`, `completed`, `error`,
 `cancelled`. `finished` covers the last three.
@@ -760,7 +784,7 @@ All routes are **Owner** `POST`.
 | `/api/getTransferByRequest` | `{"client_request_id"}` | Compatibility adapter for `/api/v1/transfers/requests/lookup` |
 | `/api/getTransferProgress` | `{"id"}` | Job snapshot |
 | `/api/cancelUpload` | `id` or `client_request_id`, not both | Compatibility adapter for `/api/v1/transfers/cancel` |
-| `/api/upload` | Multipart `file`, `path`, optional `client_request_id` | One-shot upload without resume |
+| `/api/upload` | Multipart `file`, `path`, optional `client_request_id` | One-shot upload without resume. The file arrives directly in the staging area, so it needs its size in free space once |
 
 Without a `filename`, the job's `name` starts as the last part of the link. It
 changes to the real name as soon as the source answers, before the first byte,

@@ -1,4 +1,4 @@
-"""List ZIP contents in an isolated process without extracting files."""
+"""Read ZIP directories in an isolated process without extracting files."""
 
 from __future__ import annotations
 
@@ -10,15 +10,30 @@ import struct
 import sys
 from collections import OrderedDict
 from typing import Any
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 BLOCK = 1024 * 1024
 MAX_READ = 32 * BLOCK
 MAX_ENTRIES = 10000
 
 
+# A file beyond this size may not expand to more than 200 times its stored size.
+RATIO_FREE_BYTES = 64 * BLOCK
+MAX_RATIO = 200
+STORED, DEFLATED = 0, 8
+ENCRYPTED_FLAGS = 1 | 1 << 6 | 1 << 13
+SIZES_FOLLOW_FLAG = 1 << 3
+PATCH_FLAG = 1 << 5
+UTF8_FLAG = 1 << 11
+DAMAGED_ENTRY = "This file is damaged inside the ZIP. Download the ZIP instead."
+
+
 class ZipPreviewError(ValueError):
     pass
+
+
+class ZipUnsupportedError(ZipPreviewError):
+    """The ZIP is readable, but this file in it cannot be opened alone."""
 
 
 def safe_name(name):
@@ -181,21 +196,108 @@ def open_zip(source):
     return archive
 
 
-def list_zip(source, entry=None) -> dict[str, Any]:
-    if entry is not None:
-        raise ZipPreviewError("ZIP previews list contents without extracting files.")
+def entry_problem(item: ZipInfo) -> str | None:
+    """Why this file cannot be opened on its own, or None."""
+    if item.flag_bits & ENCRYPTED_FLAGS:
+        return "This file is password protected. Download the ZIP to open it."
+    if item.compress_type not in {STORED, DEFLATED} or item.flag_bits & PATCH_FLAG:
+        return (
+            "This file uses a compression that cannot be opened here. "
+            "Download the ZIP instead."
+        )
+    if (
+        item.file_size > RATIO_FREE_BYTES
+        and item.file_size > item.compress_size * MAX_RATIO
+    ):
+        return (
+            "This file grows to more than 200 times its size in the ZIP, so it "
+            "cannot be opened here. Download the ZIP if you trust it."
+        )
+    return None
+
+
+def list_zip(source: RemoteFile) -> dict[str, Any]:
     with open_zip(source) as archive:
+        entries = []
+        for item in archive.infolist():
+            entry = {
+                "name": item.filename,
+                "directory": item.is_dir(),
+                "size": item.file_size,
+                "encrypted": bool(item.flag_bits & 1),
+            }
+            if not item.is_dir() and (problem := entry_problem(item)):
+                entry["problem"] = problem
+            entries.append(entry)
+        return {"kind": "archive", "entries": entries}
+
+
+def locate_entry(source: RemoteFile, name: str) -> dict[str, Any]:
+    """Find the stored bytes of one file, without reading them.
+
+    The central directory and the header in front of the file must agree, so no
+    other program can see another file behind the same name.
+    """
+    with open_zip(source) as archive:
+        item = archive.NameToInfo.get(name)
+        if item is None or item.is_dir():
+            raise ZipPreviewError("This file is not in the ZIP. Reopen the ZIP.")
+        if problem := entry_problem(item):
+            raise ZipUnsupportedError(problem)
+        # The bytes of this file end where the next file or the directory begins.
+        limit = min(
+            (
+                other.header_offset
+                for other in archive.infolist()
+                if other.header_offset > item.header_offset
+            ),
+            default=archive.start_dir,
+        )
+        limit = min(limit, archive.start_dir)
+        source.seek(item.header_offset)
+        header = source.read(30)
+        if len(header) != 30:
+            raise ZipPreviewError(DAMAGED_ENTRY)
+        (
+            signature,
+            _version,
+            flags,
+            method,
+            _modified,
+            crc,
+            stored,
+            size,
+            name_length,
+            extra_length,
+        ) = struct.unpack("<4s3H4L2H", header)
+        local_name = source.read(name_length)
+        start = item.header_offset + 30 + name_length + extra_length
+        encoding = "utf-8" if item.flag_bits & UTF8_FLAG else "cp437"
+        # A writer that did not know the sizes yet puts them after the file, and
+        # ZIP64 keeps them in an extra field.
+        repeated = bool(flags & SIZES_FOLLOW_FLAG) or (
+            crc == item.CRC
+            and stored in {item.compress_size, 0xFFFFFFFF}
+            and size in {item.file_size, 0xFFFFFFFF}
+        )
+        if (
+            signature != b"PK\x03\x04"
+            or flags & (ENCRYPTED_FLAGS | PATCH_FLAG)
+            or method != item.compress_type
+            or local_name.decode(encoding) != item.orig_filename
+            or not repeated
+            or start + item.compress_size > limit
+            or (method == STORED and item.compress_size != item.file_size)
+        ):
+            raise ZipPreviewError(DAMAGED_ENTRY)
         return {
-            "kind": "archive",
-            "entries": [
-                {
-                    "name": item.filename,
-                    "directory": item.is_dir(),
-                    "size": item.file_size,
-                    "encrypted": bool(item.flag_bits & 1),
-                }
-                for item in archive.infolist()
-            ],
+            "kind": "entry",
+            "name": item.filename,
+            "size": item.file_size,
+            "stored_size": item.compress_size,
+            "crc": item.CRC,
+            "deflated": method == DEFLATED,
+            "start": start,
         }
 
 
@@ -219,7 +321,9 @@ def run():
         return base64.b64decode(reply["data"], validate=True)
 
     try:
-        result = list_zip(RemoteFile(request["size"], fetch), request.get("entry"))
+        source = RemoteFile(request["size"], fetch)
+        entry = request.get("entry")
+        result = list_zip(source) if entry is None else locate_entry(source, entry)
         print(json.dumps({"result": result}), flush=True)
     except Exception as exc:
         message = (
@@ -230,7 +334,11 @@ def run():
                 "Download it to open in an archive app."
             )
         )
-        print(json.dumps({"error": message[:500]}), flush=True)
+        unsupported = isinstance(exc, ZipUnsupportedError)
+        print(
+            json.dumps({"error": message[:500], "unsupported": unsupported}),
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

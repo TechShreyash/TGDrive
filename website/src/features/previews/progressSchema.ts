@@ -80,6 +80,8 @@ export interface BrowserStoragePort {
 export interface ReaderProgressOptions<K extends ReaderKind> {
     fileId: string;
     kind: K;
+    /** What messages call the file. Audio positions are stored like video. */
+    media?: "video" | "audio";
     mode: ReaderProgressMode | null;
     onProblem: (message: string) => void;
     observedGeneration?: string | null;

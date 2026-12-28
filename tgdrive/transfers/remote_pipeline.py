@@ -118,6 +118,7 @@ async def run_remote_pipeline(
     filename: str | None,
 ) -> None:
     from tgdrive.transfers.manager import TransferCancelled
+    from tgdrive.transfers.multipart_transfer import DESTINATION_RECHECK_SECONDS
 
     download_dir = manager.cache_dir / "remote" / record.id
     try:
@@ -132,7 +133,11 @@ async def run_remote_pipeline(
                 context["size"],
             )
             return
-        destination = await manager._check_destination_or_cancel(record, destination)
+        if time.time() - record.created_at > DESTINATION_RECHECK_SECONDS:
+            # Otherwise it was checked a moment ago, and it is before each send.
+            destination = await manager._check_destination_or_cancel(
+                record, destination
+            )
         if record.cancel_event.is_set():
             raise TransferCancelled("Transfer destination is unavailable")
         from tgdrive.transfers.remote_scheduler import WARM_STAGING_WINDOW
@@ -149,6 +154,9 @@ async def run_remote_pipeline(
             phase="source_retry_wait"
             if retry_not_before > time.time()
             else "checking_source",
+            # A restart ends an unfinished import in any phase. The first bytes
+            # save this together with the name and size from the source.
+            save=False,
         )
         admitted = False
         headers_received = False

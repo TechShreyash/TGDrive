@@ -88,7 +88,10 @@ async def parse_archive(data, fetch, entry=None):
                     )
                     await process.stdin.drain()
                 elif "error" in message:
-                    raise MediaInvalidError(str(message["error"])[:500])
+                    problem = str(message["error"])[:500]
+                    if message.get("unsupported"):
+                        raise MediaUnsupportedError(problem)
+                    raise MediaInvalidError(problem)
                 elif isinstance(message.get("result"), dict):
                     return message["result"]
                 else:

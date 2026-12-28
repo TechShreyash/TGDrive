@@ -6,6 +6,7 @@ import {
     listingPosition,
     navigateLocation,
     pushPreviewLocation,
+    replacePreviewLocation,
     readLocation,
     rememberListing,
     searchHistoryOffset,
@@ -244,6 +245,17 @@ describe("Location URL and history.state synchronization", () => {
             "https://drive.test/?path=%2Fother&preview=file2",
         );
         expect(host.state).toEqual({ tgdrivePreview: true });
+
+        // The next file replaces the entry, so Back still leads to the list.
+        expect(replacePreviewLocation(host, "file3").previewId).toBe("file3");
+        expect(host.href).toBe(
+            "https://drive.test/?path=%2Fother&preview=file3",
+        );
+        expect(host.state).toEqual({ tgdrivePreview: true });
+        replacePreviewLocation(host, "file4", "/third");
+        expect(host.href).toBe(
+            "https://drive.test/?path=%2Fthird&preview=file4",
+        );
 
         // Replacing preview URL strips preview param and clears state when not going back.
         const directHost = createMemoryLocationHost(

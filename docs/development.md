@@ -113,9 +113,12 @@ measure live Telegram/MongoDB throughput or certify deployment.
 | Focused area | Where to look |
 | --- | --- |
 | Upload recovery, folder moves, errors and cross-tab cancellation | [`test_browser_transfer_recovery.py`](../tests/browser/test_browser_transfer_recovery.py) and transfer journal/receipt tests; preserve acknowledged offsets and source files after history cleanup. |
-| Video and PDF resume and owner/share isolation | `tests/storage/test_reader_progress.py`, `tests/web/test_reader_progress.py`, `website/src/features/previews/ReaderProgress.test.ts`, `tests/browser/test_browser_player_resume.py` and `tests/browser/test_browser_pdf_resume.py`; cover ordered writers, completion, failed saves and recovery. |
+| Video, audio and PDF resume and owner/share isolation | `tests/storage/test_reader_progress.py`, `tests/web/test_reader_progress.py`, `website/src/features/previews/ReaderProgress.test.ts`, `audioProgress.test.ts`, `tests/browser/test_browser_player_resume.py` and `tests/browser/test_browser_pdf_resume.py`; cover ordered writers, completion, failed saves and recovery. |
+| Image zoom, next and previous file, and code colours | `website/src/features/previews/{imageZoom,previewSiblings,highlight}.test.*` and [`test_browser_viewer_navigation.py`](../tests/browser/test_browser_viewer_navigation.py). |
 | Navigation reuse, stale requests and share indicators | [`test_browser_navigation_requests.py`](../tests/browser/test_browser_navigation_requests.py) and [`test_catalog_statistics.py`](../tests/storage/test_catalog_statistics.py). |
 | Idle/hidden polling and thumbnail scroll reuse | `website/src/app/statusPolling.test.ts`, `website/src/features/transfers/jobPolling.test.ts`, `tests/browser/test_browser_file_views.py`; sending/retry correctness stays independent of polling. |
+| PDF search, outline and pinch zoom | `pdfText.test.ts`, `pdfSearch.test.ts`, `pdfPageText.test.ts`, `pdfOutline.test.ts` and `pinchZoom.test.ts` in `website/src/features/previews/pdf/`; browser flows in `tests/browser/test_browser_pdf_search.py`. |
+| Single files from a ZIP | `tests/media/test_archive_entry.py` (also hostile ZIPs), `tests/web/test_archive_entry.py`, `website/src/features/previews/archives/archiveEntry.test.ts` and `tests/browser/test_browser_zip_preview.py`. |
 | Thumbnail regeneration and selective readers | `tests/media/test_thumbnail_rebuild.py`, `test_generated_thumbnails.py`, `test_thumbnails.py`, `test_zip_preview.py`, `test_multipart_previews.py`; synthetic browser flows in `test_browser_thumbnail_rebuild.py` and `test_browser_zip_preview.py`. |
 
 <details>

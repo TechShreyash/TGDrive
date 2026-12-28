@@ -103,10 +103,196 @@
     }
 }
 
+/*
+ * Everything below starts with .file-preview: pages/previews.css loads later
+ * and would win against a single class.
+ */
+
+/* ---------- Image: fitted by the layout, and placed by hand when zoomed ---------- */
+
+.file-preview .image-stage {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    padding: 24px;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+}
+.file-preview .image-stage > img {
+    display: block;
+    width: auto;
+    height: auto;
+    min-width: min(240px, 100%);
+    min-height: min(240px, 100%);
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: 6px;
+    box-shadow: 0 24px 60px -24px #000e;
+    /* Enlarging a small picture without being asked would only blur it. */
+    object-fit: scale-down;
+}
 /* The stored thumbnail, stretched to the place the original will take. */
-.file-preview .preview-surface-image > img[data-placeholder] {
+.file-preview .image-stage > img[data-placeholder] {
     width: 100%;
     height: 100%;
     background: center / contain no-repeat;
     box-shadow: none;
+}
+.file-preview .image-stage-zoomed {
+    cursor: grab;
+}
+.file-preview .image-stage-zoomed:active {
+    cursor: grabbing;
+}
+.file-preview .image-stage-zoomed > img {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    min-width: 0;
+    min-height: 0;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+    box-shadow: none;
+}
+.file-preview .preview-image-bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-height: 52px;
+    padding: 4px 56px max(4px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line-subtle);
+    background: var(--surface);
+}
+.file-preview .preview-image-bar[hidden] {
+    display: none;
+}
+.file-preview .image-zoom {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+.file-preview .image-zoom .icon-button {
+    color: var(--ink);
+}
+.file-preview .image-zoom-level {
+    min-width: 6ch;
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+.file-preview .icon-button[aria-disabled="true"] {
+    opacity: 0.4;
+    cursor: default;
+}
+.file-preview .icon-button[aria-disabled="true"]:hover {
+    background: transparent;
+}
+
+/* ---------- Previous and next file ---------- */
+
+.file-preview .preview-siblings {
+    display: flex;
+    flex: none;
+}
+.file-preview .preview-siblings .icon-button {
+    width: 36px;
+    height: 36px;
+    color: var(--ink);
+}
+.file-preview .preview-siblings .icon-button:not([aria-disabled="true"]):hover {
+    background: var(--hover);
+}
+/* A PDF needs its toolbar for the pages, so a narrow one has no room left. */
+@media (max-width: 900px) {
+    .file-preview .preview-header-reader .preview-siblings {
+        display: none;
+    }
+}
+.file-preview.file-details .preview-siblings {
+    position: absolute;
+    top: 14px;
+    left: 14px;
+}
+.file-preview.file-details.file-preview-siblings .file-details-body {
+    padding-top: 64px;
+}
+@media (max-width: 720px), (any-pointer: coarse) {
+    .file-preview .preview-siblings .icon-button,
+    .file-preview .image-zoom .icon-button {
+        width: 44px;
+        height: 44px;
+    }
+    .file-preview.file-details .preview-siblings {
+        top: 10px;
+        left: 10px;
+    }
+}
+@media (max-width: 720px) {
+    .file-preview .image-stage {
+        padding: 12px;
+    }
+    /* Beside the zoom, so that the name of the picture keeps its place. */
+    .file-preview-image .preview-fullscreen-surface {
+        position: relative;
+    }
+    .file-preview.file-preview-image .preview-siblings {
+        position: absolute;
+        right: 8px;
+        bottom: max(4px, env(safe-area-inset-bottom));
+        left: 8px;
+        justify-content: space-between;
+        pointer-events: none;
+    }
+    .file-preview.file-preview-image .preview-siblings .icon-button {
+        pointer-events: auto;
+    }
+}
+
+/* ---------- Audio: the saved position has a place of its own ---------- */
+
+.file-preview .preview-surface-audio {
+    align-items: safe center;
+    overflow: auto;
+}
+.file-preview .audio-resume {
+    display: flex;
+    flex-wrap: wrap;
+    grid-column: 1 / -1;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 12px;
+    min-height: 44px;
+    margin-block: -12px -8px;
+    color: var(--muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+.file-preview .audio-resume .text-button {
+    min-height: 44px;
+}
+
+/* ---------- Source text ---------- */
+
+.file-preview .code-comment {
+    color: light-dark(#5c6773, #9aa5b4);
+}
+.file-preview .code-string {
+    color: light-dark(#0a6b35, #7fd79a);
+}
+.file-preview .code-keyword {
+    color: light-dark(#8329b8, #d3a6ff);
+}
+.file-preview .code-number {
+    color: light-dark(#a84400, #ffb37a);
+}
+.file-preview .code-name {
+    color: light-dark(#0b57b8, #8dbbff);
 }

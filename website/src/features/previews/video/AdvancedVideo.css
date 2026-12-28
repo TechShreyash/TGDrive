@@ -90,6 +90,43 @@
     margin: 0;
     font-variant-numeric: tabular-nums;
 }
+.advanced-resumed {
+    position: absolute;
+    left: 16px;
+    bottom: 102px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: calc(100% - 32px);
+    padding-inline-start: 12px;
+    border-radius: 8px;
+    color: #eef1f5;
+    background: #15171be6;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+.advanced-resumed button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 4px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #b6c9ff;
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+}
+.advanced-resumed button:hover {
+    background: #414449;
+}
+.advanced-resumed button:focus-visible {
+    outline: 2px solid #b6c9ff;
+    outline-offset: -2px;
+}
 .advanced-notices {
     position: absolute;
     inset: 12px 16px auto;

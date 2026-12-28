@@ -638,7 +638,7 @@ offsets continue to require synchronized bytes and a MongoDB receipt commit.
 | Account part/metadata pacing | 48 requests/s |
 | Combined upload/download operations per account | 3 |
 | Waiting origin operations, installation-wide | [256–4,096](#sizes-for-your-server) |
-| Preferred document split (owner setting) | 2000 MiB; choose 1–2000, 0 also means 2000 |
+| Preferred document split (owner setting) | 2000 MiB, with [automatic parts](#automatic-parts); choose 1–1999 for a fixed size |
 
 These count origin operations/RPCs, not viewers or whole files. More queue space
 permits longer waits, not throughput. Rate limits are protective application
@@ -649,6 +649,22 @@ and queue size keep their configured values. The Main Bot and storage clients
 use the same account request settings for scheduled document reads, upload
 parts and metadata lookups. The Main Bot's native download fallback paces file
 payloads at Telethon's progress callbacks.
+
+<a name="automatic-parts"></a>
+
+One bot sends much slower than a server can. With the standard split size,
+TGDrive therefore divides a file from 256 MiB into two to four parts of at least
+128 MiB, one for each healthy storage account. A 1 GiB upload on a server with
+2 CPUs and 11 bots:
+
+| Parts | Time to Telegram | Speed |
+| --- | --- | --- |
+| 1 | 67.5 s | 127 Mbps |
+| 2 | 40.6 s | 212 Mbps |
+| 4 | 24.6 s | 349 Mbps |
+
+More parts did not help: with 512 MiB, eight parts were slower than four. A drive
+with one storage account sends whole documents, as before.
 
 <details>
 <summary>Splits, Premium and tuning tradeoffs</summary>

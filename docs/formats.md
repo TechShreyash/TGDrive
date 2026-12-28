@@ -12,14 +12,14 @@ inspect supported files before downloading.
 
 | File | Browser preview |
 | --- | --- |
-| PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and SVG | Image viewer. Rendering depends on the browser. |
+| PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and SVG | Image viewer with [zoom](guides/files.md#look-closely-at-a-picture). Rendering depends on the browser. |
 | HEIC, HEIF and TIFF | Original download. They can still have a [thumbnail](thumbnails.md) in My Files. |
-| PDF | Page, zoom and fit controls. Up to 256 MiB and 10,000 pages. Page images up to 40 megapixels, or 16 on touch devices. |
+| PDF | Page, zoom and fit controls, search in the text, and the outline if the PDF has one. Search stops counting at 10,000 matches. Up to 256 MiB and 10,000 pages. Page images up to 40 megapixels, or 16 on touch devices. |
 | Video: MP4, M4V, MOV, MKV, WebM, OGV, AVI, MPEG, 3GP, M2TS, FLV, WMV, ASF and VOB | Original playback, without conversion. If the file has more than one audio track or has subtitles, the player lets you choose. Whether it plays depends on the [codecs inside](#video-and-audio-codecs). |
-| Audio: MP3, M4A, AAC, FLAC, Ogg, Opus, WAV and WebA | The browser's own audio player, with the stored artwork if there is one. There is no choice of audio track. |
+| Audio: MP3, M4A, AAC, FLAC, Ogg, Opus, WAV and WebA | The browser's own audio player, with the stored artwork if there is one. It goes on [where you stopped](guides/files.md#resume-playback-or-reading). There is no choice of audio track. |
 | Markdown | Rendered headings, lists, task lists, tables, emphasis, strikethrough and code, with a source view. Shows the first 256 KiB. Files above 64 KiB, or with an unusual amount of markup, open as source first. Links can't be clicked, images appear as their captions, and HTML is left out, so opening a file never contacts another site. |
-| Other supported text and code | Read-only preview of the first 256 KiB. Examples include plain text, CSV, JSON, YAML, HTML, JavaScript, Python, and shell scripts. See the [extension map](../tgdrive/media/previews.py). |
-| ZIP and ZIP64 | Browse the directory without extracting it. Single-volume archives only, with up to 10,000 entries and a 2 MiB directory. An encrypted file can appear in the listing when its directory is readable. |
+| Other supported text and code | Read-only preview of the first 256 KiB. Examples include plain text, CSV, JSON, YAML, HTML, JavaScript, Python, and shell scripts. Common programming languages, JSON, YAML, TOML, INI, CSS, HTML and XML get colours. In a very long file, the end stays without them. See the [extension map](../tgdrive/media/previews.py). |
+| ZIP and ZIP64 | Browse the folders, and open or [download a single file](guides/files.md#open-one-file-from-a-zip) without extracting the ZIP. Single files work with Stored and Deflate, the usual compression. Pictures (PNG, JPEG, GIF, WebP and AVIF up to 32 MiB) and the first 256 KiB of text open in the viewer. Single-volume archives only, with up to 10,000 entries and a 2 MiB directory. An encrypted file can appear in the listing when its directory is readable. |
 | Office, OpenDocument, ebooks and comics | Original download. |
 
 [Open or download a file](guides/files.md#open-preview-and-download) ·

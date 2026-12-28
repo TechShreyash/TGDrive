@@ -14,9 +14,7 @@
     padding: 0;
 }
 .workspace {
-    border: 0;
     border-inline-start: 1px solid var(--line-subtle);
-    border-radius: 0;
 }
 .sidebar {
     background: var(--canvas);
@@ -24,11 +22,6 @@
 .nav-section-label {
     color: var(--muted);
     letter-spacing: 0;
-}
-.drive-nav a {
-    transition:
-        background-color 140ms ease-out,
-        color 140ms ease-out;
 }
 .new-button {
     background: var(--action);
@@ -44,39 +37,12 @@
 }
 .page-heading h1 {
     font-family: var(--font-display);
-    font-size: 28px;
-    font-weight: 540;
-    letter-spacing: -0.025em;
-    line-height: 1.15;
 }
 .performance-settings > .performance-section-heading {
-    align-items: center;
     gap: 16px;
 }
 .performance-settings > .performance-section-heading p {
     margin: 0;
-    font-size: 13px;
-    max-width: 62ch;
-}
-.performance-settings .performance-setting-group {
-    padding: 12px 16px 4px;
-    margin: 24px 0 0;
-    background: var(--surface-subtle);
-    border: 1px solid var(--line);
-}
-.performance-settings .performance-setting-group legend {
-    padding-inline: 10px;
-    margin-left: -8px;
-    color: var(--ink);
-    font-size: 16px;
-}
-.configuration-group-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 9px;
-}
-.configuration-group-title svg {
-    color: var(--action);
 }
 .performance-field {
     padding-block: 16px;
@@ -103,8 +69,6 @@
     min-height: 42px;
     margin: 0;
     padding: 8px 34px 8px 12px;
-    background: var(--canvas);
-    border-color: var(--input-line);
     font-size: 14px;
     color: var(--ink);
 }
@@ -159,12 +123,6 @@
     color: var(--muted);
     line-height: 1.55;
 }
-.performance-settings .performance-advanced {
-    background: var(--surface-subtle);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 8px 20px;
-}
 .performance-advanced > summary {
     color: var(--warning);
     font-size: 14px;
@@ -173,9 +131,6 @@
     font-size: 12px;
 }
 .preference-section.mantine-Paper-root {
-    margin-block: 24px;
-    padding: 20px;
-    background: var(--surface-subtle);
     border-color: var(--line);
 }
 .configuration-section-heading {
@@ -191,7 +146,6 @@
 }
 .preference-section .upload-limit-setting {
     padding: 12px 0;
-    border-top: 0;
 }
 .preference-section .upload-limit-stepper {
     background: var(--canvas);
@@ -199,12 +153,6 @@
 .performance-actions,
 .upload-settings-actions {
     gap: 10px;
-}
-.performance-actions {
-    background: var(--surface-subtle);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 14px 16px;
 }
 .performance-save-state {
     display: inline-flex;
@@ -247,7 +195,6 @@
     border: 1px solid var(--danger);
     color: var(--danger-soft-ink);
     padding: 12px 14px;
-    border-radius: 10px;
 }
 .error-notice .mantine-Alert-message {
     color: var(--danger-soft-ink);
@@ -257,38 +204,24 @@
     background: var(--success-soft);
     border: 1px solid var(--line);
     padding: 12px 14px;
-    border-radius: 10px;
     color: var(--success);
     font-size: 13px;
 }
 .performance-toolbar {
     padding-bottom: 18px;
 }
-.performance-view-tabs.mantine-Tabs-list {
-    gap: 4px;
-}
 .performance-view-tabs.mantine-Tabs-list::before {
     display: none;
 }
 .performance-view-tabs .mantine-Tabs-tab {
-    min-height: 40px;
-    padding: 10px 14px;
-    border: 0;
-    border-radius: 0;
     border-bottom: 2px solid transparent;
     color: var(--muted);
 }
 .performance-view-tabs .mantine-Tabs-tab[data-active] {
-    color: var(--action);
-    background: transparent;
     border-bottom-color: var(--action);
-}
-.performance-view-tabs .mantine-Tabs-tab:hover {
-    background: var(--hover);
 }
 .performance-metric-chart.mantine-Paper-root {
     padding: 18px;
-    background: var(--surface-subtle);
     border-color: var(--line);
 }
 .performance-resource-charts {
@@ -314,15 +247,9 @@
     margin-bottom: 0;
 }
 .performance-live-traffic {
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--surface-subtle);
     padding: 18px;
 }
 .performance-all-time {
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--surface-subtle);
     padding: 18px;
     margin-top: 0;
 }
@@ -368,14 +295,6 @@
     border: 1px solid var(--line);
     border-radius: 12px;
 }
-.storage-page > .settings-section,
-.connection-management > .settings-section {
-    background: var(--surface-subtle);
-    padding: 20px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    margin-bottom: 20px;
-}
 .storage-protection:has(.connection-ready) {
     background: var(--success-soft);
     border-color: var(--line);
@@ -398,23 +317,14 @@
 }
 @media (max-width: 720px),
     (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
-    .main-content {
-        padding-top: 0;
-    }
     .workspace {
         border-inline-start: 0;
-        border-radius: 0;
     }
     .performance-settings > .performance-section-heading {
-        align-items: flex-start;
         flex-wrap: wrap;
     }
     .performance-settings > .performance-section-heading > a {
         font-size: 12px;
-    }
-    .performance-settings .performance-setting-group {
-        padding: 12px 14px 4px;
-        margin-top: 20px;
     }
     .performance-field {
         grid-template-columns: 1fr;
@@ -434,7 +344,6 @@
     }
     .performance-actions {
         gap: 10px;
-        padding: 12px;
     }
     .performance-actions .performance-save-state {
         flex-basis: 100%;
@@ -446,9 +355,6 @@
     }
     .performance-actions .mantine-Button-root.text-button {
         flex-basis: 100%;
-    }
-    .preference-section.mantine-Paper-root {
-        padding: 16px;
     }
     .upload-settings-actions {
         flex-wrap: wrap;
@@ -467,10 +373,6 @@
     .performance-all-time {
         padding: 14px;
         margin-block: 8px;
-    }
-    .storage-page > .settings-section,
-    .connection-management > .settings-section {
-        padding: 16px;
     }
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -551,22 +453,8 @@ textarea {
 .performance-overview-grid:not([hidden]) {
     gap: 20px;
 }
-.performance-settings .performance-setting-group {
-    margin-top: 16px;
-    padding-top: 8px;
-}
-.performance-settings .performance-setting-group legend {
-    margin-bottom: 0;
-}
 .preference-section .configuration-section-heading h2 {
     margin: 0;
-}
-.performance-settings .performance-field {
-    padding-block: 12px;
-}
-.performance-settings .performance-save-scope {
-    margin-top: 14px;
-    font-size: 12px;
 }
 .preference-section.mantine-Paper-root {
     margin-block: 10px 18px;
@@ -615,10 +503,7 @@ textarea {
     border-top: 0;
 }
 .performance-actions {
-    background: transparent;
-    border: 0;
     border-top: 1px solid var(--line);
-    border-radius: 0;
     padding: 14px 0;
 }
 .performance-settings .performance-section-heading {

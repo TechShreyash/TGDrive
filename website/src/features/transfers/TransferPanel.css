@@ -22,10 +22,8 @@
     background: var(--hover);
 }
 .transfer-heading h2 {
-    display: flex;
     align-items: center;
     gap: 9px;
-    margin: 0;
     font-size: 13px;
 }
 .transfer-heading .inline-actions {
@@ -78,9 +76,6 @@
 .transfer-batch + .transfer-batch {
     border-top: 1px solid var(--line);
 }
-.transfer-batch-files {
-    border-top: 1px solid var(--line);
-}
 .transfer-files-toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -88,7 +83,6 @@
     justify-content: space-between;
     gap: 8px;
     padding: 10px 16px;
-    background: var(--canvas);
     color: var(--muted);
     font-size: 11px;
 }
@@ -225,11 +219,6 @@
 .transfer-page .transfer-batch + .transfer-batch {
     border-top: 0;
 }
-@media (max-width: 480px) {
-    .transfer-batch-files {
-        margin-inline-start: 12px;
-    }
-}
 
 /* Disclosure is one stable target; navigation is a separate row action. */
 .transfer-batch-files {
@@ -270,18 +259,12 @@
     .transfer-help {
         font-size: 10px;
     }
-    .transfer-center .text-button {
-        min-height: 32px;
-    }
     .transfer-heading .icon-button {
         width: 40px;
         height: 40px;
     }
     .transfer-heading .text-button {
         min-height: 40px;
-    }
-    .transfer-filters button {
-        min-height: 44px;
     }
     .transfer-center .text-button {
         min-height: 44px;

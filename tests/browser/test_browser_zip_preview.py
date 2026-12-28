@@ -1,6 +1,7 @@
 """ZIP listing uses real authenticated routes and the isolated parser."""
 
 import time
+from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
@@ -60,6 +61,52 @@ def test_zip_folder_navigation_without_extracting(
     page.screenshot(path=ARTIFACTS / f"zip-{width}-{theme}.png")
 
 
+@pytest.mark.parametrize("width,theme", [(1536, "light"), (390, "dark")])
+def test_single_files_open_and_download_from_a_zip(
+    server: Server, desktop, width, theme
+):
+    _, page = desktop
+    page.set_viewport_size({"width": width, "height": 844 if width == 390 else 695})
+    page.add_init_script(f"localStorage.setItem('tgdrive.appearance', '{theme}')")
+    login(page, server.url)
+    server.control("/zip", method="POST")
+    page.reload()
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    page.get_by_role("button", name="folders.zip", exact=True).dblclick()
+    dialog = preview_dialog(page)
+
+    # A web page from a ZIP is shown as its text and never runs.
+    dialog.get_by_role("button", name="page.html", exact=True).click()
+    expect(dialog.get_by_role("heading", name="page.html", exact=True)).to_be_focused()
+    expect(dialog.get_by_role("region", name="Contents of page.html")).to_have_text(
+        "<script>window.archiveRan = 1</script>"
+    )
+    assert page.evaluate("window.archiveRan") is None
+    page.screenshot(path=ARTIFACTS / f"zip-file-{width}-{theme}.png")
+    dialog.get_by_role("button", name="Back to ZIP", exact=True).click()
+    expect(dialog.get_by_role("button", name="page.html", exact=True)).to_be_focused()
+
+    dialog.get_by_role("button", name="photo.png", exact=True).click()
+    photo = dialog.get_by_role("img", name="photo.png", exact=True)
+    expect(photo).to_be_visible()
+    assert photo.evaluate("image => image.decode().then(() => image.naturalWidth)") > 0
+    dialog.get_by_role("button", name="Back to ZIP", exact=True).click()
+
+    dialog.get_by_role("button", name="damaged.txt", exact=True).click()
+    expect(dialog.get_by_role("alert")).to_contain_text("damaged inside the ZIP")
+    dialog.get_by_role("button", name="Back to ZIP", exact=True).click()
+
+    # The first file is marked as encrypted.
+    expect(dialog.get_by_role("link", name="Download large.bin")).to_have_count(0)
+    dialog.get_by_role("button", name="Documents", exact=True).click()
+    dialog.get_by_role("button", name="nested", exact=True).click()
+    with page.expect_download() as download:
+        dialog.get_by_role("link", name="Download notes.txt", exact=True).click()
+    assert download.value.suggested_filename == "notes.txt"
+    assert Path(download.value.path()).read_bytes() == b"hello"
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def test_zip_preview_share_is_scoped_and_revocable(server: Server, desktop, browser):
     _, owner = desktop
     login(owner, server.url)
@@ -70,6 +117,16 @@ def test_zip_preview_share_is_scoped_and_revocable(server: Server, desktop, brow
     ).json()
     public = browser.new_context()
     try:
+        entry_url = (
+            server.url
+            + "/api/v1/archive-entry?"
+            + urlencode({"path": path, "entry": "Documents/nested/notes.txt"})
+        )
+        assert public.request.get(entry_url).status in (401, 403)
+        entry_url += "&" + urlencode({"auth": share["auth"]})
+        entry = public.request.get(entry_url)
+        assert entry.body() == b"hello"
+        assert entry.headers["content-disposition"].startswith("attachment")
         url = server.url + "/api/v1/books?" + urlencode({"path": path})
         assert public.request.get(url).status in (401, 403)
         allowed = url + "&" + urlencode({"auth": share["auth"]})
@@ -86,6 +143,7 @@ def test_zip_preview_share_is_scoped_and_revocable(server: Server, desktop, brow
             403,
             404,
         )
+        assert public.request.get(entry_url).status in (401, 403, 404)
     finally:
         public.close()
 

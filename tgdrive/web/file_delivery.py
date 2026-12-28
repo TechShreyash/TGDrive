@@ -1,4 +1,4 @@
-"""File, media, preview, ZIP listing, thumbnail, and poster delivery routes."""
+"""File, media, preview, thumbnail, and poster delivery routes."""
 
 from __future__ import annotations
 
@@ -20,20 +20,13 @@ from fastapi.responses import JSONResponse
 
 from tgdrive.core import sizing
 from tgdrive.core.errors import DriveError
-from tgdrive.core.helper_memory import LISTING_BYTES, helpers
 from tgdrive.core.runtime import drive_admission
 from tgdrive.core.security import SESSION_COOKIE, InvalidSession, SessionManager
 from tgdrive.media.archive_preview import ArchivePreviewCache
 from tgdrive.media.generated_thumbnails import preview_cache_dir
 from tgdrive.media.generated_thumbnails import read as read_preview_image
 from tgdrive.media.media_cache import disk_call
-from tgdrive.media.port import (
-    MediaConflictError,
-    MediaInvalidError,
-    MediaUnsupportedError,
-    TelegramFileNotFound,
-    TelegramVariantNotFound,
-)
+from tgdrive.media.port import TelegramFileNotFound, TelegramVariantNotFound
 from tgdrive.media.posters import (
     load_poster,
     load_storyboard,
@@ -385,7 +378,6 @@ def build_file_delivery_router(
     context = service.context
     settings = context.settings
     resolved_hooks = hooks or FileDeliveryHooks()
-    app.state.zip_preview = service.zip_state
 
     @router.get("/api/v1/embed")
     async def embed_file(
@@ -427,117 +419,6 @@ def build_file_delivery_router(
             raise StoredFileMissing(auth) from exc
         await recheck()
         return result
-
-    @router.get("/api/v1/books")
-    async def zip_preview(
-        request: Request,
-        path: Annotated[str, Query(min_length=1)],
-        auth: Annotated[str | None, Query(max_length=512)] = None,
-        entry: Annotated[str | None, Query(min_length=1, max_length=1024)] = None,
-    ) -> Response:
-        from tgdrive.media.archive_preview import parse_archive
-        from tgdrive.media.file_range import read_range
-
-        path, data = await service.open_file(request, path, auth)
-        if auth is None:
-            service.record_opened(context.store(request), data["id"])
-        zip_state = service.zip_state
-        key = zip_state.cache.key(data, entry)
-        if zip_state.pending_requests >= 16 * sizing.current().previews:
-            raise HTTPException(
-                503,
-                "The ZIP preview is busy. Try again shortly.",
-                headers={"Retry-After": "2"},
-            )
-        authorize = service.file_access_check(
-            request,
-            path,
-            auth,
-            data,
-            changed_detail="The stored ZIP changed. Reopen it.",
-        )
-        request.scope[FILE_DELIVERY_CHECK] = authorize
-        zip_state.pending_requests += 1
-        acquired = False
-        memory = 0
-
-        async def fetch(start: int, count: int) -> bytes:
-            runtime = context.runtime(request)
-            return await read_range(
-                runtime.pool,
-                settings.storage_channel,
-                data,
-                start,
-                count,
-                authorize,
-                cache=getattr(runtime, "media_cache", None),
-            )
-
-        def response(payload: tuple[bytes, str]) -> Response:
-            content, etag = payload
-            headers = {
-                "Cache-Control": "private, no-cache",
-                "Vary": "Cookie",
-                "ETag": etag,
-                "X-Content-Type-Options": "nosniff",
-            }
-            if etag in [
-                value.strip()
-                for value in request.headers.get("if-none-match", "").split(",")
-            ]:
-                return Response(status_code=304, headers=headers)
-            return Response(content, media_type="application/json", headers=headers)
-
-        try:
-            # Waiters hold only descriptors; no parser slot or page buffer.
-            async with asyncio.timeout(55), zip_state.cache.hold(key):
-                await authorize()
-                cached = zip_state.cache.get(key)
-                if cached is not None:
-                    return response(cached)
-                try:
-                    async with asyncio.timeout(10):
-                        await zip_state.slots.acquire()
-                        acquired = True
-                        memory = await helpers.acquire(LISTING_BYTES)
-                except TimeoutError as exc:
-                    raise HTTPException(
-                        503,
-                        "The ZIP preview is busy. Try again shortly.",
-                        headers={"Retry-After": "2"},
-                    ) from exc
-                await authorize()
-                try:
-                    result = await parse_archive(data, fetch, entry)
-                except MediaUnsupportedError as exc:
-                    await authorize()
-                    raise HTTPException(415, str(exc)) from exc
-                except MediaInvalidError as exc:
-                    await authorize()
-                    raise HTTPException(422, str(exc)) from exc
-                except MediaConflictError as exc:
-                    await authorize()
-                    raise HTTPException(409, str(exc)) from exc
-                except TelegramFileNotFound as exc:
-                    await authorize()
-                    raise StoredFileMissing(auth) from exc
-                except HTTPException:
-                    await authorize()
-                    raise
-                await authorize()
-                return response(zip_state.cache.put(key, result))
-        except TimeoutError as exc:
-            raise HTTPException(
-                503,
-                "The ZIP preview is busy. Try again shortly.",
-                headers={"Retry-After": "2"},
-            ) from exc
-        finally:
-            if memory:
-                helpers.release(memory)
-            if acquired:
-                zip_state.slots.release()
-            zip_state.pending_requests -= 1
 
     @router.get("/api/v1/thumbnail")
     async def file_thumbnail(

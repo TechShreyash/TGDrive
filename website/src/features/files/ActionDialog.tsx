@@ -28,7 +28,14 @@ export type ActionDialogState =
     | { type: "restore"; items: DriveItem[] }
     | { type: "empty-trash" }
     | { type: "trash"; items: DriveItem[]; links: number }
-    | { type: "preview"; item: DriveItem }
+    | {
+          type: "preview";
+          item: DriveItem;
+          /** The files the viewer can go to, in the order of the listing. */
+          siblings?: readonly DriveItem[];
+          /** Opened from Recent, where each file has a folder of its own. */
+          recent?: boolean;
+      }
     | { type: "download-link"; item: DriveItem }
     | { type: "prepare"; item: DriveItem };
 

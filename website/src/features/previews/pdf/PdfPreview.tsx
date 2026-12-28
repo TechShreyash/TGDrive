@@ -22,8 +22,10 @@ import {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    ListTree,
     Minus,
     Plus,
+    Search,
     ZoomIn,
 } from "lucide-react";
 import { createPortal } from "react-dom";
@@ -58,6 +60,18 @@ import {
     type ReaderProgressMode,
 } from "../ReaderProgress";
 import { pdfResumePage } from "./pdfProgressHelpers";
+import PdfFindBar from "./PdfFindBar";
+import PdfOutlineList from "./PdfOutlineList";
+import {
+    findPlace,
+    readOutline,
+    type OutlineEntry,
+    type PdfOutline,
+} from "./pdfOutline";
+import { markMatches, type DrawnText } from "./pdfPageText";
+import type { TextRun } from "./pdfText";
+import { followPinch, type Point } from "./pinchZoom";
+import { usePdfSearch } from "./usePdfSearch";
 import "./PdfPreview.css";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -76,6 +90,8 @@ const PAGE_GAP = 24;
 const PDF_RESOURCE_BASE = `/static/pdfjs/${pdfjsVersion}/`;
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 5;
+/** The room a match keeps from the edges, in pixels. */
+const MATCH_MARGIN = 72;
 const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 // Below this width (or on touch) zoom and fit move into one options menu.
 const COMPACT_PDF_QUERY = "(max-width: 1100px), (pointer: coarse)";
@@ -83,6 +99,15 @@ const COMPACT_PDF_QUERY = "(max-width: 1100px), (pointer: coarse)";
 type PageSize = { width: number; height: number };
 type PageFrame = PageSize & { top: number };
 type Layout = { pages: PageFrame[]; width: number; height: number };
+/** A place in the document that stays where it is when the layout changes. */
+type Anchor = {
+    index: number;
+    /** Parts of the height and the width of the page. */
+    fraction: number;
+    across?: number;
+    /** Where in the view the place is, in pixels. By default at its top. */
+    view?: Point;
+};
 
 function pageSize(page: PDFPageProxy): PageSize {
     const { width, height } = page.getViewport({ scale: 1 });
@@ -101,6 +126,7 @@ function boundedText(
     source: ReadableStream,
     maxRuns: number,
     maxCharacters: number,
+    kept: TextRun[],
 ): ReadableStream {
     const reader = source.getReader();
     let runs = 0;
@@ -121,6 +147,7 @@ function boundedText(
                     if (runs >= maxRuns || characters >= maxCharacters) break;
                     const str = item.str.slice(0, maxCharacters - characters);
                     items.push({ ...item, str });
+                    kept.push({ str, hasEOL: item.hasEOL });
                     runs += 1;
                     characters += str.length;
                 }
@@ -173,6 +200,10 @@ function PdfPage({
     onMeasure,
     onReady,
     received,
+    needle,
+    match,
+    visit,
+    onVisit,
 }: {
     document: PDFDocumentProxy;
     number: number;
@@ -184,6 +215,11 @@ function PdfPage({
     onMeasure: (number: number, size: PageSize) => void;
     onReady: () => void;
     received: number;
+    /** What to mark on this page, and which match is the current one. */
+    needle: string;
+    match: number | null;
+    visit: number;
+    onVisit: (visit: number, mark: HTMLElement) => void;
 }) {
     const canvas = useRef<HTMLCanvasElement>(null);
     const textContainer = useRef<HTMLDivElement>(null);
@@ -191,6 +227,13 @@ function PdfPage({
     const [error, setError] = useState("");
     const [textUnavailable, setTextUnavailable] = useState(false);
     const [imageLost, setImageLost] = useState(false);
+    const [drawnText, setDrawnText] = useState<DrawnText | null>(null);
+    useLayoutEffect(() => {
+        if (!drawnText || !needle) return;
+        const marks = markMatches(drawnText, needle, match);
+        if (marks.current) onVisit(visit, marks.current);
+        return marks.clear;
+    }, [drawnText, needle, match, visit, onVisit]);
     useEffect(() => {
         let cancelled = false;
         let page: PDFPageProxy | undefined;
@@ -202,6 +245,7 @@ function PdfPage({
         setError("");
         setTextUnavailable(false);
         setImageLost(false);
+        setDrawnText(null);
         void (async () => {
             page = await document.getPage(number);
             if (cancelled || !target || !text) {
@@ -251,6 +295,7 @@ function PdfPage({
                 "--total-scale-factor",
                 String(viewport.scale * viewport.userUnit),
             );
+            const runs: TextRun[] = [];
             textLayer = new TextLayer({
                 container: text,
                 viewport,
@@ -258,10 +303,13 @@ function PdfPage({
                     page.streamTextContent(),
                     textRunBudget,
                     textCharacterBudget,
+                    runs,
                 ),
             });
             try {
                 await textLayer.render();
+                if (!cancelled)
+                    setDrawnText({ elements: textLayer.textDivs, runs });
             } catch {
                 if (!cancelled) setTextUnavailable(true);
             }
@@ -557,8 +605,27 @@ export default function PdfPreview({
     viewRef.current = view;
     const scroll = useRef<HTMLDivElement>(null);
     const layoutRef = useRef<Layout>({ pages: [], width: 0, height: 0 });
-    const anchor = useRef<{ index: number; fraction: number } | null>(null);
+    const anchor = useRef<Anchor | null>(null);
     const animation = useRef(0);
+    const pagesElement = useRef<HTMLDivElement>(null);
+    const sizesRef = useRef(sizes);
+    sizesRef.current = sizes;
+    const zoomRef = useRef(zoom);
+    zoomRef.current = zoom;
+    const shownPages = useRef({ first: 0, last: 0 });
+    const isShown = useCallback(
+        (page: number) =>
+            page >= shownPages.current.first && page <= shownPages.current.last,
+        [],
+    );
+    const [outlineOpen, setOutlineOpen] = useState(false);
+    const search = usePdfSearch(
+        document,
+        scroll,
+        currentPage,
+        isShown,
+        toolsOpen || outlineOpen,
+    );
     const syncView = useCallback(() => {
         const target = scroll.current;
         if (!target) return;
@@ -771,11 +838,20 @@ export default function PdfPreview({
             : undefined;
         if (target && remembered && rememberedPage) {
             scrollIntent.current = null;
+            const { fraction, across, view } = remembered;
             target.scrollTop = Math.max(
                 0,
                 rememberedPage.top +
-                    remembered.fraction * rememberedPage.height,
+                    fraction * rememberedPage.height -
+                    (view?.y ?? 0),
             );
+            if (across !== undefined)
+                target.scrollLeft = Math.max(
+                    0,
+                    (layout.width - rememberedPage.width) / 2 +
+                        across * rememberedPage.width -
+                        (view?.x ?? 0),
+                );
             anchor.current = null;
         }
         syncView();
@@ -927,14 +1003,140 @@ export default function PdfPreview({
         rememberAnchor();
         setZoom(normalized);
     }
-    function goToPage(page: number) {
+    function goToPage(page: number, fraction = 0) {
         const destination = layout.pages[page - 1];
         if (!destination || !scroll.current) return;
         choosePosition();
         // A new layout on its way must keep this page, not the one before it.
-        if (anchor.current) anchor.current = { index: page - 1, fraction: 0 };
-        scroll.current.scrollTo({ top: destination.top });
+        if (anchor.current) anchor.current = { index: page - 1, fraction };
+        scroll.current.scrollTo({
+            top: destination.top + fraction * destination.height,
+        });
         syncView();
+    }
+    const goToPageRef = useRef(goToPage);
+    goToPageRef.current = goToPage;
+    shownPages.current = { first: start + 1, last: start + activePages.length };
+
+    const match = search.state.current;
+    const matchPage = match?.page ?? 0;
+    const matchVisit = match?.visit ?? 0;
+    const matchOnScreen =
+        matchPage - 1 >= firstVisible && matchPage - 1 <= lastVisible;
+    /** The last match that was brought into view. */
+    const visited = useRef(0);
+    const matchOnScreenRef = useRef(matchOnScreen);
+    matchOnScreenRef.current = matchOnScreen;
+    useEffect(() => {
+        // Its text may not be drawn yet; the page then moves on to the match.
+        if (
+            matchVisit &&
+            matchVisit !== visited.current &&
+            !matchOnScreenRef.current
+        )
+            goToPageRef.current(matchPage);
+    }, [matchVisit, matchPage]);
+    const showMatch = useCallback(
+        (visit: number, mark: HTMLElement) => {
+            const target = scroll.current;
+            if (!target || visited.current === visit) return;
+            visited.current = visit;
+            const area = target.getBoundingClientRect();
+            const place = mark.getBoundingClientRect();
+            const up = place.top - area.top;
+            const left = place.left - area.left;
+            // Keep clear of the search field, which covers the top.
+            if (up < MATCH_MARGIN) target.scrollTop += up - MATCH_MARGIN;
+            else if (place.bottom > area.bottom - MATCH_MARGIN / 2)
+                target.scrollTop += up - area.height * 0.4;
+            if (left < 0 || place.right > area.right)
+                target.scrollLeft += left - area.width * 0.3;
+            syncView();
+        },
+        [syncView],
+    );
+
+    const hasDocument = document !== null;
+    useEffect(() => {
+        const area = scroll.current;
+        const content = pagesElement.current;
+        if (!area || !content || !hasDocument) return;
+        let held: { index: number; scale: number } & Pick<
+            Anchor,
+            "fraction" | "across"
+        >;
+        return followPinch(area, content, {
+            begin(center) {
+                const box = content.getBoundingClientRect();
+                const { pages, width } = layoutRef.current;
+                const y = center.y - box.top;
+                const index = pageAt(pages, y);
+                const page = pages[index];
+                if (!page) return null;
+                const natural =
+                    sizesRef.current.get(index + 1) ??
+                    sizesRef.current.get(1) ??
+                    DEFAULT_PAGE_SIZE;
+                const scale = page.width / natural.width;
+                held = {
+                    index,
+                    scale,
+                    fraction: (y - page.top) / page.height,
+                    across:
+                        (center.x - box.left - (width - page.width) / 2) /
+                        page.width,
+                };
+                return { least: MIN_ZOOM / scale, most: MAX_ZOOM / scale };
+            },
+            zoom(change, center) {
+                const { scale, ...place } = held;
+                const box = area.getBoundingClientRect();
+                const next = Math.min(
+                    MAX_ZOOM,
+                    Math.max(MIN_ZOOM, scale * change),
+                );
+                if (next === zoomRef.current) return;
+                anchor.current = {
+                    ...place,
+                    view: { x: center.x - box.left, y: center.y - box.top },
+                };
+                setZoom(next);
+            },
+        });
+    }, [hasDocument]);
+
+    const [outline, setOutline] = useState<PdfOutline | null>(null);
+    const [outlineProblem, setOutlineProblem] = useState("");
+    useEffect(() => {
+        setOutline(null);
+        setOutlineOpen(false);
+        setOutlineProblem("");
+        // The first page comes before a list that few readers open.
+        if (!document || !firstPaint) return;
+        let closed = false;
+        document
+            .getOutline()
+            .then((items) => {
+                const found = readOutline(items);
+                if (!closed && found.entries.length) setOutline(found);
+            })
+            // A damaged outline is the same as none.
+            .catch(() => {});
+        return () => {
+            closed = true;
+        };
+    }, [document, firstPaint]);
+    async function openEntry({ destination }: OutlineEntry) {
+        if (!document || !destination) return;
+        setOutlineProblem("");
+        const place = await findPlace(document, destination).catch(() => null);
+        if (documentRef.current !== document) return;
+        if (!place) {
+            setOutlineProblem("This PDF does not say where this entry leads.");
+            return;
+        }
+        setOutlineOpen(false);
+        goToPageRef.current(place.page, place.top);
     }
     function noteScrollIntent() {
         const target = scroll.current;
@@ -1041,6 +1243,59 @@ export default function PdfPreview({
                         >
                             {zoomText}
                         </span>
+                        <div className="pdf-toolbar">
+                            <div className="inline-actions">
+                                <button
+                                    type="button"
+                                    className="icon-button"
+                                    aria-label="Find in PDF"
+                                    aria-pressed={search.open}
+                                    title="Find in PDF (Ctrl+F)"
+                                    disabled={!document}
+                                    onClick={
+                                        search.open ? search.close : search.show
+                                    }
+                                >
+                                    <Search size={18} aria-hidden="true" />
+                                </button>
+                                {outline && (
+                                    <Popover
+                                        open={outlineOpen}
+                                        onOpenChange={(open) => {
+                                            setOutlineOpen(open);
+                                            setOutlineProblem("");
+                                        }}
+                                    >
+                                        <PopoverTrigger
+                                            className="icon-button"
+                                            aria-label="Outline"
+                                            title="Outline"
+                                        >
+                                            <ListTree
+                                                size={18}
+                                                aria-hidden="true"
+                                            />
+                                        </PopoverTrigger>
+                                        <PopoverContent
+                                            className="pdf-view-options pdf-outline"
+                                            align="end"
+                                            sideOffset={8}
+                                            collisionPadding={12}
+                                            keepMounted
+                                        >
+                                            <PopoverTitle>Outline</PopoverTitle>
+                                            <PdfOutlineList
+                                                outline={outline}
+                                                problem={outlineProblem}
+                                                onOpen={(entry) =>
+                                                    void openEntry(entry)
+                                                }
+                                            />
+                                        </PopoverContent>
+                                    </Popover>
+                                )}
+                            </div>
+                        </div>
                         <Popover open={toolsOpen} onOpenChange={setToolsOpen}>
                             <div className="pdf-toolbar">
                                 <div className="inline-actions">
@@ -1249,6 +1504,18 @@ export default function PdfPreview({
                     )}
                 </div>
             )}
+            {search.open && !busy && !error && (
+                <div className="pdf-find-place">
+                    <PdfFindBar
+                        input={search.input}
+                        initial={search.lastQuery.current}
+                        state={search.state}
+                        onSearch={search.find}
+                        onMove={search.move}
+                        onClose={search.close}
+                    />
+                </div>
+            )}
             <div
                 className="pdf-scroll"
                 ref={scroll}
@@ -1293,6 +1560,7 @@ export default function PdfPreview({
             >
                 <div
                     className="pdf-pages"
+                    ref={pagesElement}
                     style={{ width: layout.width, height: layout.height }}
                 >
                     {activePages.map((frame, index) => (
@@ -1308,6 +1576,16 @@ export default function PdfPreview({
                             onMeasure={measure}
                             onReady={onReady}
                             received={received}
+                            needle={search.state.needle}
+                            match={
+                                match && matchPage === start + index + 1
+                                    ? match.index
+                                    : null
+                            }
+                            visit={
+                                matchPage === start + index + 1 ? matchVisit : 0
+                            }
+                            onVisit={showMatch}
                         />
                     ))}
                 </div>

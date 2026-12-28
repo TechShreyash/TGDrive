@@ -14,6 +14,8 @@ from contextlib import (
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from tgdrive.observability.traffic import FILE_STREAM_ROUTES
+
 logger = logging.getLogger(__name__)
 # Short responses can still finish; players and browsers resume longer ones.
 STREAM_GRACE_SECONDS = 2.0
@@ -127,7 +129,7 @@ class ServiceGateMiddleware:
         ):
             await self._starting_response(path)(scope, receive, send)
             return
-        if path == "/file" and scope.get("method") == "GET":
+        if path in FILE_STREAM_ROUTES and scope.get("method") == "GET":
             await self._stream(scope, receive, send)
             return
         await self.app(scope, receive, send)

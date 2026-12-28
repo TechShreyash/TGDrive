@@ -73,8 +73,9 @@ async def test_a_full_run_measures_everything_and_removes_its_files(drive, tmp_p
         assert rows["Seeking, first byte", f"{cache} cache"]["requests"] == 20
     viewers = rows["Viewers", "2 at 6 Mbps"]
     assert viewers["requests"] >= 2 and viewers["errors"] == {}
-    # Only the file of the suite leaves the cache, before the cold reads.
-    assert len(set(drive.cleared)) == 1 and drive.cleared[0] not in before
+    # Only the cached copy of the suite's file is cleared, before the cold jumps.
+    (cleared,) = drive.cleared
+    assert cleared.startswith("copy-") and cleared[5:] not in before
     assert result["environment"] == {
         "cpu_cores": 2.0,
         "memory_mib": 4096,
@@ -101,6 +102,12 @@ async def test_lost_doubled_and_damaged_files_are_counted(drive, tmp_path):
     small = rows["Small uploads", "6 files of 100 KiB"]
     assert (small["lost"], small["twice"], small["wrong_checksums"]) == (1, 1, 1)
     assert rows["Large download", "1 MiB, cold"]["checksum"] == "DIFFERENT"
+
+
+async def test_nothing_is_called_cold_while_the_file_is_still_cached(drive, tmp_path):
+    drive.sticky = True
+    with pytest.raises(SystemExit, match="stays in the cache"):
+        await run(drive, tmp_path, "--scenarios", "large,seeks")
 
 
 async def test_a_busy_server_is_asked_again_and_counted(drive, tmp_path):

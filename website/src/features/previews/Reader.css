@@ -56,9 +56,6 @@
     min-height: 40px;
     min-width: 40px;
 }
-.file-preview .pdf-scroll {
-    background: var(--surface-soft, var(--surface));
-}
 .file-preview .preview-pdf-error {
     color: var(--ink);
 }

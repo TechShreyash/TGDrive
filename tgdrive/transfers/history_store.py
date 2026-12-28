@@ -47,6 +47,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _TERMINAL_STATUS_VALUES = ("completed", "error", "cancelled")
+# Every database backup contains the finished history, so it has an end. Entries
+# expire after this many days.
+HISTORY_DAYS = 90
+# With more entries than this, the oldest ones go after a shorter time.
+HISTORY_ROWS = 20_000
+CROWDED_HISTORY_DAYS = 7
+# Other changes run between two steps of the cleanup.
+_EXPIRY_PAUSE_SECONDS = 0.2
 
 
 class TransferHistoryStore:
@@ -225,14 +233,7 @@ class TransferHistoryStore:
             result = await asyncio.to_thread(self._index.numbered, live, options)
             if result is not None:
                 return result
-            if (
-                not self._shutting_down
-                and self._builder is None
-                and time.monotonic() >= self._retry_at
-            ):
-                self._builder = asyncio.create_task(
-                    self._rebuild_index(), name="transfer-history-index"
-                )
+            self._start_builder()
         return await asyncio.to_thread(self._numbered_history, live, options)
 
     def _legacy_history(
@@ -403,6 +404,54 @@ class TransferHistoryStore:
             "offset": offset,
             "next_offset": min(total, offset + limit),
         }
+
+    def _start_builder(self) -> None:
+        if (
+            not self._shutting_down
+            and self._builder is None
+            and time.monotonic() >= self._retry_at
+        ):
+            self._builder = asyncio.create_task(
+                self._rebuild_index(), name="transfer-history-index"
+            )
+
+    async def expire(self, live: Callable[[], Iterable[TransferRecord]]) -> int:
+        """Delete old finished history in small steps; returns the number of rows.
+
+        Only archived summaries go, never a job that can still run, be retried or
+        needs a cleanup. A folder stays while one of its files is such a job.
+        """
+        index = self._index
+        if index is None:
+            return 0  # Without MongoDB the history has a fixed size already.
+        if not await asyncio.to_thread(index.ready):
+            self._start_builder()
+            if self._builder is not None:
+                await asyncio.shield(self._builder)
+            if not await asyncio.to_thread(index.ready):
+                return 0
+        found = rows = await asyncio.to_thread(index.count_rows)
+        now = time.time()
+        for days, limit in ((HISTORY_DAYS, 0), (CROWDED_HISTORY_DAYS, HISTORY_ROWS)):
+            keep: set[str] = set()
+            while rows > limit:
+                keep.update(
+                    "folder:" + folder
+                    for record in live()
+                    if (folder := record.history_folder) is not None
+                )
+                tasks = await asyncio.to_thread(
+                    index.expired_tasks, now - days * 86400, keep
+                )
+                if not tasks:
+                    break
+                tasks = tasks[: rows - limit]  # Each has at least one row.
+                done = False
+                while not done:
+                    removed, done = await owned_worker(index.expire_step, tasks)
+                    rows -= removed
+                    await asyncio.sleep(_EXPIRY_PAUSE_SECONDS)
+        return found - rows
 
     async def _rebuild_index(self) -> None:
         index = self._index

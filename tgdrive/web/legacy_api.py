@@ -46,6 +46,7 @@ from tgdrive.web.schemas import (
     TrashRequest,
 )
 from tgdrive.web.share_links import share_unlock, token_factory
+from tgdrive.web.staged_form import staged_upload_route
 from tgdrive.web.transfer_api import (
     cancel_transfer_operation,
     check_writable,
@@ -218,7 +219,6 @@ def build_legacy_router(
     ) -> dict[str, str]:
         return await create_share(payload, request, "file")
 
-    @router.post("/api/upload", dependencies=admin)
     async def upload_file(
         request: Request,
         file: Annotated[UploadFile, File()],
@@ -273,6 +273,14 @@ def build_legacy_router(
         if entry and entry.record is None:
             await bind_created(record)
         return JSONResponse({"status": "ok", "id": record.id})
+
+    router.add_api_route(
+        "/api/upload",
+        upload_file,
+        methods=["POST"],
+        dependencies=admin,
+        route_class_override=staged_upload_route(settings.resolved_cache_dir),
+    )
 
     @router.post("/api/getFileInfoFromUrl", dependencies=admin)
     async def inspect_remote(

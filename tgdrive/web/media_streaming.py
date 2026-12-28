@@ -50,7 +50,7 @@ from tgdrive.storage.file_parts import validate_parts
 
 logger = logging.getLogger(__name__)
 
-_SAFE_INLINE_IMAGE_TYPES = {
+SAFE_INLINE_IMAGE_TYPES = {
     "image/avif",
     "image/gif",
     "image/jpeg",
@@ -63,8 +63,8 @@ def queue_full_response(error: MediaQueueFull) -> JSONResponse:
     """Shared retryable 503 payload for origin queue overload."""
     return JSONResponse(
         {
-            "detail": str(error),
-            "code": error.code,
+            "detail": MediaQueueFull.detail,
+            "code": MediaQueueFull.code,
             "retry_after": error.retry_after,
         },
         status_code=503,
@@ -405,7 +405,7 @@ def _content_disposition(
         if not download
         and (
             mime_type.startswith(("audio/", "video/"))
-            or mime_type in _SAFE_INLINE_IMAGE_TYPES
+            or mime_type in SAFE_INLINE_IMAGE_TYPES
             or (preview and mime_type == "application/pdf")
         )
         else "attachment"
@@ -417,7 +417,7 @@ def _content_disposition(
 
 def _media_cache_control(mime_type: str, *, download: bool, preview: bool) -> str:
     """Only a previewed photo may stay in the browser, which still asks each time."""
-    keep = preview and not download and mime_type in _SAFE_INLINE_IMAGE_TYPES
+    keep = preview and not download and mime_type in SAFE_INLINE_IMAGE_TYPES
     return f"private, {'no-cache' if keep else 'no-store'}, no-transform"
 
 
@@ -447,7 +447,7 @@ def _build_media_headers(
     }
     if (
         mime_type.startswith(("audio/", "video/"))
-        or mime_type in _SAFE_INLINE_IMAGE_TYPES
+        or mime_type in SAFE_INLINE_IMAGE_TYPES
     ) and not download:
         # Passive media may also be opened directly in the browser's native
         # media document. A default-src none sandbox prevents that document

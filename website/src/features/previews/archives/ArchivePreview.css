@@ -38,11 +38,18 @@
     padding: 10px 8px;
     border-bottom: 1px solid var(--line);
 }
-.archive-preview th:last-child,
-.archive-preview td:last-child {
+.archive-preview :is(th, td):nth-child(2) {
     width: 100px;
     text-align: right;
     font-variant-numeric: tabular-nums;
+}
+.archive-preview :is(th, td):nth-child(3) {
+    width: 56px;
+    padding-block: 0;
+    text-align: right;
+}
+.archive-preview td .icon-button {
+    color: var(--action);
 }
 .archive-folder,
 .archive-file {
@@ -67,12 +74,49 @@
 .archive-file {
     flex-wrap: wrap;
 }
-.archive-encrypted {
+.archive-problem {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     font-size: 0.85em;
     color: var(--muted);
+}
+.archive-entry-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+}
+.archive-entry-loading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 120px;
+    color: var(--muted);
+}
+.archive-preview pre {
+    margin: 0;
+    padding: 14px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--canvas);
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+.archive-preview pre:focus-visible {
+    outline: 2px solid var(--action);
+    outline-offset: -2px;
+}
+.archive-preview img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 0 auto;
 }
 .archive-pagination {
     display: flex;
@@ -89,9 +133,19 @@
     .archive-folder {
         min-height: 44px;
     }
-    .archive-preview th:last-child,
-    .archive-preview td:last-child {
+    .archive-preview :is(th, td):nth-child(2) {
         width: 78px;
+    }
+    .archive-preview :is(th, td):nth-child(3) {
+        width: 48px;
+        padding-inline: 0;
+    }
+    .archive-preview td .icon-button {
+        width: 44px;
+        height: 44px;
+    }
+    .archive-entry-bar > .secondary-button {
+        min-height: 44px;
     }
 }
 .preview-surface-archive {

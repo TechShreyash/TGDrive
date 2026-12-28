@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import logging
+import shutil
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack, suppress
@@ -47,6 +48,7 @@ from tgdrive.transfers.background import BackgroundAdmission
 from tgdrive.transfers.bandwidth import FileBandwidth
 from tgdrive.transfers.manager import TransferManager, restore_telegram_cooldowns
 from tgdrive.transfers.remote import RemoteClient, RemoteTimeouts
+from tgdrive.transfers.staging import INCOMING_DIRECTORY
 from tgdrive.transfers.tasks import TransferRegistry
 
 if TYPE_CHECKING:
@@ -273,6 +275,10 @@ class Runtime:
             )
         try:
             await self._lock_data_directory()
+            # Unfinished one-shot uploads of a process that was killed. No job
+            # knows them, and their clients have to send them again.
+            incoming = self.settings.resolved_cache_dir / INCOMING_DIRECTORY
+            await _worker(shutil.rmtree, incoming, True)
             self.owner_logs.start()
             if self.temporary_data:
                 self.owner_logs.record_system(SystemOperation.DATA_DIRECTORY, "Warning")
@@ -545,6 +551,8 @@ class Runtime:
             self.owner_logs.record_system(
                 SystemOperation.WORK_CONTINUED, "Completed", details={"count": waiting}
             )
+        # Only now: the storage channel is verified and belongs to this catalog.
+        transfers.start_maintenance()
 
     def _check_upload_allowed(self) -> None:
         drive_admission(self).check_upload_allowed()

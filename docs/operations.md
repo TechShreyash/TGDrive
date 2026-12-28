@@ -91,7 +91,7 @@ Start the **same deployment**, then check **Transfers**, **Connections** and **B
 | Interrupted work | Next step |
 | --- | --- |
 | Completed file | Its MongoDB [catalog](reference.md#terms-used-here) and Telegram documents survive a normal restart. |
-| Browser upload | After a server restart, files that TGDrive had received completely continue by themselves. A file that was still being sent continues where it stopped: by itself in an open tab, or after choosing the same file again. Both need the same data and cache folders. A file whose staged copy is missing or damaged appears as **Failed** in Transfers; start a new upload if it is missing from My Files. |
+| Browser upload | After a server restart, files that TGDrive had received completely continue by themselves. A file that was still being sent continues where it stopped: by itself in an open tab, or after choosing the same file again. Both need the same data and cache folders. A file whose staged copy is missing or damaged appears as **Failed** in Transfers; start a new upload if it is missing from My Files. TGDrive removes the parts of the failed one from the storage channel after about a day. |
 | URL import | An unfinished import appears as **Failed** in Transfers after a restart. Start a new URL import if the file is missing from My Files. |
 | Torrent import | An unfinished import appears as **Failed** in Transfers after a restart, including imports waiting for file selection. Start a new torrent import for the files you still need. Files already saved remain in My Files. |
 | Telegram outage | Restore connectivity and observe the displayed retry/cooldown time; restarting does not bypass it. |

@@ -1,12 +1,6 @@
 .preloads-page.page-body {
     max-width: none;
 }
-.preloads-page .preload-capacity {
-    padding: 16px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface-subtle);
-}
 .preload-capacity-header > h3,
 .preload-inventory > h3,
 .preload-queue > h3 {
@@ -107,32 +101,17 @@
 .preload-inventory-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
 }
 .preload-filters button {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    min-height: 36px;
-    padding: 6px 12px;
     border: 0;
-    border-radius: 6px;
     background: transparent;
-    color: var(--muted);
-    font-weight: 500;
     cursor: pointer;
 }
 .preload-filters button span {
-    font-size: 12px;
     font-variant-numeric: tabular-nums;
-}
-.preload-filters button:hover {
-    background: var(--hover);
-    color: var(--ink);
-}
-.preload-filters button[aria-pressed="true"] {
-    background: var(--action-soft);
-    color: var(--on-action-soft);
 }
 .preload-inventory-actions {
     gap: 8px;
@@ -146,15 +125,9 @@
 }
 .preloads-page .cached-file {
     position: relative;
-    display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
-    gap: 16px;
-    padding-block: 10px;
-    border-bottom: 1px solid var(--line-subtle);
 }
 .preloads-page .cached-file > .file-icon {
-    margin-top: 2px;
     flex: 0 0 24px;
 }
 .preloads-page .cache-coverage {
@@ -175,28 +148,14 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--ink);
-    font-size: 14px;
-    font-weight: 500;
 }
 .preloads-page .cache-ready-state {
     flex-shrink: 0;
-    font-size: 12px;
-    line-height: 18px;
-}
-.preloads-page .cache-ready-state[data-complete="true"] {
-    padding: 0;
-    background: transparent;
-    color: var(--success);
 }
 .preloads-page .cached-file-meta {
-    display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: 12px;
-    margin-top: 2px;
-    color: var(--muted);
-    font-size: 13px;
-    line-height: 20px;
     font-variant-numeric: tabular-nums;
 }
 .preloads-page .cached-file-meta > span:last-child {
@@ -204,13 +163,6 @@
 }
 .preloads-page .cache-coverage svg {
     display: block;
-    width: 100%;
-    height: 8px;
-    margin-block: 6px 0;
-    border-radius: 4px;
-}
-.preloads-page .cache-coverage[data-complete="true"] .cache-coverage-ready {
-    fill: var(--icon);
 }
 .cached-file-actions {
     position: absolute;
@@ -238,9 +190,6 @@
     color: var(--ink);
     font-size: 14px;
     font-weight: 500;
-}
-.preloads-page .preload-queue {
-    margin-top: 24px;
 }
 .preload-queue > h3 {
     margin-bottom: 4px;
@@ -278,10 +227,8 @@
 }
 .preloads-page details.preload-help,
 .preloads-page details.preload-recent {
-    margin-top: 20px;
     padding: 0;
     border: 0;
-    border-top: 1px solid var(--line);
     border-radius: 0;
     background: transparent;
     color: var(--muted);
@@ -307,9 +254,6 @@
     font-weight: 500;
 }
 @media (max-width: 640px) {
-    .preloads-page .preload-capacity {
-        padding: 16px;
-    }
     .preload-capacity-meters {
         gap: 20px;
         margin-top: 16px;
@@ -384,11 +328,7 @@
         display: none;
     }
     .preloads-page .cached-file {
-        padding-block: 12px;
         flex-wrap: wrap;
-    }
-    .preloads-page .cached-file > .file-icon {
-        display: none;
     }
     .cached-file-heading {
         display: block;
@@ -413,10 +353,6 @@
     }
     .preloads-page .cache-ready-state {
         margin-top: 4px;
-    }
-    .preloads-page .cached-file-meta {
-        margin-top: 8px;
-        font-size: 12px;
     }
     .cached-file-actions {
         top: 8px;

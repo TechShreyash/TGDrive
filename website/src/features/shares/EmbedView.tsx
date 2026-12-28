@@ -2,6 +2,7 @@ import {
     type MouseEvent,
     useEffect,
     useLayoutEffect,
+    useMemo,
     useRef,
     useState,
 } from "react";
@@ -16,6 +17,7 @@ import {
     type NodePage,
 } from "../../shared/types";
 import Preview from "../previews/Preview";
+import { previewSiblings } from "../previews/previewSiblings";
 import SharedUnlock from "./SharedUnlock";
 import { publicShareFailure } from "./shareOutcome";
 import { useShareOpen } from "./useShareOpen";
@@ -173,6 +175,11 @@ export default function EmbedView() {
                 ?.focus();
     }, [listing]);
     const items = listing?.items || [];
+    const siblings = useMemo(
+        () =>
+            preview ? previewSiblings(listing?.items || [], preview.id) : [],
+        [listing, preview],
+    );
     const showMore = async (event: MouseEvent<HTMLButtonElement>) => {
         const controller = activeLoad.current;
         if (
@@ -399,8 +406,9 @@ export default function EmbedView() {
             ) : null}
             {preview && (
                 <Preview
-                    key={preview.id}
                     item={preview}
+                    siblings={siblings}
+                    onNavigate={folder ? setPreview : undefined}
                     auth={auth}
                     inFrame={inFrame}
                     onClose={folder ? () => setPreview(null) : undefined}

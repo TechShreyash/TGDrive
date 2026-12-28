@@ -516,43 +516,13 @@ input[type="checkbox"] {
 .danger-button {
     border-radius: 12px;
     font-weight: 600;
-    transition:
-        background-color var(--dur-1),
-        transform var(--dur-1) var(--ease-out),
-        box-shadow var(--dur-2);
-}
-.primary-button:active:not(:disabled),
-.secondary-button:active:not(:disabled),
-.danger-button:active:not(:disabled) {
-    transform: scale(0.97);
 }
 .icon-button,
 .text-button {
     border-radius: 10px;
-    transition:
-        background-color var(--dur-1),
-        color var(--dur-1);
 }
 
 /* Dialogs and toasts */
-.modal {
-    border-radius: 22px;
-    padding: 26px 26px 22px;
-    background: var(--surface-raised);
-}
-.modal-header h2 {
-    font-size: 19px;
-    font-weight: 680;
-    letter-spacing: -0.012em;
-}
-.toast {
-    gap: 14px;
-    min-height: 48px;
-    padding: 8px 8px 8px 18px;
-    border-radius: 14px;
-    box-shadow: var(--menu-shadow);
-    font-weight: 550;
-}
 
 /* Browser surfaces */
 ::selection {
@@ -631,9 +601,6 @@ input[type="checkbox"] {
     .action-menu[popover],
     .file-sort-menu {
         border-radius: 18px;
-    }
-    .modal {
-        border-radius: 24px;
     }
     .file-table:not(.file-grid) tbody tr td:first-child,
     .file-table:not(.file-grid) tbody tr td:last-child {
@@ -918,7 +885,6 @@ progress {
 progress::-webkit-progress-value {
     border-radius: 999px;
     background: var(--action);
-    transition: width 400ms var(--ease-out);
 }
 progress::-moz-progress-bar {
     border-radius: 999px;
@@ -966,23 +932,10 @@ progress::-moz-progress-bar {
     font-weight: 650;
     letter-spacing: -0.01em;
 }
-.performance-settings .performance-setting-group {
-    padding: 18px 22px 8px;
-}
-.performance-settings .performance-setting-group legend {
-    float: left;
-    width: 100%;
-    margin: 0 0 4px;
-    padding: 0;
-    font-weight: 650;
-}
 .performance-settings .performance-setting-group legend + * {
     clear: both;
 }
 .configuration-group-title svg {
-    box-sizing: content-box;
-    padding: 6px;
-    border-radius: 9px;
     background: var(--action-soft);
 }
 .performance-field + .performance-field,

@@ -73,7 +73,7 @@ export const numericPreferences: {
         max: 2000,
         appDefault: 2000,
         unitLabel: "MiB",
-        help: "Default and maximum: 2000 MiB per Telegram document for every account. Choose a smaller size to split sooner; 0 uses 2000 MiB. Existing transfers keep their plan.",
+        help: "Default and maximum: 2000 MiB per Telegram document for every account. At the default, TGDrive divides files from 256 MiB between up to four bots, which is faster. A smaller size is used exactly as entered. Existing transfers keep their plan.",
     },
 ];
 export type ResourceLimitKey =

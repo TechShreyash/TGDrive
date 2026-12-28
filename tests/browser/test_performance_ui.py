@@ -120,7 +120,7 @@ def test_settings_save_converts_units_guards_revision_and_recovers_conflict(
         .locator(".mantine-Badge-root")
     ).to_have_count(0)
     expect(section.locator("#perf-help-upload_split_mib")).to_contain_text(
-        "0 uses 2000 MiB"
+        "divides files from 256 MiB between up to four bots"
     )
     page.get_by_role("link", name="Timezone", exact=True).click()
     section.get_by_label("Timezone", exact=True).fill("UTC")

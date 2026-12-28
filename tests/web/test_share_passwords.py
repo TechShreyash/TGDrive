@@ -34,15 +34,15 @@ def test_share_password_unlock_scopes_all_public_reads_and_expires(
             "/api/v1/preview",
             "/api/v1/thumbnail",
             "/api/v1/books",
+            "/api/v1/archive-entry",
             "/api/v1/file-status",
             "/file",
         ):
-            response = guest.get(
-                route,
-                params={**file_params, "request_id": "fixture-request"}
-                if route == "/api/v1/file-status"
-                else file_params,
-            )
+            required = {
+                "/api/v1/file-status": {"request_id": "fixture-request"},
+                "/api/v1/archive-entry": {"entry": "a.txt"},
+            }.get(route, {})
+            response = guest.get(route, params=file_params | required)
             assert response.status_code == 403, (route, response.text)
             assert response.json()["code"] == "SHARE_PASSWORD_REQUIRED"
         assert guest.head("/file", params=file_params).status_code == 403

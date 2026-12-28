@@ -264,6 +264,21 @@ export function pushPreviewLocation(
     return readLocation(host);
 }
 
+/** Another file in the open viewer. Back still leads to the listing. */
+export function replacePreviewLocation(
+    host: LocationHost,
+    itemId: string,
+    /** The folder of the file, when the viewer was opened from Recent. */
+    itemFolderPath?: string,
+): AppLocation {
+    const url = new URL(host.href);
+    if (itemFolderPath !== undefined)
+        url.searchParams.set("path", itemLink(itemFolderPath));
+    url.searchParams.set("preview", itemId);
+    host.replaceState(asRecord(host.state) ?? {}, url.pathname + url.search);
+    return readLocation(host);
+}
+
 /**
  * Closes a preview URL. Returns null when `history.back()` was triggered
  * (the `popstate` handler will refresh state), or the updated location after

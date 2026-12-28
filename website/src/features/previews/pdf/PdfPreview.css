@@ -280,3 +280,204 @@
     text-align: center;
     pointer-events: none;
 }
+
+/* ---------- Search ---------- */
+
+/* It lies over the pages, so opening it does not move the text being read. */
+.pdf-find-place {
+    position: relative;
+    z-index: 5;
+    flex: 0 0 auto;
+    height: 0;
+}
+.pdf-find {
+    position: absolute;
+    top: 10px;
+    right: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
+    width: min(380px, calc(100% - 40px));
+    padding: 5px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface-raised);
+    color: var(--ink);
+    box-shadow: var(--menu-shadow);
+}
+.pdf-find-query {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--input-line);
+    border-radius: 8px;
+    background: var(--canvas);
+    color: var(--ink);
+    font: inherit;
+    font-size: 14px;
+}
+.pdf-find-query:focus-visible {
+    border-color: var(--action);
+    outline: 2px solid color-mix(in srgb, var(--action) 30%, transparent);
+    outline-offset: 0;
+}
+.pdf-find-count {
+    min-width: 76px;
+    padding: 0 6px;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+}
+.pdf-find .icon-button {
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    color: var(--ink);
+}
+.pdf-find .icon-button:disabled {
+    color: var(--muted);
+    opacity: 0.55;
+}
+.pdf-find-note {
+    flex: 1 0 100%;
+    margin: 0;
+    padding: 4px 6px 3px;
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.4;
+}
+.pdf-text-layer mark {
+    margin: 0;
+    padding: 0;
+    border-radius: 2px;
+    background: rgb(255 208 0 / 42%);
+    color: transparent;
+}
+.pdf-text-layer mark.pdf-match-current {
+    background: rgb(255 120 0 / 55%);
+    box-shadow: 0 0 0 1.5px rgb(186 74 0);
+}
+
+.file-preview
+    .preview-header-reader
+    .pdf-toolbar
+    .icon-button:is([aria-pressed="true"], [aria-expanded="true"]) {
+    background: var(--pill-hover);
+}
+
+/* ---------- Outline ---------- */
+
+.file-preview .pdf-view-options.pdf-outline {
+    width: min(360px, calc(100dvw - 24px));
+}
+.pdf-outline h2 {
+    margin: 0;
+    padding: 4px 10px 8px;
+    font-size: 14px;
+    font-weight: 600;
+}
+.pdf-outline p {
+    margin: 0;
+    padding: 6px 10px;
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.4;
+}
+.pdf-outline p[role="alert"] {
+    color: var(--danger);
+}
+.pdf-outline ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.pdf-outline-row {
+    display: flex;
+    align-items: stretch;
+}
+.pdf-outline-row > button {
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 13.5px;
+}
+.pdf-outline-row > button:hover {
+    background: var(--hover);
+}
+.pdf-outline-row > button:focus-visible {
+    outline: 2px solid var(--action);
+    outline-offset: -2px;
+}
+.pdf-outline-toggle {
+    display: grid;
+    flex: 0 0 28px;
+    place-content: center;
+    padding: 0;
+}
+.pdf-outline-toggle svg {
+    color: var(--muted);
+}
+.pdf-outline-toggle[aria-expanded="true"] svg {
+    rotate: 90deg;
+}
+.pdf-outline-entry {
+    flex: 1;
+    min-width: 0;
+    min-height: 34px;
+    padding: 6px 8px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    text-align: start;
+}
+@media (max-width: 720px), (pointer: coarse) {
+    .pdf-find .icon-button {
+        width: 44px;
+        height: 44px;
+    }
+    .pdf-find-query {
+        height: 44px;
+        /* A smaller size makes phones zoom the whole page on focus. */
+        font-size: 16px;
+    }
+    .pdf-outline-toggle {
+        flex-basis: 44px;
+    }
+    .pdf-outline-entry {
+        min-height: 44px;
+    }
+}
+@media (max-width: 720px) {
+    .pdf-find {
+        inset-inline: max(8px, env(safe-area-inset-left))
+            max(8px, env(safe-area-inset-right));
+        top: 8px;
+        width: auto;
+    }
+    .pdf-find-count {
+        min-width: 64px;
+        padding: 0 4px;
+    }
+}
+@media (max-width: 360px) {
+    .file-preview .preview-header-reader .pdf-controls {
+        gap: 2px;
+    }
+}
+/* Too narrow for page buttons in the exact middle beside the tools. */
+@media (min-width: 721px) and (max-width: 1250px) {
+    .file-preview .preview-header-reader .reader-navigation {
+        position: static;
+        translate: none;
+    }
+}
+
+/* Two fingers zoom the pages, not the whole interface around them. */
+.file-preview .pdf-scroll {
+    touch-action: pan-x pan-y;
+}

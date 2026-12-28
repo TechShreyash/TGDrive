@@ -307,3 +307,41 @@ async def test_restart_cleanup_retries_without_following_staging_root_symlink(tm
         assert staging_usage(manager) == (0, 0)
     finally:
         await dispose(manager)
+
+
+async def test_a_new_import_reaches_its_source_without_more_database_work(
+    tmp_path, monkeypatch
+):
+    manager, _ledger = await manager_for(tmp_path)
+    manager.remote = client = remote(b"data")
+    work: list[str] = []
+    find, write = manager.store.upload_destination, manager.registry._write
+    download = client.download
+
+    def destination(*args, **kwargs):
+        work.append("destination")
+        return find(*args, **kwargs)
+
+    async def save(operation, *args, **kwargs):
+        work.append(operation)
+        return await write(operation, *args, **kwargs)
+
+    async def contact(*args, **kwargs):
+        work.append("source")
+        return await download(*args, **kwargs)
+
+    monkeypatch.setattr(manager.store, "upload_destination", destination)
+    monkeypatch.setattr(manager.registry, "_write", save)
+    manager.registry._history_store._write = save
+    monkeypatch.setattr(client, "download", contact)
+    try:
+        record = await manager.start_remote(
+            url="https://files.example/source.bin", destination="/", filename=None
+        )
+        assert record.task is not None
+        await record.task
+        assert record.status is TransferStatus.COMPLETED, record.error
+        # One look at the folder and one save, both before the owner's answer.
+        assert work[:3] == ["destination", "replace_one", "source"]
+    finally:
+        await dispose(manager)

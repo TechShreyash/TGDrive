@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import os
 import secrets
 import tempfile
@@ -59,6 +60,13 @@ from tgdrive.transfers.tasks import (
 
 # Optional previews may hold back an otherwise stored file for about this long.
 SIDECAR_RETRY_SECONDS = 60
+MIB = 1024**2
+# The setting's largest and standard value: TGDrive chooses the split itself.
+STANDARD_SPLIT_MIB = 2000
+# Measured with 1 GiB on 2 CPUs: 2 parts are 1.7 times and 4 parts 2.7 times as
+# fast as one. Eight parts were slower than four and leave no account for others.
+PARALLEL_PARTS = 4
+PARALLEL_PART_BYTES = 128 * MIB
 # A job that waited longer than this checks its folder before it sends any bytes.
 DESTINATION_RECHECK_SECONDS = 60
 _DESTINATION_ERRORS = (
@@ -125,6 +133,24 @@ def _read_image(path, maximum):
     except OSError:
         pass
     return None
+
+
+def planned_part_size(
+    size: int, *, limit: int, configured_mib: int, accounts: int
+) -> int:
+    """Bytes for each Telegram document of a new upload.
+
+    An owner's smaller size is used as it is. With the standard size, a large file
+    is divided between a few accounts that can send at the same time: one account
+    alone is much slower than the server.
+    """
+    if configured_mib and configured_mib < STANDARD_SPLIT_MIB:
+        return min(limit, configured_mib * MIB)
+    parts = min(PARALLEL_PARTS, accounts, size // PARALLEL_PART_BYTES)
+    if parts < 2:
+        return limit
+    # Whole blocks: a download never needs two parts for one block.
+    return min(limit, math.ceil(size / parts / MIB) * MIB)
 
 
 def fingerprint(
@@ -339,12 +365,15 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
             if record.cancel_event.is_set():
                 raise TransferCancelled("Transfer cancelled")
             bot_limit = manager.settings.bot_upload_limit
-            configured = getattr(manager.settings, "upload_split_mib", 2000)
             # Premium affects account selection, never new document boundaries.
-            # A zero setting selects the standard document cap.
-            requested = configured * 1024**2 if configured else bot_limit
-            maximum = bot_limit
-            part_size = min(maximum, requested)
+            part_size = planned_part_size(
+                size,
+                limit=bot_limit,
+                configured_mib=getattr(
+                    manager.settings, "upload_split_mib", STANDARD_SPLIT_MIB
+                ),
+                accounts=await manager.pool.media_capacity(allow_users=True),
+            )
             await registry.update(
                 record.id,
                 phase="verifying",

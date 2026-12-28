@@ -5,8 +5,10 @@ import asyncio
 import pytest
 
 from tests.media.test_media_scheduler import wait_until
+from tests.media.test_multipart_streaming import MultipartClient, response_body, stream
 from tests.media.test_pooled_media import account
 from tests.media.test_telegram_cache import message
+from tgdrive.media import media_reader
 from tgdrive.media.media_policy import MediaCachePolicy
 from tgdrive.media.media_reader import (
     BLOCK,
@@ -16,6 +18,7 @@ from tgdrive.media.media_reader import (
     set_media_cache_for,
     stream_pooled_media,
 )
+from tgdrive.media.stream_pipeline import DeliveryPace
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import TelegramMessage
 
@@ -223,3 +226,54 @@ async def test_actual_reader_ramps_then_shares_scratch_and_reduces_slow_pipeline
         assert not cache.memory.flights
         await cache.close()
         await pool.stop()
+
+
+def test_next_part_of_a_file_begins_with_the_pace_of_the_part_before():
+    clock = Clock()
+    first = _AdaptiveReadAhead(32, clock=clock)
+    first.observe_fetch(0.2)
+    consume(first, clock, blocks_per_second=128, blocks=256)
+    pace = DeliveryPace()
+    first.remember(pace)
+
+    following = _AdaptiveReadAhead(32, clock=clock)
+    following.resume(pace)
+    assert following.window == first.window >= 16
+    # A short last part never plans more than its own blocks.
+    short = _AdaptiveReadAhead(3, clock=clock)
+    short.resume(pace)
+    assert short.window == 3
+    # A reader that became slow is still noticed at once.
+    consume(following, clock, blocks_per_second=1, blocks=1)
+    assert following.window == 2
+
+
+def test_first_part_of_a_file_begins_like_any_unknown_reader():
+    controller = _AdaptiveReadAhead(32, clock=Clock())
+    controller.resume(DeliveryPace())
+    assert controller.window == 2
+
+
+@pytest.mark.asyncio
+async def test_parts_of_one_download_share_one_pace(monkeypatch):
+    contents = [bytes([index]) * BLOCK for index in range(3)]
+    paces = []
+    original = media_reader.stream_pooled_media
+
+    def spy(*args, **options):
+        paces.append(options["pace"])
+        return original(*args, **options)
+
+    monkeypatch.setattr(media_reader, "stream_pooled_media", spy)
+    pool = ClientPool([MultipartClient(contents)])
+    await pool.start()
+    try:
+        for _ in range(2):
+            body = await response_body(await stream(pool, contents))
+            assert body == b"".join(contents)
+    finally:
+        await pool.stop()
+    assert len(paces) == 6
+    assert paces[0] is paces[1] is paces[2]
+    # Another download never inherits it.
+    assert paces[3] is paces[4] is paces[5] is not paces[0]

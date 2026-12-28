@@ -33,6 +33,7 @@ from tgdrive.media.port import (
 from tgdrive.media.stream_pipeline import (
     HEAD_WAIT_SECONDS,
     Checksum,
+    DeliveryPace,
     _AdaptiveReadAhead,
     _ScratchBudget,
     _StreamFrame,
@@ -912,6 +913,7 @@ async def stream_pooled_media(
     cache: MediaReadCache | None = None,
     nonce: str | None = None,
     checksum: Checksum | None = None,
+    pace: DeliveryPace | None = None,
 ) -> AsyncGenerator[bytes]:
     """Compatibility entry point forwarding media_reader monkeypatch targets."""
     iterator = _stream_pooled_media(
@@ -929,6 +931,7 @@ async def stream_pooled_media(
         cache=cache,
         nonce=nonce,
         checksum=checksum,
+        pace=pace,
         _read_ahead_cls=_AdaptiveReadAhead,
         _cache_resolver=media_cache_for,
     )

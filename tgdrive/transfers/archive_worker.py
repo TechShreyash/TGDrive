@@ -239,7 +239,10 @@ class Manifest:
 
 
 def send(message, *, approval=False):
-    print(json.dumps(message, ensure_ascii=False, separators=(",", ":")), flush=True)
+    # Bytes, so names arrive whole whatever the language settings of the server are.
+    line = json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n"
+    sys.stdout.buffer.write(line.encode())
+    sys.stdout.buffer.flush()
     if approval and sys.stdin.buffer.readline(32) != b"ok\n":
         raise WorkerError("Archive processing was interrupted.")
 

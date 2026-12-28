@@ -92,10 +92,10 @@ modules from their owning package; package initializers do not load services.
 | Package | Responsibility |
 | --- | --- |
 | `core/` | Configuration, lifecycle (`DriveAdmission`), concurrency (`SingleFlight`, `ResizableSemaphore`, `owned_worker`), worker threads (`workers.py`), volume check (`container_storage.py`), security, errors and deployment policy |
-| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`), direct lookup of fixed paths (`routing.py`) and compression (`compression.py`) |
+| `web/` | Application factory, route admission (`admission.py`), HTTP routes (`api_v1.py`, `reader_progress.py`, `transfer_api.py`, `media_streaming.py`, `archive_delivery.py`, `thumbnail_api.py`, `file_requests.py`), schemas, guards, share links, starting page and stop (`service_gate.py`), proxy and visitor addresses (`client_address.py`), direct lookup of fixed paths (`routing.py`) and compression (`compression.py`) |
 | `storage/` | Catalog facade (`mongo_store.py`), fenced `CatalogSession`, `PortableCatalog`, schema/domain collaborators (`catalog_*.py`), `reader_progress.py` and file-part records |
 | `telegram/` | Client pools, origin admission (`origin_admission.py`), channel state, account identity, Main Bot lifecycle (`main_bot.py`), bot commands/mode and best-effort chat progress (`bot_chat.py`) |
-| `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads and URL/torrent/archive imports |
+| `transfers/` | Typed lifecycles (`lifecycle.py`), `TransferHistoryStore`, concurrent `WorkspaceChildRunner`, durable jobs, upload receipts, staging, split uploads, URL/torrent/archive imports and cleanup of old history and ended uploads (`maintenance.py`) |
 | `media/` | `TelegramMediaPort` (`port.py`), `BlockCache`, 1..N range delivery, shared cache, scheduling, previews, readers and thumbnails |
 | `settings/` | Managed preferences, `ConnectionVerifier` connection management and Premium login |
 | `recovery/` | Complete database backups, their schedule and background checks, staged snapshots and website archive restore |
@@ -674,10 +674,22 @@ See [deviceUploadConcurrency.ts](../website/src/features/transfers/deviceUploadC
 | Receiving destination trashed | Keep receiving, but refuse to complete; restore or cancel |
 | Destination gone before commit | Cancel/reconcile unpublished remote work |
 | Upload ended by a restart that lost its bytes | Keep its failed history, until the browser has sent the file again as a new upload. Permanent deletion of its destination can proceed. |
+| Upload ended for good after some parts were sent | Delete those Telegram messages after a day, one at a time in the background |
 | Cancel after adding to the catalog was tried | Keep the Telegram messages. A restore point may list them. |
 | Database persistence fails | Retain staged bytes and remote identities, then try again |
 | URL retrieval interrupted | Continues with the missing bytes while the source proves the same file version, otherwise from byte zero; live byte progress is advisory, while reservations and lifecycle changes are journaled |
 | Bot import | Journaled source metadata, adaptive stage admission and independently tracked copy cleanup |
+
+An upload that needs a new start can leave confirmed parts in the storage channel.
+Only its job knows them, so the job stays until they are gone, also across restarts.
+`TransferMaintenance` checks every hour. It deletes a message only if all of this is
+true; otherwise the message stays:
+
+- The job ended with `start_again`, more than a day and less than 7 days ago. For 7
+  days the catalog certainly remembers whether it ever saved this file.
+- The catalog has no record of the file, and adding it was not being tried.
+- No import or extraction that can still be retried owns the job.
+- Telegram still shows the same document at that message ID.
 
 Bot intake persists source account/chat/message identity, destination ID,
 encryption mode and the temporary-copy choice before acknowledging the queue.
@@ -890,6 +902,8 @@ this:
    subtree as it is.
 2. One transaction moves the intent to `deletions` together with its whole message
    list, about 2,000 rows for a million messages. Nothing is removed before that.
+   The list is not split over several transactions: a backup or an older version
+   would refuse a list that is only half there.
 3. Each transaction removes up to 1,000 items, descendants before their parents,
    expires their upload records and updates the trash totals and the list together.
    A document leaves the list when its last reference in the subtree is removed.
@@ -934,6 +948,15 @@ of a running folder do not become a separate finished task. The floating panel
 and history share row identity, status and action rules. Newer server job
 snapshots take precedence over older polling or history results without
 replacing the browser's row identity or device progress before handoff.
+
+Finished history has an end, because every backup contains it. `TransferMaintenance`
+(`maintenance.py`) looks once a day and deletes tasks whose last change is more than
+90 days old. With more than 20,000 entries, the oldest ones go after 7 days. Each
+transaction deletes at most 256 rows, and a folder's task row goes last, so a stop in
+between leaves nothing behind. Jobs that run, can be retried or need a cleanup are not
+in this archive and stay, and so does a folder that contains one. Upload receipts and
+catalog operations, which prevent a file from being stored twice, are separate records.
+The numbers are constants in `history_store.py`.
 
 Each numbered page holds 20 finished tasks. Browser-owned tasks take slots first;
 a server offset fills the remaining slots. Folder-selection metadata keeps
@@ -1066,7 +1089,9 @@ active reader also stages its final bookmark synchronously in its own slot so
 a page unload can preserve it. A cached page keeps its writer, and its next
 accepted save clears the checkpoint. The next handoff folds any remaining
 checkpoint into the same browser-local history. Legacy browser keys are read only for local history. Completion saves
-zero. Opening a preview does not autoplay or overwrite its bookmark. Known
+zero, and so does **Start over**, which clears a position without another record.
+Audio files use the `video` record and its rules (`audioProgress.ts`), so an
+older version can open the drive afterwards. Opening a preview does not autoplay or overwrite its bookmark. Known
 positions prepare a paused seek; an early Play never jumps when a late read
 arrives, instead offering an explicit choice. Progress failures do not block
 playback or create a local fallback for owner history. An owner's position is saved every 30 seconds during
@@ -1080,6 +1105,20 @@ explicit page jump or scrolling to a different reading page claims the bookmark.
 Neither progress kind advances catalog revision or independently triggers a backup.
 Owner thumbnail summaries batch at most 128 visible IDs without media reads;
 public thumbnail views use scoped local progress, even with owner cookies.
+
+## Going from file to file
+
+The viewer gets the loaded rows around the opened file when it opens
+(`previewSiblings.ts`) and stops at rows that are not loaded. Its dialog stays
+while the content changes, so fullscreen stays too. Each step replaces the
+preview's history entry, so Back leaves the viewer once, to the row of the last
+file.
+
+## Colours in source text
+
+`highlight.ts` loads on demand and reads the text once, in linear time also for
+broken input. It returns pieces of text, never markup, and leaves unknown syntax
+plain. At most 20,000 pieces get a colour, which bounds the elements on the page.
 
 ## Viewer failures
 
@@ -1123,6 +1162,12 @@ PDF.js leaves out images above **40 megapixels** (**16** on touch devices), and
 the page says so. Canvas/page/text budgets also apply; these limits do not
 guarantee a complex PDF will fit every device's memory.
 
+**Search in a PDF** starts with the first query, not on opening. It reads the text of one
+page at a time, beginning with the page on the screen, so a page the reader opens goes
+first. The browser keeps a number of matches for each page and up to **4 million**
+characters of text. It stops at **10,000** matches. The outline is read after the first
+page is drawn, and holds up to **2,000** entries.
+
 ZIP previews list directory entries without extracting payloads. The worker reads
 up to **32 MiB** through aligned **1 MiB** blocks and keeps four blocks in memory.
 It enforces the [ZIP listing limits](formats.md#file-previews) while validating
@@ -1136,6 +1181,16 @@ The server caches listings for five minutes. They use 2 to 512 MiB of memory,
 depending on the size of the server.
 Concurrent requests for the same ZIP share one parse. Each request rechecks
 access and source identity, including cache hits and conditional responses.
+
+**One file from a ZIP** (`GET /api/v1/archive-entry`) takes two steps. The isolated
+worker finds the file and compares its entry in the central directory with the header in
+front of it: name, compression, flags, checksum and sizes. The bytes must end before the
+next file and before the directory, so files cannot overlap. TGDrive caches this place
+like a listing. Then it reads only the stored bytes of this file through the shared
+media cache, and decodes them in worker threads in pieces of up to **1 MiB**. Nothing is
+written to disk. Decoding stops at the declared size, and the last piece waits for the
+checksum. Files above **64 MiB** may expand to at most 200 times their stored size. The
+route has the pacing, shutdown and access checks of `/file`.
 
 ## Thumbnail rendering internals
 

@@ -192,6 +192,7 @@ async def test_shutdown_ends_playing_media_but_lets_short_responses_finish(
     )
     closed.clear()
     await asyncio.wait_for(request(guarded, "/file"), 5)
+    await asyncio.wait_for(request(guarded, "/api/v1/archive-entry"), 5)
 
     async def short(scope, receive, send):
         await send({"type": "http.response.start", "status": 200, "headers": []})

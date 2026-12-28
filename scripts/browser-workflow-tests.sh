@@ -7,7 +7,7 @@ while IFS= read -r -d '' path; do
         website/src/app/Login.tsx|website/src/app/SidebarLogout.tsx|website/src/app/statusPolling*|website/src/app/sessionCheck*|tgdrive/web/api_v1.py)
             printf '%s\0' tests/browser/test_browser_auth_and_settings.py ;;
         website/src/app/location.ts)
-            printf '%s\0' tests/browser/test_browser_{navigation_requests,progressive_startup,shell_and_search}.py ;;
+            printf '%s\0' tests/browser/test_browser_{viewer_navigation,navigation_requests,progressive_startup,shell_and_search}.py ;;
         website/src/app/style.css|website/src/app/entryStyles*|website/src/app/AppShell*|website/src/shared/ThemeControl*|website/src/shared/theme*|website/src/shared/design-system.css|website/src/shared/responsive.ts)
             printf '%s\0' tests/browser/test_browser_{shell_and_search,mobile_shell,mobile_interactions,workspace}.py ;;
         website/src/shared/DemoModeNotice*|tgdrive/web/demo_access.py)
@@ -42,12 +42,12 @@ while IFS= read -r -d '' path; do
             printf '%s\0' tests/browser/test_browser_{file_views,file_actions,file_manager,marked,recent,scoped_search,rename,move_start,mobile_interactions}.py ;;
         website/src/features/shares/*|tgdrive/web/share_links.py)
             printf '%s\0' tests/browser/test_browser_{share_links,public_sharing,embeds,viewer_failures}.py ;;
-        website/src/features/previews/archives/*|tgdrive/media/archive_preview*.py)
+        website/src/features/previews/archives/*|tgdrive/media/archive_*.py|tgdrive/web/archive_delivery.py)
             printf '%s\0' tests/browser/test_browser_{zip_preview,viewer_failures}.py ;;
         website/src/features/previews/MarkdownPreview*|website/src/features/previews/markdown*)
             printf '%s\0' tests/browser/test_browser_{document_previews,previews}.py ;;
         website/src/features/previews/pdf/*|website/scripts/patch-pdf-worker.js|website/scripts/pdfjs-assets.ts)
-            printf '%s\0' tests/browser/test_browser_pdf_{features,ranges,rendering,resume}.py tests/browser/test_browser_viewer_failures.py ;;
+            printf '%s\0' tests/browser/test_browser_pdf_{features,ranges,rendering,resume,search}.py tests/browser/test_browser_viewer_failures.py ;;
         website/src/features/previews/video/videoPlayerPip*)
             printf '%s\0' tests/browser/test_browser_player_pip.py ;;&
         website/src/features/previews/video/videoStoryboard*)
@@ -65,7 +65,7 @@ while IFS= read -r -d '' path; do
         website/src/features/previews/*ProgressBackend*|website/src/features/previews/progressSchema*)
             printf '%s\0' tests/browser/test_browser_{player_resume,pdf_resume}.py ;;&
         website/src/features/previews/*|tgdrive/media/*|tgdrive/web/media_streaming.py|tgdrive/web/file_requests.py)
-            printf '%s\0' tests/browser/test_browser_{player_controls,player_resume,previews,pdf_ranges,video_playback,viewer_failures,mkv_refill}.py ;;
+            printf '%s\0' tests/browser/test_browser_{player_controls,player_resume,previews,pdf_ranges,video_playback,viewer_failures,viewer_navigation,mkv_refill}.py ;;
         website/src/features/transfers/DeletionNotice*)
             printf '%s\0' tests/browser/test_browser_file_actions.py ;;&
         website/src/features/transfers/TransferHistory*|website/src/features/transfers/transferHistory*|tgdrive/transfers/task_history*.py|tgdrive/transfers/history_store.py)

@@ -14,6 +14,7 @@ import {
     LoaderCircle,
     Play,
     RefreshCw,
+    RotateCcw,
     X,
 } from "lucide-react";
 import { Button, Group, Textarea } from "@mantine/core";
@@ -135,6 +136,8 @@ export default function AdvancedVideo({
     );
     const [dismissedAudio, setDismissedAudio] = useState<number | null>(null);
     const [continueTime, setContinueTime] = useState<number | null>(null);
+    /** The saved position this video opened at, until it is watched. */
+    const [resumedAt, setResumedAt] = useState<number | null>(null);
     const [progressNotice, setProgressNotice] = useState("");
     const [progressAttempt, setProgressAttempt] = useState(0);
     const [progressDecision, setProgressDecision] = useState<
@@ -234,6 +237,7 @@ export default function AdvancedVideo({
         decide("pending");
         resumeAppliedAdapter.current = null;
         setContinueTime(null);
+        setResumedAt(null);
         const progress = createReaderProgress({
             fileId,
             kind: "video",
@@ -338,6 +342,7 @@ export default function AdvancedVideo({
                 )
                     return;
                 acceptCurrentProgress();
+                if (!hasStartedWatching.current) setResumedAt(target);
             });
         }
     }, [continueTime, state.ready, attempt]);
@@ -495,6 +500,7 @@ export default function AdvancedVideo({
         const startWatching = (played = false) => {
             if (!progressActive.current) return;
             watchStarted = true;
+            setResumedAt(null);
             const firstWatch = !hasStartedWatching.current;
             hasStartedWatching.current = true;
             if (played) {
@@ -618,7 +624,8 @@ export default function AdvancedVideo({
                 activeAdapter.current !== playerAdapter
             )
                 return false;
-            if (time === 0) lastSavedAt = performance.now();
+            // Starting over is a choice, unlike the seek to a saved position.
+            if (time === 0) startWatching();
             if (play) await playerAdapter.play().catch(() => {});
             return true;
         };
@@ -1383,6 +1390,31 @@ export default function AdvancedVideo({
                 </button>
             </div>
         ) : null;
+    const startOver = () => {
+        const adapter = activeAdapter.current;
+        if (!adapter) return;
+        adapter.focus();
+        manualPosition.current = true;
+        observeProgressActivation(true);
+        const generation = progressGeneration.current;
+        void seekSavedPosition.current?.(0, false).then((applied) => {
+            // Save the beginning now, also if the video is closed unwatched.
+            if (applied && progressGeneration.current === generation)
+                void readerProgress.current?.start();
+        });
+    };
+    const resumedNotice = resumedAt !== null &&
+        progressDecision === "ready" &&
+        !playbackError && (
+            <div className="advanced-resumed">
+                <span role="status">
+                    Resumed at {formatVideoTime(resumedAt)}
+                </span>
+                <button type="button" onClick={startOver}>
+                    <RotateCcw size={16} aria-hidden="true" /> Start over
+                </button>
+            </div>
+        );
     const deviceNotice = (
         message: string,
         dismissLabel: string,
@@ -1445,6 +1477,7 @@ export default function AdvancedVideo({
         <>
             {loadingStatus}
             {continueButton}
+            {resumedNotice}
             <div className="advanced-notices">
                 {notices}
                 {progressNotice && (

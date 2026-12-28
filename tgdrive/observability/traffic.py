@@ -189,6 +189,8 @@ async def checkpoint_history(counters, pool, history, *, telegram=None, force=Fa
     await asyncio.to_thread(history.flush, force=force)
 
 
+# Bodies of any size that carry stored content, as opposed to a bounded preview.
+FILE_STREAM_ROUTES = frozenset({"/file", "/api/v1/archive-entry"})
 # Also paced as file delivery in tgdrive/web/file_bandwidth.py.
 PREVIEW_IMAGE_ROUTES = frozenset(
     {"/api/v1/thumbnail", "/api/v1/poster", "/api/v1/storyboard"}
@@ -207,7 +209,7 @@ def is_preview_read(scope):
     path = scope.get("path")
     if path in _PREVIEW_PATHS:
         return True
-    if path != "/file":
+    if path not in FILE_STREAM_ROUTES:
         return False
     try:
         query = parse_qs(
@@ -232,10 +234,10 @@ class TrafficMiddleware:
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
         tracked = scope["type"] == "http" and (
-            path == "/file" or path.startswith("/api/v1/uploads")
+            path in FILE_STREAM_ROUTES or path.startswith("/api/v1/uploads")
         )
         preview = scope["type"] == "http" and is_preview_read(scope)
-        if not preview and (not tracked or path != "/file"):
+        if not preview and (not tracked or path not in FILE_STREAM_ROUTES):
             return await self._call(scope, receive, send, tracked)
         fair_scope = scope["tgdrive.media_fair_scope"] = MediaFairScope()
         with media_fair_scope.set(fair_scope):
@@ -269,7 +271,9 @@ class TrafficMiddleware:
         if not tracked:
             return await self.app(scope, receive, send)
         path = scope.get("path", "")
-        kind = "unknown_file_requests" if path == "/file" else "upload_requests"
+        kind = (
+            "unknown_file_requests" if path in FILE_STREAM_ROUTES else "upload_requests"
+        )
         workload = scope["tgdrive.workload"] = _RequestWorkload(kind)
         self.counters.workload[kind] += 1
         self.counters.active += 1

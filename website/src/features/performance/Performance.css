@@ -1,6 +1,3 @@
-.performance-settings {
-    max-width: 1040px;
-}
 .performance-setting-group {
     border: 0;
     padding: 0;
@@ -53,8 +50,6 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(145px, 230px);
     align-items: center;
-    gap: 28px;
-    padding-block: 18px;
     border-bottom: 1px solid var(--line);
 }
 .performance-field label {
@@ -63,9 +58,7 @@
 .performance-field p {
     margin: 5px 0 0;
     color: var(--muted);
-    font-size: 14px;
     line-height: 1.6;
-    max-width: 62ch;
 }
 .performance-field input {
     min-width: 0;
@@ -97,7 +90,6 @@
 }
 .performance-advanced > p {
     color: var(--muted);
-    font-size: 14px;
     line-height: 1.6;
     max-width: 68ch;
 }
@@ -105,16 +97,11 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 12px;
     margin-block: 24px 0;
-    padding-block: 16px;
-    border-top: 1px solid var(--line);
-    background: var(--surface);
 }
 .performance-save-state {
     margin-right: auto;
     color: var(--muted);
-    font-size: 13px;
 }
 .preloads-page,
 .performance-page {
@@ -574,10 +561,8 @@
     font-size: 13px;
 }
 .performance-history-availability {
-    margin: 14px 0 0;
     color: var(--muted);
     font-size: 12px;
-    line-height: 1.5;
 }
 .performance-custom-range {
     display: flex;
@@ -614,7 +599,6 @@
 }
 .performance-chart-now {
     margin-inline-start: 8px;
-    color: var(--muted);
     font-size: 11px;
     font-weight: 400;
     white-space: nowrap;
@@ -629,8 +613,6 @@
 }
 .performance-all-time {
     grid-column: 1 / -1;
-    padding-block: 20px 0;
-    margin-top: 12px;
     border-top: 1px solid var(--line);
 }
 .performance-all-time h3 {
@@ -651,9 +633,7 @@
     border-radius: 6px;
     background: var(--surface);
     color: var(--ink);
-    font-size: 11px;
     line-height: 1.5;
-    box-shadow: 0 2px 8px #00000015;
     pointer-events: none;
     font-variant-numeric: tabular-nums;
 }
@@ -699,7 +679,6 @@
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
-    margin-bottom: 16px;
 }
 .performance-chart-heading h3 {
     margin: 0;
@@ -708,7 +687,6 @@
 }
 .performance-chart-heading > strong {
     font-size: 15px;
-    font-weight: 500;
     font-variant-numeric: tabular-nums;
 }
 .performance-chart-plot {
@@ -819,13 +797,10 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 12px 28px;
-    padding-block: 18px;
     border-block: 1px solid var(--line);
     font-size: 13px;
-    color: var(--muted);
 }
 .performance-overview-status strong {
-    color: var(--ink);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
 }
@@ -956,8 +931,6 @@
     padding-block: 5px;
 }
 .performance-notice {
-    color: var(--muted);
-    font-size: 14px;
     line-height: 1.6;
 }
 .performance-table-wrap {
@@ -1156,16 +1129,11 @@
     .performance-save-state {
         width: 100%;
     }
-    .performance-actions {
-        gap: 10px;
-        padding-block: 12px;
-    }
     .performance-actions > button {
         flex: 1 1 160px;
     }
     .performance-field {
         grid-template-columns: 1fr;
-        gap: 12px;
     }
     .performance-field input {
         width: 100%;
@@ -1227,7 +1195,6 @@
 /* Each performance metric has one home; the shared toolbar scopes history. */
 .performance-toolbar {
     align-items: center;
-    padding-bottom: 16px;
     margin-block-end: 16px;
     border-bottom: 1px solid var(--line);
 }
@@ -1243,9 +1210,6 @@
     display: flex;
     align-items: baseline;
     gap: 8px;
-}
-.performance-section-title h3 {
-    margin-bottom: 12px;
 }
 .performance-totals-table {
     width: 100%;
@@ -1392,11 +1356,9 @@
     margin-block: 8px 0;
 }
 .performance-page .performance-detail-note > summary {
-    min-height: 44px;
     padding-block: 12px;
     font-size: 14px;
     color: var(--ink);
-    cursor: pointer;
 }
 .performance-page .performance-detail-note > summary > h3 {
     display: inline;

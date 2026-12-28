@@ -2,7 +2,6 @@
     height: 100dvh;
     overflow: auto;
     overscroll-behavior: contain;
-    background: var(--surface);
     color: var(--ink);
 }
 .embed-header {
@@ -10,7 +9,6 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 8px 12px;
     border-bottom: 1px solid var(--line-subtle);
 }
 .embed-header nav {
@@ -30,17 +28,10 @@
     max-width: 100%;
 }
 .embed-header li button {
-    min-height: 44px;
-    padding: 8px;
     overflow-wrap: anywhere;
     text-align: left;
 }
-.embed-header [aria-current="page"] {
-    font-weight: 600;
-}
 .embed-message {
-    padding: 24px;
-    margin: 0;
     overflow-wrap: anywhere;
 }
 .embed-message h1 {
@@ -53,13 +44,10 @@
 }
 .embed-items {
     list-style: none;
-    margin: 0;
-    padding: 0 12px;
 }
 .embed-items li {
     display: flex;
     align-items: center;
-    gap: 8px;
     border-bottom: 1px solid var(--line-subtle);
 }
 .embed-item {
@@ -68,8 +56,6 @@
     gap: 12px;
     flex: 1;
     min-width: 0;
-    min-height: 56px;
-    padding: 8px 0;
     text-align: left;
 }
 .embed-item > span:nth-child(2) {

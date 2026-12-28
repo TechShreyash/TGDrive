@@ -290,9 +290,17 @@ async def test_runtime_starts_once_and_stops_components(
         "tgdrive.replication.replica.ChannelReplica.discover_backup", discover
     )
     monkeypatch.setattr("tgdrive.storage.mongo.initialize_if_empty", initialize)
+    # A process that was killed left a half received and a staged upload.
+    staged = runtime.settings.resolved_cache_dir / "uploads"
+    (staged / "incoming").mkdir(parents=True)
+    (staged / "incoming" / "half.part").write_bytes(b"x")
+    (staged / "job.upload").write_bytes(b"y")
 
     await runtime.start()
     await runtime.start()
+    assert [path.name for path in staged.iterdir()] == ["job.upload"]
+    names = {task.get_name() for task in asyncio.all_tasks()}
+    assert "transfer-maintenance" in names
     discover.assert_not_awaited()
     initialize.assert_not_called()
 
@@ -304,6 +312,8 @@ async def test_runtime_starts_once_and_stops_components(
     assert pool.started
 
     await runtime.stop()
+    names = {task.get_name() for task in asyncio.all_tasks()}
+    assert "transfer-maintenance" not in names
     assert not runtime.ready
     assert backup.stopped
     assert remote.closed

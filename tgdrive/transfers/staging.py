@@ -23,6 +23,9 @@ from tgdrive.storage.capacity import (
 )
 from tgdrive.transfers.lifecycle import WorkspaceJob
 
+# Files of the one-shot upload route while their request still arrives. They are in
+# the same directory as staged uploads, so they can be renamed into place.
+INCOMING_DIRECTORY = "uploads/incoming"
 # How long caches may share one reading of the space that transfers still need.
 STAGING_READING_SECONDS = 1.0
 

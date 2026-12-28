@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from typing import Any
 
 from tgdrive.media.logical_media import part_ranges, read_logical_range
 from tgdrive.media.media_reader import media_cache_for
+from tgdrive.media.media_scheduler import MediaTransfer
 from tgdrive.media.port import MediaConflictError, TelegramFileNotFound
 from tgdrive.media.ranges import ByteRange
 from tgdrive.storage.file_parts import validate_parts
@@ -28,18 +30,19 @@ def normalize_parts(data: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-async def read_range(
-    pool,
-    channel,
-    data,
-    start,
-    count,
-    authorize,
+def stream_range(
+    pool: Any,
+    channel: int,
+    data: dict[str, Any],
+    start: int,
+    count: int,
+    authorize: Callable[[], Awaitable[None]],
     *,
     background: bool = False,
+    transfer: MediaTransfer | None = None,
     cache: Any = None,
-):
-    await authorize()
+) -> AsyncGenerator[bytes]:
+    """Read a non-empty range in blocks, through the shared cache."""
     single_part = data.get("parts") is None
     parts = normalize_parts(data)
     active_cache = cache
@@ -55,22 +58,47 @@ async def read_range(
             purpose=data.get("purpose", "original" if data.get("name") else "unknown"),
         )
     selection = ByteRange(start, start + count - 1, data["size"], is_partial=True)
+    return read_logical_range(
+        pool,
+        channel,
+        part_ranges(parts, selection),
+        authorize=authorize,
+        background=background,
+        transfer=transfer,
+        cache=active_cache,
+    )
+
+
+async def read_range(
+    pool,
+    channel,
+    data,
+    start,
+    count,
+    authorize,
+    *,
+    background: bool = False,
+    cache: Any = None,
+):
+    await authorize()
     result = bytearray()
     try:
         async with aclosing(
-            read_logical_range(
+            stream_range(
                 pool,
                 channel,
-                part_ranges(parts, selection),
-                authorize=authorize,
+                data,
+                start,
+                count,
+                authorize,
                 background=background,
-                cache=active_cache,
+                cache=cache,
             )
         ) as stream:
             async for block in stream:
                 result.extend(block)
     except TelegramFileNotFound as error:
-        if single_part and "changed size" in str(error):
+        if data.get("parts") is None and "changed size" in str(error):
             raise MediaConflictError("The stored file changed. Reopen it.") from error
         raise
     if len(result) != count:

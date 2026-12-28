@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from aiohttp import ClientConnectionError, ClientPayloadError
+from pymongo import IndexModel
 from pymongo.errors import ConnectionFailure, PyMongoError
 from telethon.errors import RpcCallFailError, ServerError, TimedOutError
 
@@ -27,6 +28,7 @@ from tgdrive.core.workers import write_thread
 from tgdrive.observability.log_descriptions import BOT_CHECK_MY_FILES
 from tgdrive.observability.owner_logs import TRANSFER_AREAS, Outcome, OwnerLogs
 from tgdrive.observability.transfer_events import transfer_facts
+from tgdrive.storage.catalog_common import RECORD_RETENTION
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.transfers.history_store import TransferHistoryStore
 from tgdrive.transfers.lifecycle import (
@@ -1024,9 +1026,12 @@ class TransferRegistry:
             for row in mongo.find({"archived": None}):
                 self._load_record(row["_id"], row["data"])
             if mongo_backend is not None:
-                mongo.create_index([("archived", 1), ("created_at", -1), ("_id", -1)])
-                mongo.create_index(
-                    [("archived", 1), ("status", 1), ("created_at", -1), ("_id", -1)]
+                newest = [("created_at", -1), ("_id", -1)]
+                mongo.create_indexes(
+                    [
+                        IndexModel([("archived", 1), *newest]),
+                        IndexModel([("archived", 1), ("status", 1), *newest]),
+                    ]
                 )
 
     # Compatibility pass-throughs kept for external tests outside tgdrive/transfers/
@@ -1576,6 +1581,39 @@ class TransferRegistry:
                 record.total,
             )
 
+    def leftover_parts(self, record: TransferRecord) -> list[dict[str, Any]]:
+        """Telegram messages of an upload that ended for good, which nothing lists.
+
+        Only parts whose sender and document are known are returned. The answer is
+        empty once the catalog could have forgotten that it saved the file: its
+        operation record lives at least this long.
+        """
+        context = record.context
+        if (
+            not record.requires_new_upload
+            or context.get("metadata_committed")
+            or context.get("catalog_started")
+            or context.get("leftover_parts_kept")
+            or time.time() >= record.created_at + RECORD_RETENTION.total_seconds()
+        ):
+            return []
+        parent = self._records.get(record.workspace_parent_id or "")
+        if (
+            parent is not None
+            and not parent.requires_new_upload
+            and parent.status
+            not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}
+        ):
+            return []  # A retry of the parent can still use this child.
+        return [
+            part
+            for part in upload_effects(context.get("multipart_plan"))
+            if part.get("message_id")
+            and part.get("document_id")
+            and part.get("sender")
+            and not part.get("deleted")
+        ]
+
     def _retained(self, record: TransferRecord) -> bool:
         released = record.staging_released
         record = record.committed
@@ -1584,6 +1622,7 @@ class TransferRegistry:
             bot_cleanup_pending_for(record.lifecycle)
             or record.workspace_cleanup_pending
             or context.get("interrupted_bot_cleanup_pending")
+            or self.leftover_parts(record)
         ):
             return True
         lifecycle = record.lifecycle
@@ -1743,6 +1782,10 @@ class TransferRegistry:
                     }
                     self._touch(self._records[identity])
             return cleared
+
+    async def expire_history(self) -> int:
+        """Delete finished history that is too old; returns the number of rows."""
+        return await self._history_store.expire(lambda: self._records.values())
 
     def close(self) -> None:
         if self._tasks or self._finalizers:

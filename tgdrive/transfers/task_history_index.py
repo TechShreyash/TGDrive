@@ -7,6 +7,7 @@ import secrets
 import time
 from typing import Any
 
+import pymongo
 from pymongo import DeleteOne, ReplaceOne, UpdateOne
 from pymongo.client_session import ClientSession
 
@@ -27,6 +28,7 @@ from tgdrive.transfers.task_history import (
 
 HISTORY_INDEX = "transfer_history_index"
 _BATCH = 256
+_SCAN_SECONDS = 60
 _SEARCH_WINDOW_LIMIT = 512
 _ORDER = [("created_at", -1), ("task_id", -1)]
 
@@ -310,6 +312,92 @@ class TaskHistoryIndex:
             return True
 
         return self.backend.transaction(commit)
+
+    def ready(self) -> bool:
+        header = self.state.find_one({"_id": HISTORY_INDEX})
+        return bool(header and header["ready"] and "total_tasks" in header)
+
+    def count_rows(self) -> int:
+        return self.jobs.count_documents({"archived": True})
+
+    def expired_tasks(self, before: float, keep: set[str]) -> list[str]:
+        """The oldest tasks without a change since ``before``, a bounded number.
+
+        ``keep`` names tasks that stay. Tasks with a newer change are added to it.
+        """
+        header = self.state.find_one({"_id": HISTORY_INDEX})
+        if header is None or not header["ready"]:
+            return []
+        while True:
+            with (
+                self.tasks.find(
+                    {
+                        "generation": header["generation"],
+                        "created_at": {"$lt": before},
+                        "task_id": {"$nin": sorted(keep)},
+                    },
+                    {"_id": 0, "created_at": 1, "task_id": 1},
+                )
+                .sort([("created_at", 1), ("task_id", 1)])
+                .limit(_BATCH) as cursor
+            ):
+                identities = [row["task_id"] for row in cursor]
+            # Usually this many single files, or everything up to one folder.
+            for count, identity in enumerate(identities, 1):
+                if identity.startswith("folder:"):
+                    identities = identities[:count]
+                    break
+            if not identities:
+                return []
+            # Reads every file of a folder, but of each folder only once.
+            with (
+                pymongo.timeout(_SCAN_SECONDS),
+                self.jobs.find(
+                    {
+                        "archived": True,
+                        "archive_task": {"$in": identities},
+                        "summary.updated_at": {"$gte": before},
+                    },
+                    {"archive_task": 1},
+                ).limit(_BATCH) as cursor,
+            ):
+                recent = {row["archive_task"] for row in cursor}
+            if not recent:
+                return identities
+            keep |= recent
+
+    def expire_step(self, identities: list[str]) -> tuple[int, bool]:
+        """Delete some rows of these tasks: how many, and whether all are gone.
+
+        A task stays listed until its last row is gone, so a stop in between
+        leaves nothing that the next pass cannot find.
+        """
+
+        def step(session):
+            self.backend.fence(session)
+            header = self._header(session)
+            if header is None or not header["ready"]:
+                return 0, True
+            with self.jobs.find(
+                {"archived": True, "archive_task": {"$in": identities}},
+                {"_id": 1},
+                session=session,
+            ).limit(_BATCH + 1) as cursor:
+                rows = [row["_id"] for row in cursor]
+            done = len(rows) <= _BATCH
+            rows = rows[:_BATCH]
+            if rows:
+                self.jobs.delete_many({"_id": {"$in": rows}}, session=session)
+            if done:
+                generation = header["generation"]
+                removed = self.tasks.delete_many(
+                    {"_id": {"$in": [f"{generation}:{key}" for key in identities]}},
+                    session=session,
+                ).deleted_count
+                self._adjust_total(session, header, -removed)
+            return len(rows), done
+
+        return self.backend.transaction(step)
 
     def clear(self, query, keep_folders, live_ids, marker):
         def commit(session):

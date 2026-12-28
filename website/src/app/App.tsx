@@ -44,6 +44,7 @@ import {
     listingPosition,
     navigateLocation,
     pushPreviewLocation,
+    replacePreviewLocation,
     rememberListing,
     searchHistoryOrigin,
     signInLocation,
@@ -63,6 +64,7 @@ import {
     whenIdle,
 } from "../shared/lazyPage";
 import FileBrowser from "../features/files/FileBrowser";
+import { previewSiblings } from "../features/previews/previewSiblings";
 import { sessionHint } from "../shared/sessionHint";
 import {
     COMPACT_LAYOUT_QUERY,
@@ -221,6 +223,10 @@ export default function App() {
     const searchComposing = useRef(false);
     const ownSearchNavigation = useRef<string | null>(null);
     const searchOrigin = useRef<string | null>(searchHistoryOrigin());
+    const shownLocation = useRef(location);
+    shownLocation.current = location;
+    /** The row the viewer was opened from. */
+    const openedFile = useRef("");
     const lastFolder = useRef("/");
 
     const mobile = useMediaQuery(COMPACT_LAYOUT_QUERY, false, {
@@ -389,7 +395,19 @@ export default function App() {
         onReturnFocus: location.returningToListing
             ? finishListingReturn
             : undefined,
-        onPreviewFound: (item) => setDialog({ type: "preview", item }),
+        onPreviewFound: (item) =>
+            setDialog((current) =>
+                current?.type === "preview" && current.item.id === item.id
+                    ? { ...current, item }
+                    : {
+                          type: "preview",
+                          item,
+                          siblings: previewSiblings(
+                              listingViewModel.rows,
+                              item.id,
+                          ),
+                      },
+            ),
     });
     listingRef.current = listing;
     const { loading, loadFailure } = listingSnapshot;
@@ -507,7 +525,21 @@ export default function App() {
             clearTimeout(searchTimer.current);
             ownSearchNavigation.current = null;
             searchOrigin.current = searchHistoryOrigin();
-            const next = browserLocation();
+            let next = browserLocation();
+            const left = shownLocation.current;
+            if (
+                left.previewFromListing &&
+                left.previewId &&
+                !next.previewId &&
+                next.position.focus &&
+                next.position.focus ===
+                    (openedFile.current || left.position.focus)
+            ) {
+                // Return to the file the viewer went on to.
+                rememberListing({ focus: left.previewId });
+                next = browserLocation();
+            }
+            openedFile.current = "";
             setLocation(
                 !next.previewId && next.position.focus
                     ? {
@@ -813,8 +845,25 @@ export default function App() {
                     isRecent,
                 ),
             );
-            setDialog({ type: "preview", item });
+            openedFile.current = item.id;
+            setDialog({
+                type: "preview",
+                item,
+                siblings: previewSiblings(listingViewModel.rows, item.id),
+                recent: isRecent,
+            });
         }
+    };
+    const openSibling = (item: DriveItem) => {
+        if (dialog?.type !== "preview") return;
+        setLocation(
+            replacePreviewLocation(
+                defaultLocationHost,
+                item.id,
+                dialog.recent ? item.path : undefined,
+            ),
+        );
+        setDialog({ ...dialog, item });
     };
 
     // A copied results link leaves no folder to go back to, so the results
@@ -1374,8 +1423,9 @@ export default function App() {
                     )}
                     {dialog?.type === "preview" ? (
                         <Preview
-                            key={dialog.item.id}
                             item={dialog.item}
+                            siblings={dialog.siblings}
+                            onNavigate={openSibling}
                             auth={location.auth}
                             progressMode={progressMode}
                             onClose={closeDialog}

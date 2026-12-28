@@ -26,6 +26,7 @@ from tgdrive.media.port import (
     stored_document,
 )
 from tgdrive.media.ranges import ByteRange, plan_telegram_chunks
+from tgdrive.media.stream_pipeline import DeliveryPace
 
 
 class _ReadPart(TypedDict):
@@ -191,7 +192,9 @@ class PartLease:
         if interrupted:
             raise asyncio.CancelledError
 
-    async def read(self, selected: ByteRange) -> AsyncGenerator[bytes]:
+    async def read(
+        self, selected: ByteRange, *, pace: DeliveryPace | None = None
+    ) -> AsyncGenerator[bytes]:
         plan = plan_telegram_chunks(selected)
         from tgdrive.media.media_reader import stream_pooled_media
 
@@ -212,6 +215,7 @@ class PartLease:
             cache=self.cache,
             nonce=self.part.get("nonce"),
             checksum=digest,
+            pace=pace,
         )
         try:
             for planned in plan.iter_chunks():
@@ -246,7 +250,8 @@ async def read_logical_range(
     first: PartLease | None = None,
     cache: Any = None,
 ) -> AsyncGenerator[bytes]:
-    """Stream selected parts in order, each with its own lease and read window."""
+    """Stream selected parts in order, each with its own lease and one shared pace."""
+    pace = DeliveryPace()
     for index, (part, interval) in enumerate(spans):
         lease = first
         if index != 0 or lease is None:
@@ -261,7 +266,7 @@ async def read_logical_range(
                 cache=cache,
             ).open()
         try:
-            async with aclosing(lease.read(interval)) as stream:
+            async with aclosing(lease.read(interval, pace=pace)) as stream:
                 async for chunk in stream:
                     yield chunk
         finally:

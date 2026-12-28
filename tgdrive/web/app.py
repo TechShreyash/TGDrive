@@ -84,6 +84,7 @@ from tgdrive.transfers.remote import RemoteError, RemoteTooLarge, UnsafeRemoteUR
 from tgdrive.transfers.tasks import TransferCapacityError, TransferNotFound
 from tgdrive.web.admission import enforce_route_admission
 from tgdrive.web.api_v1 import register_routes_with_context
+from tgdrive.web.archive_delivery import build_archive_delivery_router
 from tgdrive.web.compression import (
     ASSET_CACHE,
     CompressedStaticFiles,
@@ -813,6 +814,7 @@ def create_app(
 
     add_router(app, build_legacy_router(context, starts=starts))
     add_router(app, build_file_delivery_router(app, file_delivery, hooks=hooks))
+    add_router(app, build_archive_delivery_router(file_delivery))
 
     from tgdrive.replication.replica_api import register_replica_routes
 

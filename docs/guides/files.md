@@ -73,10 +73,33 @@ If a file does not open, the viewer says why:
 - **The file is missing from Telegram.** Restore it from a [channel backup](../backup-recovery.md), or upload it again. Visitors only see that the file is unavailable.
 - **A share link ended or needs a password.** Ask the owner for a new link, or enter the password.
 
+### Go to the next file
+
+Choose **Next file** or **Previous file** in the viewer. The files follow the order, filter and page of the list you opened, and folders are left out. The first and the last file end the row. Visitors of a shared folder can do the same.
+
+- **On a keyboard**, press **→** or **←**. In a video, a PDF, or the text you are reading, these keys belong to that viewer.
+- **On a phone**, swipe over a picture. In a PDF on a narrow screen, close the PDF to choose another file.
+
+**Back** returns to the list, at the file you looked at last.
+
+### Look closely at a picture
+
+A picture opens as large as the window allows, but never larger than it is. 100% shows each of its pixels as one pixel of the page.
+
+| To… | Mouse or keyboard | Touch |
+| --- | --- | --- |
+| Zoom | Turn the wheel, or press **+** and **-** | Pinch |
+| See the actual size, and go back | Double-click | Double-tap |
+| Move a zoomed picture | Drag it, or press the arrow keys | Drag it |
+| Fit it to the window | Press **0** | Choose **Fit image** |
+
 ### Read a PDF
 
 - **Jump to a page.** Enter its number and press **Enter**.
 - **Change the zoom.** Choose **Fit width** or **Fit page**. On a phone, tap the magnifier first.
+- **Find a word.** Press **Ctrl+F** (**Cmd+F** on a Mac) or tap the search button, and type. **Enter** goes to the next match, **Shift+Enter** to the previous one, and **Escape** closes the search. Capital letters and accents make no difference. A scan without text can't be searched.
+- **Go to a chapter.** If the PDF has an outline, choose **Outline** next to the search button.
+- **Zoom with your fingers.** On a touch screen, pinch the page.
 - **Open a locked PDF.** Enter its password when the viewer asks.
 - **Go on after a lost connection.** TGDrive tries twice by itself. Then choose **Try again**. Your page, zoom, and the pages already drawn stay.
 - **The PDF changed while you read it.** Close the preview and open it again.
@@ -84,9 +107,21 @@ If a file does not open, the viewer says why:
 
 To change password protection, choose **PDF password** from the file menu. TGDrive saves a new copy. If the old password was incorrect, use **Retry** in **Transfers**.
 
+### Open one file from a ZIP
+
+Open the ZIP to see its folders and files. The ZIP stays as it is, and nothing is added to your drive.
+
+- **Look at a file.** Choose its name. This works for pictures up to 32 MiB and for text, which shows its first 256 KB. A web page or an SVG picture opens as text, so it can't run anything.
+- **Save a file.** Choose the download button in its row.
+- **A file has no download button.** Its row says why: it is password protected, uses a compression TGDrive can't open here, or would grow to more than 200 times its size. Download the ZIP and open it on your device, or [extract it](#create-zips-and-extract-archives).
+
+A share link to the ZIP lets visitors do the same.
+
 ### Resume playback or reading
 
-Reopen the file. Choose **Play** to resume a video, or let the PDF return to your saved page. Owners can continue on another signed-in device. Demo and anonymous share progress stays in the same browser.
+Reopen the file. Choose **Play** to go on with a video or audio file, or let the PDF return to your saved page. Owners can continue on another signed-in device. Demo and anonymous share progress stays in the same browser.
+
+To hear or watch it from the beginning, choose **Start over** beside **Resumed at**. This also clears the saved position. In a video, choose it before you press Play, or move the timeline to the start later. A file that you play to its end starts from the beginning next time.
 
 ### Video won't start or keeps buffering
 

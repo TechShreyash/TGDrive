@@ -5,6 +5,9 @@ import {
     type FileRequestStatus,
 } from "./fileRequestStatus";
 import AudioArtwork from "./AudioArtwork";
+import AudioPlayer from "./AudioPlayer";
+import CodeText from "./CodeText";
+import ImagePreview, { typesInto } from "./ImagePreview";
 import AdvancedVideo from "./video/AdvancedVideo";
 import type { ReaderProgressMode } from "./ReaderProgress";
 import { opensInPlayer } from "./video/videoFormats";
@@ -21,13 +24,18 @@ import {
 import {
     useCallback,
     useEffect,
+    useLayoutEffect,
     useRef,
     useState,
+    type ReactNode,
+    type RefObject,
     type SyntheticEvent,
 } from "react";
 import {
     ArrowLeft,
     ChevronDown,
+    ChevronLeft,
+    ChevronRight,
     ChevronUp,
     Download,
     Maximize,
@@ -109,17 +117,6 @@ export function nativePreviewKind(
         return "audio";
     return null;
 }
-export function displayText(text: string, language?: string): string {
-    if (language?.toLowerCase() === "json") {
-        try {
-            const formatted = JSON.stringify(JSON.parse(text), null, 2);
-            return formatted.length <= 524288 ? formatted : text;
-        } catch {
-            /* Keep incomplete/invalid JSON readable. */
-        }
-    }
-    return text;
-}
 /* An optional diagnostic should only replace the viewer for an access failure. */
 function isShareAccessFailure(error: unknown) {
     const { kind } = publicMediaFailure(error);
@@ -187,23 +184,42 @@ export function previewRetryDelay(status: FileRequestStatus, retries: number) {
         return null;
     return Math.max(1000, Math.ceil(seconds * 1000));
 }
+/** What the dialog around a file has to know about it. */
+interface PreviewShape {
+    details: boolean;
+    kind: "image" | "video" | "audio" | "other";
+}
+type Direction = "previous" | "next";
+
+/**
+ * The viewer. The dialog stays while its reader goes from file to file, so
+ * fullscreen and the hidden toolbar stay too. Each file gets a new content.
+ */
 export default function Preview({
     item,
+    siblings,
+    onNavigate,
     auth,
     progressMode,
     inFrame = false,
     onClose,
 }: {
     item: DriveItem;
+    /** The files of the listing in its order, with this one among them. */
+    siblings?: readonly DriveItem[];
+    onNavigate?: (item: DriveItem) => void;
     auth: string;
     progressMode?: ReaderProgressMode;
     inFrame?: boolean;
     onClose?: () => void;
 }) {
-    const nativeKind = nativePreviewKind(item.name);
-    const path = itemPath(item);
     const viewer = useRef<HTMLDialogElement>(null);
     const fullscreenSurface = useRef<HTMLDivElement>(null);
+    const [shape, setShape] = useState<PreviewShape>(() => {
+        const kind = nativePreviewKind(item.name);
+        return { details: !kind, kind: kind ?? "other" };
+    });
+    const { details, kind } = shape;
     const [fullscreen, setFullscreen] = useState(false);
     const [toolbarCollapsed, setToolbarCollapsed] = useState(false);
     const [fullscreenError, setFullscreenError] = useState("");
@@ -271,50 +287,264 @@ export default function Preview({
             );
         }
     }
-    const [fileStatus, setFileStatus] = useState<FileRequestStatus | null>(
-        null,
-    );
-    const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(
-        null,
-    );
+    const [openedId] = useState(item.id);
+    const shown = useRef(item.id);
+    shown.current = item.id;
     useEffect(() => {
         const node = viewer.current!;
         const trigger = document.activeElement as HTMLElement | null;
         const previousOverflow = document.body.style.overflow;
         const position = { x: window.scrollX, y: window.scrollY };
+        const lastId = () => shown.current;
         document.body.style.overflow = "hidden";
         node.showModal();
-        node.querySelector<HTMLElement>(
-            ".preview-close, .preview-download, .file-details-download",
-        )?.focus();
+        focusFirst(node, FIRST_CONTROLS);
         return () => {
-            node.querySelectorAll<HTMLMediaElement>("video,audio").forEach(
-                (media) => {
-                    media.pause();
-                    media.removeAttribute("src");
-                    media.load();
-                },
-            );
             node.close();
             document.body.style.overflow = previousOverflow;
             requestAnimationFrame(() => {
                 if (document.querySelector(".file-preview[open]")) return;
                 const row = document.querySelector<HTMLElement>(
                     '[data-item-id="' +
-                        CSS.escape(item.id) +
+                        CSS.escape(lastId()) +
                         '"] .item-name-button',
                 );
+                // Close where the reader is now, not where they started.
                 const target =
-                    trigger?.isConnected && trigger.getClientRects().length
+                    openedId === lastId() &&
+                    trigger?.isConnected &&
+                    trigger.getClientRects().length
                         ? trigger
                         : row || document.getElementById("main-content");
                 // Leave the focus alone if it is already on an item again.
                 if (!document.activeElement?.closest("[data-item-id]"))
                     target?.focus({ preventScroll: true });
                 window.scrollTo(position.x, position.y);
+                if (openedId !== lastId())
+                    row?.scrollIntoView({ block: "nearest" });
             });
         };
-    }, [item.id]);
+    }, [openedId]);
+    const index = siblings?.findIndex(({ id }) => id === item.id) ?? -1;
+    const previous = index > 0 ? siblings?.[index - 1] : undefined;
+    const next = index >= 0 ? siblings?.[index + 1] : undefined;
+    const arrival = useRef<Direction>(null);
+    const go = useRef<(direction: Direction) => void>(() => {});
+    go.current = (direction) => {
+        const target = direction === "next" ? next : previous;
+        if (!target || !onNavigate) return;
+        arrival.current = direction;
+        setFullscreenError("");
+        onNavigate(target);
+    };
+    useEffect(() => {
+        // The dialog is modal, but a removed control leaves the focus outside.
+        const keys = (event: KeyboardEvent) => {
+            if (
+                (event.key !== "ArrowLeft" && event.key !== "ArrowRight") ||
+                event.defaultPrevented ||
+                event.repeat ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.altKey ||
+                event.shiftKey ||
+                typesInto(event.target) ||
+                !arrowsLeaveFile(viewer.current, event.target)
+            )
+                return;
+            event.preventDefault();
+            go.current(event.key === "ArrowRight" ? "next" : "previous");
+        };
+        document.addEventListener("keydown", keys);
+        return () => document.removeEventListener("keydown", keys);
+    }, []);
+    const siblingButton = (direction: Direction, target?: DriveItem) => (
+        <button
+            type="button"
+            className={"icon-button preview-" + direction}
+            aria-label={direction === "next" ? "Next file" : "Previous file"}
+            title={
+                target
+                    ? (direction === "next" ? "Next: " : "Previous: ") +
+                      target.name
+                    : undefined
+            }
+            aria-disabled={!target}
+            onClick={() => go.current(direction)}
+        >
+            {direction === "next" ? (
+                <ChevronRight size={20} aria-hidden="true" />
+            ) : (
+                <ChevronLeft size={20} aria-hidden="true" />
+            )}
+        </button>
+    );
+    const navigation = onNavigate && (previous || next) && (
+        <div className="preview-siblings" role="group" aria-label="Files">
+            {siblingButton("previous", previous)}
+            {siblingButton("next", next)}
+        </div>
+    );
+    return (
+        <dialog
+            ref={viewer}
+            className={
+                "file-preview" +
+                (details ? " file-details" : "") +
+                (kind === "video" || kind === "image"
+                    ? " file-preview-" + kind
+                    : "") +
+                (navigation ? " file-preview-siblings" : "") +
+                (!onClose ? " preview-embedded" : "")
+            }
+            aria-labelledby="preview-title"
+            aria-describedby={details ? "file-details-reason" : undefined}
+            onClick={(event) => {
+                if (!details || event.target !== event.currentTarget) return;
+                const bounds = event.currentTarget.getBoundingClientRect();
+                if (
+                    event.clientX < bounds.left ||
+                    event.clientX > bounds.right ||
+                    event.clientY < bounds.top ||
+                    event.clientY > bounds.bottom
+                )
+                    onClose?.();
+            }}
+            onCancel={(event) => {
+                if (event.target !== event.currentTarget) return;
+                event.preventDefault();
+                if (
+                    document.fullscreenElement &&
+                    fullscreenSurface.current?.contains(
+                        document.fullscreenElement,
+                    )
+                ) {
+                    void document.exitFullscreen().catch(() => {});
+                    return;
+                }
+                onClose?.();
+            }}
+        >
+            <div className="preview-fullscreen-surface" ref={fullscreenSurface}>
+                <p className="sr-only" aria-live="polite">
+                    {item.id !== openedId &&
+                        `${item.name}, ${index + 1} of ${siblings?.length}`}
+                </p>
+                <PreviewContent
+                    key={item.id}
+                    compact={details}
+                    item={item}
+                    auth={auth}
+                    progressMode={progressMode}
+                    inFrame={inFrame}
+                    onClose={onClose}
+                    viewer={viewer}
+                    navigation={navigation}
+                    arrival={arrival}
+                    onSwipe={(direction) => go.current(direction)}
+                    onShape={setShape}
+                    fullscreen={fullscreen}
+                    fullscreenError={fullscreenError}
+                    toggleFullscreen={() => void toggleFullscreen()}
+                    toolbarCollapsed={toolbarCollapsed}
+                    setToolbarCollapsed={setToolbarCollapsed}
+                />
+            </div>
+        </dialog>
+    );
+}
+
+const FIRST_CONTROLS =
+    ".preview-close, .preview-download, .file-details-download";
+
+/** Focus the first of these controls that is on screen. */
+function focusFirst(node: HTMLElement | null, selector: string): boolean {
+    const target = [
+        ...(node?.querySelectorAll<HTMLElement>(selector) ?? []),
+    ].find((control) => control.getClientRects().length);
+    target?.focus({ preventScroll: true });
+    return target !== undefined;
+}
+
+/**
+ * Whether the left and right arrows go to another file. Players, pages and
+ * scrolling text need them, so there the focus must be outside the content.
+ */
+function arrowsLeaveFile(
+    dialog: HTMLElement | null,
+    target: EventTarget | null,
+): boolean {
+    if (!dialog || dialog.matches(".file-preview-video")) return false;
+    if (dialog.querySelector(".preview-header-pdf")) return false;
+    return (
+        dialog.matches(".file-preview-image") ||
+        !(
+            target instanceof Element &&
+            target.closest(".preview-surface") !== null
+        )
+    );
+}
+
+function PreviewContent({
+    item,
+    compact,
+    auth,
+    progressMode,
+    inFrame,
+    onClose,
+    viewer,
+    navigation,
+    arrival,
+    onSwipe,
+    onShape,
+    fullscreen,
+    fullscreenError,
+    toggleFullscreen,
+    toolbarCollapsed,
+    setToolbarCollapsed,
+}: {
+    item: DriveItem;
+    /** Whether the dialog is the small one when this file arrives. */
+    compact: boolean;
+    auth: string;
+    progressMode?: ReaderProgressMode;
+    inFrame: boolean;
+    onClose?: () => void;
+    viewer: RefObject<HTMLDialogElement | null>;
+    /** The buttons for the previous and the next file. */
+    navigation: ReactNode;
+    /** Which way the reader came here from another file, until it is used. */
+    arrival: RefObject<Direction | null>;
+    onSwipe: (direction: Direction) => void;
+    onShape: (shape: PreviewShape) => void;
+    fullscreen: boolean;
+    fullscreenError: string;
+    toggleFullscreen: () => void;
+    toolbarCollapsed: boolean;
+    setToolbarCollapsed: (collapsed: boolean) => void;
+}) {
+    const nativeKind = nativePreviewKind(item.name);
+    const path = itemPath(item);
+    const [fileStatus, setFileStatus] = useState<FileRequestStatus | null>(
+        null,
+    );
+    const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(
+        null,
+    );
+    const [startsCompact] = useState(compact);
+    const [zoomTarget, setZoomTarget] = useState<HTMLDivElement | null>(null);
+    useEffect(() => {
+        // The controls of the last file are gone, and the focus with them.
+        // On the same button Enter goes on, also where the arrow keys do not.
+        const direction = arrival.current;
+        arrival.current = null;
+        if (!direction || focusFirst(viewer.current, ".preview-" + direction))
+            return;
+        focusFirst(
+            viewer.current,
+            ".preview-toolbar-toggle, " + FIRST_CONTROLS,
+        );
+    }, [arrival, viewer]);
     const [failed, setFailed] = useState(false);
     const [preview, setPreview] = useState<{
         path: string;
@@ -322,7 +552,8 @@ export default function Preview({
     } | null>(null);
     const descriptor = preview?.path === path ? preview.value : null;
     const kind = nativeKind || (descriptor?.kind === "video" ? "video" : null);
-    const supportsProgress = kind === "video" || descriptor?.kind === "pdf";
+    const supportsProgress =
+        kind === "video" || kind === "audio" || descriptor?.kind === "pdf";
     const [resolvedProgressMode, setResolvedProgressMode] =
         useState<ReaderProgressMode | null>(null);
     useEffect(() => {
@@ -423,7 +654,7 @@ export default function Preview({
             undefined,
             STATUS_DELAY_MS,
         );
-    }, [path, auth, watchStatus, shareAttempt]);
+    }, [path, auth, watchStatus, shareAttempt, viewer]);
     const [wrap, setWrap] = useState(true);
     const [variants, setVariants] = useState<{ id: string; label: string }[]>(
         [],
@@ -600,7 +831,16 @@ export default function Preview({
     const pdf =
         descriptor?.kind === "pdf" ? safePdfUrl(descriptor.url) : undefined;
     const details =
-        !kind && !loadError && (loading || descriptor?.kind === "unsupported");
+        !kind &&
+        !loadError &&
+        // The small dialog has no place on a full screen.
+        !fullscreen &&
+        (loading ? startsCompact : descriptor?.kind === "unsupported");
+    // Before the first paint, so that the dialog never changes its form twice.
+    useLayoutEffect(
+        () => onShape({ details, kind: kind ?? "other" }),
+        [onShape, details, kind],
+    );
     const suffix = item.name.includes(".")
         ? item.name.slice(item.name.lastIndexOf(".") + 1)
         : "";
@@ -632,11 +872,7 @@ export default function Preview({
             onClick={() => {
                 setToolbarCollapsed(!toolbarCollapsed);
                 requestAnimationFrame(() =>
-                    fullscreenSurface.current
-                        ?.querySelector<HTMLButtonElement>(
-                            ".preview-toolbar-toggle",
-                        )
-                        ?.focus({ preventScroll: true }),
+                    focusFirst(viewer.current, ".preview-toolbar-toggle"),
                 );
             }}
         >
@@ -657,457 +893,409 @@ export default function Preview({
         </button>
     );
     return (
-        <dialog
-            ref={viewer}
-            className={
-                "file-preview" +
-                (details ? " file-details" : "") +
-                (kind === "video" ? " file-preview-video" : "") +
-                (!onClose ? " preview-embedded" : "")
-            }
-            aria-labelledby="preview-title"
-            aria-describedby={details ? "file-details-reason" : undefined}
-            onClick={(event) => {
-                if (!details || event.target !== event.currentTarget) return;
-                const bounds = event.currentTarget.getBoundingClientRect();
-                if (
-                    event.clientX < bounds.left ||
-                    event.clientX > bounds.right ||
-                    event.clientY < bounds.top ||
-                    event.clientY > bounds.bottom
-                )
-                    onClose?.();
-            }}
-            onCancel={(event) => {
-                if (event.target !== event.currentTarget) return;
-                event.preventDefault();
-                if (
-                    document.fullscreenElement &&
-                    fullscreenSurface.current?.contains(
-                        document.fullscreenElement,
-                    )
-                ) {
-                    void document.exitFullscreen().catch(() => {});
-                    return;
+        <>
+            {fullscreen && toolbarCollapsed && toolbarToggle}
+            <header
+                id="preview-header"
+                hidden={fullscreen && toolbarCollapsed}
+                className={
+                    "preview-header" +
+                    (pdf ? " preview-header-pdf preview-header-reader" : "")
                 }
-                onClose?.();
-            }}
-        >
-            <div className="preview-fullscreen-surface" ref={fullscreenSurface}>
-                {fullscreen && toolbarCollapsed && toolbarToggle}
-                <header
-                    id="preview-header"
-                    hidden={fullscreen && toolbarCollapsed}
-                    className={
-                        "preview-header" +
-                        (pdf ? " preview-header-pdf preview-header-reader" : "")
-                    }
-                >
-                    {onClose && (
+            >
+                {onClose && (
+                    <button
+                        className="preview-close icon-button"
+                        type="button"
+                        aria-label="Close Preview"
+                        onClick={onClose}
+                    >
+                        {details ? <X size={21} /> : <ArrowLeft size={22} />}
+                    </button>
+                )}
+                {!details && (
+                    <>
+                        <FileIcon name={item.name} />
+                        <div className="preview-heading">
+                            <h2 id="preview-title" title={item.name}>
+                                {item.name}
+                            </h2>
+                            <span className="preview-file-meta">
+                                {format ? format + " · " : ""}
+                                {formatBytes(item.size)}
+                                <span className="preview-file-date">
+                                    {" · " + formatDate(item.upload_date)}
+                                </span>
+                            </span>
+                        </div>
+                        {pdf && (
+                            <div
+                                className="preview-toolbar-slot"
+                                ref={setToolbarTarget}
+                            />
+                        )}
+                    </>
+                )}
+                {navigation}
+                {!details && !accessBlocked && (
+                    <>
                         <button
-                            className="preview-close icon-button"
-                            type="button"
-                            aria-label="Close Preview"
-                            onClick={onClose}
+                            className="icon-button preview-fullscreen"
+                            aria-label={
+                                fullscreen
+                                    ? "Exit Fullscreen"
+                                    : "Enter Fullscreen"
+                            }
+                            title={
+                                fullscreen
+                                    ? "Exit Fullscreen"
+                                    : "Enter Fullscreen"
+                            }
+                            onClick={toggleFullscreen}
                         >
-                            {details ? (
-                                <X size={21} />
+                            {fullscreen ? (
+                                <Minimize size={19} />
                             ) : (
-                                <ArrowLeft size={22} />
+                                <Maximize size={19} />
                             )}
                         </button>
-                    )}
-                    {!details && (
-                        <>
-                            <FileIcon name={item.name} />
-                            <div className="preview-heading">
-                                <h2 id="preview-title" title={item.name}>
-                                    {item.name}
-                                </h2>
-                                <span className="preview-file-meta">
-                                    {format ? format + " · " : ""}
-                                    {formatBytes(item.size)}
-                                    <span className="preview-file-date">
-                                        {" · " + formatDate(item.upload_date)}
-                                    </span>
-                                </span>
-                            </div>
-                            {pdf && (
-                                <div
-                                    className="preview-toolbar-slot"
-                                    ref={setToolbarTarget}
-                                />
-                            )}
-                            {!accessBlocked && (
-                                <>
-                                    <button
-                                        className="icon-button preview-fullscreen"
-                                        aria-label={
-                                            fullscreen
-                                                ? "Exit Fullscreen"
-                                                : "Enter Fullscreen"
-                                        }
-                                        title={
-                                            fullscreen
-                                                ? "Exit Fullscreen"
-                                                : "Enter Fullscreen"
-                                        }
-                                        onClick={() => void toggleFullscreen()}
-                                    >
-                                        {fullscreen ? (
-                                            <Minimize size={19} />
-                                        ) : (
-                                            <Maximize size={19} />
-                                        )}
-                                    </button>
-                                    <a
-                                        className="preview-download"
-                                        href={fileUrl(path, auth, true)}
-                                        download={
-                                            inFrame ? undefined : item.name
-                                        }
-                                        aria-label="Download Original"
-                                        title="Download Original"
-                                    >
-                                        <Download size={19} />
-                                        <span>Download</span>
-                                    </a>
-                                </>
-                            )}
-                        </>
-                    )}
-                    {fullscreen && !toolbarCollapsed && toolbarToggle}
-                </header>
-                {fullscreenError && (
-                    <p className="preview-limit" role="alert">
-                        {fullscreenError}
-                    </p>
-                )}
-                {kind !== "video" && !failed && waitMessage && (
-                    <p className="preview-limit" role="status">
-                        {waitMessage}
-                        {waiting && queue?.estimated_wait_seconds != null
-                            ? " · About " +
-                              Math.ceil(queue.estimated_wait_seconds) +
-                              " seconds"
-                            : ""}
-                    </p>
-                )}
-                {details ? (
-                    <section className="file-details-body">
-                        <div className="file-details-identity">
-                            <div className="file-details-icon">
-                                <FileIcon name={item.name} />
-                            </div>
-                            <div className="file-details-copy">
-                                <h2 id="preview-title">{item.name}</h2>
-                                {loading ? (
-                                    <p
-                                        id="file-details-reason"
-                                        className="file-details-checking"
-                                        role="status"
-                                    >
-                                        <Spinner /> Checking preview…
-                                    </p>
-                                ) : (
-                                    <p id="file-details-reason">
-                                        {descriptor?.reason ||
-                                            "Download this file to open it on your device."}
-                                    </p>
-                                )}
-                            </div>
-                        </div>
                         <a
-                            className="primary-button file-details-download"
+                            className="preview-download"
                             href={fileUrl(path, auth, true)}
                             download={inFrame ? undefined : item.name}
                             aria-label="Download Original"
+                            title="Download Original"
                         >
-                            <Download size={19} /> Download File
+                            <Download size={19} />
+                            <span>Download</span>
                         </a>
-                        <dl className="file-details-metadata">
-                            <div>
-                                <dt>Type</dt>
-                                <dd>{fileType}</dd>
-                            </div>
-                            <div>
-                                <dt>Size</dt>
-                                <dd>
-                                    {formatBytes(descriptor?.size ?? item.size)}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt>Added</dt>
-                                <dd>{formatDate(item.upload_date)}</dd>
-                            </div>
-                        </dl>
-                    </section>
-                ) : (
-                    <>
-                        {kind === "image" && variants.length > 0 && (
-                            <label
-                                className="preview-quality"
-                                hidden={fullscreen && toolbarCollapsed}
-                            >
-                                Preview Quality
-                                <select
-                                    value={quality}
-                                    onChange={(event) => {
-                                        setFailed(false);
-                                        setLoadError(null);
-                                        setQuality(event.target.value);
-                                    }}
-                                >
-                                    <option value="original">Original</option>
-                                    {variants.map((value) => (
-                                        <option key={value.id} value={value.id}>
-                                            {value.label}
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
-                        )}
-                        <div
-                            className={
-                                "preview-surface preview-surface-" +
-                                (pdf
-                                    ? "pdf"
-                                    : descriptor?.kind === "archive" ||
-                                        descriptor?.kind === "text"
-                                      ? descriptor.kind
-                                      : kind || "other")
-                            }
-                        >
-                            <ErrorBoundary
-                                resetKey={path + auth + attempt}
-                                fallback={() => (
-                                    <PreviewFeedback title="Preview Unavailable">
-                                        <p role="alert">
-                                            Something in this file stopped the
-                                            preview. The file itself is not
-                                            affected. Download the original to
-                                            open it on your device.
-                                        </p>
-                                    </PreviewFeedback>
-                                )}
-                            >
-                                {failure?.kind === "password" ? (
-                                    <SharedUnlock
-                                        auth={auth}
-                                        embed={inFrame}
-                                        inline
-                                        needsTopLevel={
-                                            inFrame && checkingUnlock.current
-                                        }
-                                        onUnlocked={() => {
-                                            checkingUnlock.current = true;
-                                            retryPreview();
-                                        }}
-                                    />
-                                ) : failure ? (
-                                    <PreviewFeedback
-                                        title={
-                                            linkUnavailable
-                                                ? "Shared Item Unavailable"
-                                                : failure.kind === "retry"
-                                                  ? "Preview could not load"
-                                                  : "Preview Unavailable"
-                                        }
-                                        action={
-                                            failure.kind === "retry"
-                                                ? retryAction
-                                                : null
-                                        }
-                                    >
-                                        <ErrorNotice
-                                            message={failure.message}
-                                        />
-                                    </PreviewFeedback>
-                                ) : failed ? (
-                                    <PreviewFeedback
-                                        title={
-                                            <>
-                                                <Spinner />{" "}
-                                                {mediaRetrying
-                                                    ? "Telegram is busy"
-                                                    : "Checking preview…"}
-                                            </>
-                                        }
-                                    >
-                                        <p role="status">
-                                            {mediaRetrying
-                                                ? "Waiting for Telegram capacity. This preview will retry automatically."
-                                                : "Checking whether Telegram is temporarily busy."}
-                                        </p>
-                                    </PreviewFeedback>
-                                ) : kind === "image" ? (
-                                    <img
-                                        key={attempt}
-                                        src={src}
-                                        alt={item.name}
-                                        data-placeholder={
-                                            placeholder ? true : undefined
-                                        }
-                                        style={{ backgroundImage: placeholder }}
-                                        onLoad={() => setReceiving(false)}
-                                        onError={mediaFailed}
-                                    />
-                                ) : kind === "video" ? (
-                                    <AdvancedVideo
-                                        key={item.id + ":" + attempt}
-                                        fileId={item.id}
-                                        progressMode={
-                                            progressMode ?? resolvedProgressMode
-                                        }
-                                        src={src}
-                                        downloadUrl={fileUrl(path, auth, true)}
-                                        posterUrl={videoPosterUrl(path, auth)}
-                                        storyboardUrl={videoStoryboardUrl(
-                                            path,
-                                            auth,
-                                        )}
-                                        size={item.size ?? 0}
-                                        name={item.name}
-                                        playback={playback}
-                                        browserPlayerUrl={browserPlayerUrl(
-                                            item.name,
-                                            path,
-                                            auth,
-                                        )}
-                                        onPlaybackFailure={
-                                            auth
-                                                ? checkVideoShareAccess
-                                                : undefined
-                                        }
-                                        onPlaybackReady={
-                                            auth
-                                                ? confirmVideoShareAccess
-                                                : undefined
-                                        }
-                                    />
-                                ) : kind === "audio" ? (
-                                    <div className="audio-card">
-                                        <AudioArtwork item={item} auth={auth} />
-                                        <div
-                                            className="audio-card-heading"
-                                            aria-hidden="true"
-                                        >
-                                            <strong>{item.name}</strong>
-                                            <span>
-                                                {formatBytes(item.size)} ·{" "}
-                                                {formatDate(item.upload_date)}
-                                            </span>
-                                        </div>
-                                        <audio
-                                            key={attempt}
-                                            src={src}
-                                            controls
-                                            preload="metadata"
-                                            onLoadedMetadata={() =>
-                                                setReceiving(false)
-                                            }
-                                            onWaiting={() => setReceiving(true)}
-                                            onPlaying={() =>
-                                                setReceiving(false)
-                                            }
-                                            onError={mediaFailed}
-                                        />
-                                    </div>
-                                ) : descriptor?.kind === "text" &&
-                                  descriptor.language === "markdown" ? (
-                                    <MarkdownPreview
-                                        key={path + auth}
-                                        text={descriptor.text || ""}
-                                        name={item.name}
-                                        truncated={descriptor.truncated}
-                                    />
-                                ) : descriptor?.kind === "text" ? (
-                                    <div className="text-preview">
-                                        <div className="preview-document-toolbar">
-                                            <span>
-                                                {descriptor.language ||
-                                                    "Plain Text"}{" "}
-                                                · Read-only
-                                            </span>
-                                            <label>
-                                                <input
-                                                    type="checkbox"
-                                                    checked={wrap}
-                                                    onChange={(event) =>
-                                                        setWrap(
-                                                            event.target
-                                                                .checked,
-                                                        )
-                                                    }
-                                                />{" "}
-                                                Wrap Lines
-                                            </label>
-                                        </div>
-                                        {descriptor.truncated && (
-                                            <p
-                                                className="preview-limit"
-                                                role="status"
-                                            >
-                                                Showing the first 256 KB.
-                                                Download the original for the
-                                                complete file.
-                                            </p>
-                                        )}
-                                        <pre
-                                            className={wrap ? "wrap-lines" : ""}
-                                            role="region"
-                                            tabIndex={0}
-                                            aria-label={
-                                                "Contents of " + item.name
-                                            }
-                                        >
-                                            <code>
-                                                {displayText(
-                                                    descriptor.text || "",
-                                                    descriptor.language,
-                                                )}
-                                            </code>
-                                        </pre>
-                                    </div>
-                                ) : descriptor?.kind === "archive" ? (
-                                    <ArchivePreview
-                                        key={path + auth}
-                                        path={path}
-                                        auth={auth}
-                                        onFailure={setLoadError}
-                                        onReceiving={setReceiving}
-                                    />
-                                ) : pdf ? (
-                                    <PdfPreview
-                                        fileId={item.id}
-                                        progressMode={
-                                            progressMode ?? resolvedProgressMode
-                                        }
-                                        url={pdf}
-                                        shared={!!auth}
-                                        name={item.name}
-                                        size={
-                                            descriptor?.size || item.size || 0
-                                        }
-                                        toolbarTarget={toolbarTarget}
-                                        onAccessFailure={setLoadError}
-                                        onReceiving={setReceiving}
-                                    />
-                                ) : (
-                                    <div className="empty-state">
-                                        <FileIcon name={item.name} />
-                                        <h3>No Preview for This File</h3>
-                                        <p>
-                                            {descriptor?.reason ||
-                                                "Download the original to open this format on your device."}
-                                        </p>
-                                    </div>
-                                )}
-                            </ErrorBoundary>
-                        </div>
                     </>
                 )}
-            </div>
-        </dialog>
+                {fullscreen && !toolbarCollapsed && toolbarToggle}
+            </header>
+            {fullscreenError && (
+                <p className="preview-limit" role="alert">
+                    {fullscreenError}
+                </p>
+            )}
+            {kind !== "video" && !failed && waitMessage && (
+                <p className="preview-limit" role="status">
+                    {waitMessage}
+                    {waiting && queue?.estimated_wait_seconds != null
+                        ? " · About " +
+                          Math.ceil(queue.estimated_wait_seconds) +
+                          " seconds"
+                        : ""}
+                </p>
+            )}
+            {details ? (
+                <section className="file-details-body">
+                    <div className="file-details-identity">
+                        <div className="file-details-icon">
+                            <FileIcon name={item.name} />
+                        </div>
+                        <div className="file-details-copy">
+                            <h2 id="preview-title">{item.name}</h2>
+                            {loading ? (
+                                <p
+                                    id="file-details-reason"
+                                    className="file-details-checking"
+                                    role="status"
+                                >
+                                    <Spinner /> Checking preview…
+                                </p>
+                            ) : (
+                                <p id="file-details-reason">
+                                    {descriptor?.reason ||
+                                        "Download this file to open it on your device."}
+                                </p>
+                            )}
+                        </div>
+                    </div>
+                    <a
+                        className="primary-button file-details-download"
+                        href={fileUrl(path, auth, true)}
+                        download={inFrame ? undefined : item.name}
+                        aria-label="Download Original"
+                    >
+                        <Download size={19} /> Download File
+                    </a>
+                    <dl className="file-details-metadata">
+                        <div>
+                            <dt>Type</dt>
+                            <dd>{fileType}</dd>
+                        </div>
+                        <div>
+                            <dt>Size</dt>
+                            <dd>
+                                {formatBytes(descriptor?.size ?? item.size)}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt>Added</dt>
+                            <dd>{formatDate(item.upload_date)}</dd>
+                        </div>
+                    </dl>
+                </section>
+            ) : (
+                <>
+                    {kind === "image" && variants.length > 0 && (
+                        <label
+                            className="preview-quality"
+                            hidden={fullscreen && toolbarCollapsed}
+                        >
+                            Preview Quality
+                            <select
+                                value={quality}
+                                onChange={(event) => {
+                                    setFailed(false);
+                                    setLoadError(null);
+                                    setQuality(event.target.value);
+                                }}
+                            >
+                                <option value="original">Original</option>
+                                {variants.map((value) => (
+                                    <option key={value.id} value={value.id}>
+                                        {value.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                    )}
+                    <div
+                        className={
+                            "preview-surface preview-surface-" +
+                            (pdf
+                                ? "pdf"
+                                : descriptor?.kind === "archive" ||
+                                    descriptor?.kind === "text"
+                                  ? descriptor.kind
+                                  : kind || "other")
+                        }
+                    >
+                        <ErrorBoundary
+                            resetKey={path + auth + attempt}
+                            fallback={() => (
+                                <PreviewFeedback title="Preview Unavailable">
+                                    <p role="alert">
+                                        Something in this file stopped the
+                                        preview. The file itself is not
+                                        affected. Download the original to open
+                                        it on your device.
+                                    </p>
+                                </PreviewFeedback>
+                            )}
+                        >
+                            {failure?.kind === "password" ? (
+                                <SharedUnlock
+                                    auth={auth}
+                                    embed={inFrame}
+                                    inline
+                                    needsTopLevel={
+                                        inFrame && checkingUnlock.current
+                                    }
+                                    onUnlocked={() => {
+                                        checkingUnlock.current = true;
+                                        retryPreview();
+                                    }}
+                                />
+                            ) : failure ? (
+                                <PreviewFeedback
+                                    title={
+                                        linkUnavailable
+                                            ? "Shared Item Unavailable"
+                                            : failure.kind === "retry"
+                                              ? "Preview could not load"
+                                              : "Preview Unavailable"
+                                    }
+                                    action={
+                                        failure.kind === "retry"
+                                            ? retryAction
+                                            : null
+                                    }
+                                >
+                                    <ErrorNotice message={failure.message} />
+                                </PreviewFeedback>
+                            ) : failed ? (
+                                <PreviewFeedback
+                                    title={
+                                        <>
+                                            <Spinner />{" "}
+                                            {mediaRetrying
+                                                ? "Telegram is busy"
+                                                : "Checking preview…"}
+                                        </>
+                                    }
+                                >
+                                    <p role="status">
+                                        {mediaRetrying
+                                            ? "Waiting for Telegram capacity. This preview will retry automatically."
+                                            : "Checking whether Telegram is temporarily busy."}
+                                    </p>
+                                </PreviewFeedback>
+                            ) : kind === "image" ? (
+                                <ImagePreview
+                                    key={attempt}
+                                    src={src}
+                                    name={item.name}
+                                    placeholder={placeholder}
+                                    controls={zoomTarget}
+                                    onLoad={() => setReceiving(false)}
+                                    onError={mediaFailed}
+                                    onSwipe={onSwipe}
+                                />
+                            ) : kind === "video" ? (
+                                <AdvancedVideo
+                                    key={item.id + ":" + attempt}
+                                    fileId={item.id}
+                                    progressMode={
+                                        progressMode ?? resolvedProgressMode
+                                    }
+                                    src={src}
+                                    downloadUrl={fileUrl(path, auth, true)}
+                                    posterUrl={videoPosterUrl(path, auth)}
+                                    storyboardUrl={videoStoryboardUrl(
+                                        path,
+                                        auth,
+                                    )}
+                                    size={item.size ?? 0}
+                                    name={item.name}
+                                    playback={playback}
+                                    browserPlayerUrl={browserPlayerUrl(
+                                        item.name,
+                                        path,
+                                        auth,
+                                    )}
+                                    onPlaybackFailure={
+                                        auth ? checkVideoShareAccess : undefined
+                                    }
+                                    onPlaybackReady={
+                                        auth
+                                            ? confirmVideoShareAccess
+                                            : undefined
+                                    }
+                                />
+                            ) : kind === "audio" ? (
+                                <div className="audio-card">
+                                    <AudioArtwork item={item} auth={auth} />
+                                    <div
+                                        className="audio-card-heading"
+                                        aria-hidden="true"
+                                    >
+                                        <strong>{item.name}</strong>
+                                        <span>
+                                            {formatBytes(item.size)} ·{" "}
+                                            {formatDate(item.upload_date)}
+                                        </span>
+                                    </div>
+                                    <AudioPlayer
+                                        key={attempt}
+                                        fileId={item.id}
+                                        progressMode={
+                                            progressMode ?? resolvedProgressMode
+                                        }
+                                        src={src}
+                                        onReceiving={setReceiving}
+                                        onError={mediaFailed}
+                                    />
+                                </div>
+                            ) : descriptor?.kind === "text" &&
+                              descriptor.language === "markdown" ? (
+                                <MarkdownPreview
+                                    key={path + auth}
+                                    text={descriptor.text || ""}
+                                    name={item.name}
+                                    truncated={descriptor.truncated}
+                                />
+                            ) : descriptor?.kind === "text" ? (
+                                <div className="text-preview">
+                                    <div className="preview-document-toolbar">
+                                        <span>
+                                            {descriptor.language ||
+                                                "Plain Text"}{" "}
+                                            · Read-only
+                                        </span>
+                                        <label>
+                                            <input
+                                                type="checkbox"
+                                                checked={wrap}
+                                                onChange={(event) =>
+                                                    setWrap(
+                                                        event.target.checked,
+                                                    )
+                                                }
+                                            />{" "}
+                                            Wrap Lines
+                                        </label>
+                                    </div>
+                                    {descriptor.truncated && (
+                                        <p
+                                            className="preview-limit"
+                                            role="status"
+                                        >
+                                            Showing the first 256 KB. Download
+                                            the original for the complete file.
+                                        </p>
+                                    )}
+                                    <pre
+                                        className={wrap ? "wrap-lines" : ""}
+                                        role="region"
+                                        tabIndex={0}
+                                        aria-label={"Contents of " + item.name}
+                                    >
+                                        <CodeText
+                                            text={descriptor.text || ""}
+                                            language={descriptor.language}
+                                        />
+                                    </pre>
+                                </div>
+                            ) : descriptor?.kind === "archive" ? (
+                                <ArchivePreview
+                                    key={path + auth}
+                                    path={path}
+                                    auth={auth}
+                                    onFailure={setLoadError}
+                                    onReceiving={setReceiving}
+                                />
+                            ) : pdf ? (
+                                <PdfPreview
+                                    fileId={item.id}
+                                    progressMode={
+                                        progressMode ?? resolvedProgressMode
+                                    }
+                                    url={pdf}
+                                    shared={!!auth}
+                                    name={item.name}
+                                    size={descriptor?.size || item.size || 0}
+                                    toolbarTarget={toolbarTarget}
+                                    onAccessFailure={setLoadError}
+                                    onReceiving={setReceiving}
+                                />
+                            ) : loading ? (
+                                <p className="preview-loading" role="status">
+                                    <Spinner /> Checking preview…
+                                </p>
+                            ) : (
+                                <div className="empty-state">
+                                    <FileIcon name={item.name} />
+                                    <h3>No Preview for This File</h3>
+                                    <p>
+                                        {descriptor?.reason ||
+                                            "Download the original to open this format on your device."}
+                                    </p>
+                                </div>
+                            )}
+                        </ErrorBoundary>
+                    </div>
+                    {kind === "image" && (
+                        <div
+                            className="preview-image-bar"
+                            hidden={fullscreen && toolbarCollapsed}
+                            ref={setZoomTarget}
+                        />
+                    )}
+                </>
+            )}
+        </>
     );
 }

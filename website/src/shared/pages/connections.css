@@ -363,7 +363,6 @@
     }
     .connection-management .connection-row-error {
         width: auto;
-        max-width: none;
     }
     .connection-management .managed-client-row > .text-button {
         grid-area: action;

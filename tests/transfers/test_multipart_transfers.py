@@ -449,6 +449,65 @@ async def test_premium_never_raises_new_part_size(tmp_path, healthy, split_mib):
         await dispose(manager)
 
 
+@pytest.mark.parametrize(
+    ("size_mib", "accounts", "configured", "expected_mib"),
+    [
+        (100, 8, 2000, 2000),  # Too small to gain anything.
+        (255, 8, 2000, 2000),
+        (256, 8, 2000, 128),
+        (1024, 8, 2000, 256),
+        (1024, 8, 0, 256),
+        (1025, 8, 2000, 257),  # Four parts, never a fifth tiny one.
+        (1024, 3, 2000, 342),
+        (1024, 1, 2000, 2000),  # One account gains nothing from a split.
+        (1024, 0, 2000, 2000),
+        (20000, 8, 2000, 2000),
+        (1024, 8, 1999, 1999),  # A size the owner chose stays as it is.
+        (1024, 8, 512, 512),
+    ],
+)
+def test_large_uploads_are_divided_between_accounts(
+    size_mib, accounts, configured, expected_mib
+):
+    from tgdrive.transfers.multipart_transfer import planned_part_size
+
+    assert (
+        planned_part_size(
+            size_mib * 1024**2,
+            limit=2000 * 1024**2,
+            configured_mib=configured,
+            accounts=accounts,
+        )
+        == expected_mib * 1024**2
+    )
+
+
+async def test_large_upload_is_sent_by_several_accounts(tmp_path, monkeypatch):
+    from tgdrive.transfers import multipart_transfer
+
+    monkeypatch.setattr(multipart_transfer, "PARALLEL_PART_BYTES", 1024**2)
+    manager, ledger = await manager_for(tmp_path, users=True)
+    cast(SimpleNamespace, manager.settings).bot_upload_limit = 2000 * 1024**2
+    manager.settings.upload_split_mib = 2000
+    payload = b"abcd" * (3 * 1024**2)
+    accounts = await manager.pool.media_capacity(allow_users=True)
+    record = await manager.enqueue_upload(
+        staged(manager, payload), "/", "data.bin", len(payload)
+    )
+    try:
+        assert record.task is not None
+        await record.task
+        assert record.status == TransferStatus.COMPLETED
+        parts = stored(manager)["parts"]
+        assert len(parts) == min(4, accounts) > 1
+        assert len({call[0] for call in ledger.calls}) == len(parts)
+        assert (
+            b"".join(ledger.messages[p["message_id"]].content for p in parts) == payload
+        )
+    finally:
+        await dispose(manager)
+
+
 async def test_smaller_split_applies_to_premium_and_preserves_original(tmp_path):
     manager, ledger = await manager_for(tmp_path, users=True)
     cast(SimpleNamespace, manager.settings).bot_upload_limit = 4 * 1024**2

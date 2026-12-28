@@ -34,10 +34,11 @@ class MediaQueueFull(MediaError):
     """Retryable origin overload; cached delivery does not enter this queue."""
 
     code = "TELEGRAM_QUEUE_FULL"
+    detail = "Telegram origin queue is full; retry shortly"
 
     def __init__(self, retry_after: int = 1) -> None:
         self.retry_after = max(1, retry_after)
-        super().__init__("Telegram origin queue is full; retry shortly")
+        super().__init__(self.detail)
 
 
 class MediaConflictError(MediaError):

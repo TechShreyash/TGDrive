@@ -1463,6 +1463,67 @@ def test_legacy_node_migration_survives_restart_and_skips_completed_scans(
 
 
 @pytest.mark.asyncio
+async def test_old_history_expires_and_the_saved_total_stays_right(
+    backend, monkeypatch
+):
+    import time
+
+    from tgdrive.transfers import history_store, task_history_index
+    from tgdrive.transfers.task_history_index import HISTORY_INDEX
+
+    monkeypatch.setattr(task_history_index, "_BATCH", 3)
+    monkeypatch.setattr(history_store, "_EXPIRY_PAUSE_SECONDS", 0)
+    now = time.time()
+
+    def row(identity, days, folder=None, changed=None):
+        at = now - days * 86400
+        summary = {
+            "id": identity,
+            "kind": "upload",
+            "name": identity,
+            "status": "completed",
+            "created_at": at,
+            "updated_at": at if changed is None else now - changed * 86400,
+        }
+        if folder:
+            summary["folder_upload"] = {
+                "id": folder,
+                "name": folder,
+                "created_at": at,
+            }
+        return {
+            "_id": identity,
+            "archived": True,
+            "created_at": at,
+            "status": "completed",
+            "summary": summary,
+        }
+
+    backend.db.jobs.insert_many(
+        [
+            *(row(f"old-{n}", 100 + n) for n in range(5)),
+            *(row(f"photo-{n}", 95, "Photos") for n in range(7)),
+            row("long-1", 95, "Long"),
+            row("long-2", 95, "Long", changed=1),
+            row("new", 1),
+        ]
+    )
+    registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
+    active = await registry.create("uploading", context={"kind": "upload"})
+    # The first pass also builds the index of a drive that never opened its history.
+    assert await registry.expire_history() == 12
+    left = {item["_id"] for item in backend.db.jobs.find({"archived": True})}
+    assert left == {"long-1", "long-2", "new"}
+    assert backend.db.jobs.find_one({"_id": active.id})
+    header = backend.db.runtime.find_one({"_id": HISTORY_INDEX})
+    assert header["total_tasks"] == backend.db.transfer_tasks.count_documents({}) == 2
+    page = await registry.task_history(status="finished")
+    assert page["total_tasks"] == 2
+    assert await registry.expire_history() == 0
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_indexed_numbered_history_matches_legacy_across_rebuild_and_archive(
     backend, monkeypatch
 ):

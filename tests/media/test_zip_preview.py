@@ -46,9 +46,9 @@ def test_encrypted_zip_can_be_listed_without_reading_entry_payloads():
     at = content.index(b"PK\x01\x02")
     struct.pack_into("<H", content, at + 8, 1)
     source = RemoteFile(len(content), lambda start, size: content[start : start + size])
-    assert list_zip(source)["entries"][0]["encrypted"] is True
-    with pytest.raises(ZipPreviewError, match="without extracting"):
-        list_zip(source, "large.bin")
+    first = list_zip(source)["entries"][0]
+    assert first["encrypted"] is True
+    assert "password protected" in first["problem"]
 
 
 @pytest.mark.parametrize("name", ["../secret", "/absolute", "bad\\path", "dir/../"])

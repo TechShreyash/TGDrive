@@ -53,6 +53,7 @@ export function createReaderProgress<K extends ReaderKind>(
     const {
         fileId,
         kind,
+        media,
         mode,
         onProblem,
         observedGeneration,
@@ -65,6 +66,7 @@ export function createReaderProgress<K extends ReaderKind>(
             ? createServerProgressBackend({
                   fileId,
                   kind,
+                  media,
                   onProblem,
                   observedGeneration,
                   transport,
@@ -74,6 +76,7 @@ export function createReaderProgress<K extends ReaderKind>(
               ? createLocalProgressBackend({
                     fileId,
                     kind,
+                    media,
                     scope: mode,
                     onProblem,
                     storagePort: storage,

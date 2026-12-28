@@ -13,8 +13,6 @@
     border: 0;
     border-radius: 0;
     overflow: hidden;
-    background: #202328;
-    color: #f1f3f6;
     color-scheme: inherit;
 }
 .file-preview[open] {
@@ -45,13 +43,9 @@
     width: 44px;
     height: 44px;
     color: #e7eaf0;
-    border-radius: 50%;
 }
 .preview-header .icon-button:hover {
     background: #30343c;
-}
-.preview-header > .file-icon {
-    color: #c0d1ff;
 }
 .preview-heading {
     min-width: 0;
@@ -80,7 +74,6 @@
     gap: 9px;
     min-height: 42px;
     padding: 8px 14px;
-    border-radius: 8px;
     color: #f1f3f6;
     font-size: 13px;
 }
@@ -122,24 +115,11 @@
     overflow: hidden;
     background: #202328;
 }
-.preview-surface-image {
-    padding: 24px;
-}
-.preview-surface > img,
 .preview-surface > video {
     display: block;
     width: 100%;
     height: 100%;
     object-fit: contain;
-}
-.preview-surface-image > img {
-    width: auto;
-    height: auto;
-    max-width: 100%;
-    max-height: 100%;
-}
-.preview-surface-video {
-    background: #080a0d;
 }
 .advanced-video,
 .advanced-player-host {
@@ -379,7 +359,6 @@
         height: 44px;
         padding: 0;
     }
-    .preview-surface-image,
     .preview-surface-audio {
         padding: 12px;
     }
@@ -413,17 +392,10 @@
     height: fit-content;
     max-height: calc(100dvh - 32px);
     overflow: auto;
-    border-radius: 16px;
-    background: var(--surface);
-    color: var(--ink);
     color-scheme: inherit;
-    box-shadow: var(--dialog-shadow);
 }
 .file-preview.file-details[open] {
     display: block;
-}
-.file-details::backdrop {
-    background: var(--scrim);
 }
 .file-details .preview-header {
     position: relative;
@@ -443,30 +415,16 @@
     color: var(--ink);
     background: var(--canvas);
 }
-.file-details-body {
-    padding: 42px 32px 20px;
-    text-align: center;
-}
 .file-details-icon {
     display: flex;
     justify-content: center;
-    margin-bottom: 18px;
     color: var(--muted);
 }
-.file-details-icon .file-icon {
-    width: 52px;
-    height: 52px;
-}
 .file-details-icon svg {
-    width: 48px;
-    height: 48px;
     stroke-width: 1.4;
 }
 .file-details-body h2 {
     margin: 0;
-    font-size: 19px;
-    font-weight: 600;
-    line-height: 1.5;
     overflow-wrap: anywhere;
 }
 .file-details-body > p {
@@ -484,32 +442,19 @@
     gap: 8px;
 }
 .file-details-metadata {
-    margin: 0 0 24px;
-    padding: 18px 0;
-    border-top: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
-    display: flex;
     flex-direction: column;
-    gap: 12px;
-    font-size: 13px;
 }
 .file-details-metadata > div {
-    display: flex;
     justify-content: space-between;
-    gap: 20px;
-}
-.file-details-metadata dt {
-    color: var(--muted);
 }
 .file-details-metadata dd {
     margin: 0;
     color: var(--ink);
-    text-align: right;
     overflow-wrap: anywhere;
 }
 .file-details-download {
     width: 100%;
-    min-height: 48px;
 }
 .file-details :is(button, a):focus-visible {
     outline-color: var(--action);
@@ -517,14 +462,6 @@
 .file-details ::selection {
     background: var(--selected);
     color: var(--ink);
-}
-@media (max-width: 480px) {
-    .file-details-body {
-        padding: 40px 22px 16px;
-    }
-    .file-details-body h2 {
-        font-size: 18px;
-    }
 }
 
 .preview-fullscreen-surface {
@@ -1137,20 +1074,13 @@
     }
 }
 
-/* ---------- Image: checkerboard stage, centered with a soft drop ---------- */
+/* ---------- Image: a checkerboard stage. Preview.css has the rest ---------- */
 
 .preview-surface-image {
     background:
         repeating-conic-gradient(#ffffff08 0% 25%, transparent 0% 50%) 0 0 /
             24px 24px,
         #121418;
-}
-.preview-surface-image > img {
-    min-width: min(240px, 100%);
-    min-height: min(240px, 100%);
-    border-radius: 6px;
-    box-shadow: 0 24px 60px -24px #000e;
-    object-fit: contain;
 }
 .preview-surface-video {
     background: #050608;

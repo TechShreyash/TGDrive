@@ -366,7 +366,7 @@ class FixtureTransfers:
         )
 
 
-def _preview_pdf(page_count: int = 3) -> bytes:
+def _preview_pdf(page_count: int = 3, *, outline: bool = False) -> bytes:
     """Real portrait pages for continuous scrolling and bounded PDF rendering."""
     font_id = page_count + 3
     content_start = font_id + 1
@@ -395,6 +395,24 @@ def _preview_pdf(page_count: int = 3) -> bytes:
             + stream
             + b"\nendstream"
         )
+    if outline:
+        root = len(objects) + 1
+        objects[0] = f"<< /Type /Catalog /Pages 2 0 R /Outlines {root} 0 R >>".encode()
+        first, last = root + 1, root + 3
+        middle, end = page_count // 2 + 3, page_count + 2
+        objects += [
+            line.encode()
+            for line in (
+                f"<< /Type /Outlines /First {first} 0 R /Last {last} 0 R /Count 2 >>",
+                f"<< /Title (Part one) /Parent {root} 0 R /Dest [3 0 R /Fit] "
+                f"/First {first + 1} 0 R /Last {first + 1} 0 R /Count -1 "
+                f"/Next {last} 0 R >>",
+                f"<< /Title (Middle section) /Parent {first} 0 R "
+                f"/Dest [{middle} 0 R /XYZ 0 297 null] >>",
+                f"<< /Title (Ending) /Parent {root} 0 R /Dest [{end} 0 R /Fit] "
+                f"/Prev {first} 0 R >>",
+            )
+        ]
     result = b"%PDF-1.4\n"
     offsets = [0]
     for identity, body in enumerate(objects, 1):
@@ -508,7 +526,7 @@ def _large_preview_pdf(
     return result.getvalue()
 
 
-def _preview_png() -> bytes:
+def _preview_png(width: int = 16, height: int = 16) -> bytes:
     """A generated RGB image without an external image or font dependency."""
 
     def chunk(kind: bytes, data: bytes) -> bytes:
@@ -519,10 +537,12 @@ def _preview_png() -> bytes:
             + struct.pack(">I", zlib.crc32(kind + data))
         )
 
-    pixels = b"".join(b"\x00" + bytes([40 + y * 5, 90, 150]) * 16 for y in range(16))
+    pixels = b"".join(
+        b"\x00" + bytes([(40 + y * 5) % 256, 90, 150]) * width for y in range(height)
+    )
     return (
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0))
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
         + chunk(b"IDAT", zlib.compress(pixels))
         + chunk(b"IEND", b"")
     )
@@ -565,7 +585,7 @@ def _thumbnail_png(kind: str) -> bytes:
     )
 
 
-def _preview_wav() -> bytes:
+def _preview_wav(samples: int = 2000) -> bytes:
     """A short locally generated PCM tone for native audio controls."""
     stream = io.BytesIO()
     with wave.open(stream, "wb") as output:
@@ -575,7 +595,7 @@ def _preview_wav() -> bytes:
         output.writeframes(
             b"".join(
                 struct.pack("<h", round(4000 * math.sin(index * math.tau * 220 / 8000)))
-                for index in range(2000)
+                for index in range(samples)
             )
         )
     return stream.getvalue()
@@ -1504,6 +1524,7 @@ async def seed_pdf_features(request: Request):
     samples = {
         "password-protected.pdf": encrypted_pdf(),
         "local-resources.pdf": resource_pdf(font_data),
+        "chapters.pdf": _preview_pdf(1000, outline=True),
     }
     paths = {}
     for message_id, (name, content) in enumerate(samples.items(), 930):
@@ -1557,6 +1578,8 @@ async def seed_books(request: Request):
 async def seed_zip(request: Request):
     from zipfile import ZipFile
 
+    from tests.support.book_samples import png
+
     _control(request)
     output = io.BytesIO()
     with ZipFile(output, "w") as archive:
@@ -1567,9 +1590,13 @@ async def seed_zip(request: Request):
         archive.writestr("locked.txt", b"fixture directory metadata only")
         for index in range(105):
             archive.writestr(f"many/file-{index:03}.txt", b"x")
+        archive.writestr("page.html", b"<script>window.archiveRan = 1</script>")
+        archive.writestr("photo.png", png())
+        archive.writestr("damaged.txt", b"these bytes change")
     content = bytearray(output.getvalue())
     at = content.index(b"PK\x01\x02")
     struct.pack_into("<H", content, at + 8, 1)
+    content[content.index(b"these bytes change")] ^= 1
     runtime.payloads[970] = bytes(content)
     item = runtime.store.add_file(
         runtime.preview_path, "folders.zip", 970, len(content)
@@ -1610,6 +1637,30 @@ async def seed_document_samples(request: Request):
         runtime.payloads[message_id] = content
         runtime.store.add_file(runtime.preview_path, name, message_id, len(content))
     return {"path": runtime.preview_path}
+
+
+@app.post("/__test__/viewer-samples")
+async def seed_viewer_samples(request: Request):
+    """A folder with a file for each viewer that goes to the next file."""
+    _control(request)
+    folder = runtime.store.create_folder("/", "Viewer samples")
+    path = f"/{folder['id']}"
+    runtime.store.create_folder(path, "Nested")
+    samples = {
+        "Wide.png": _preview_png(1600, 1200),
+        "program.py": (
+            b"# A note\n"
+            b"def greet(name):\n"
+            b'    return "<img src=x onerror=alert(1)>" + name + 5\n'
+        ),
+        "Tall.png": _preview_png(1200, 1600),
+        "Talk.wav": _preview_wav(8000 * 30),
+        "Unknown.bin": bytes(range(256)),
+    }
+    for message_id, (name, content) in enumerate(samples.items(), 1200):
+        runtime.payloads[message_id] = content
+        runtime.store.add_file(path, name, message_id, len(content))
+    return {"path": path}
 
 
 @app.post("/__test__/move-paths")

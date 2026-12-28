@@ -44,25 +44,36 @@ jobs:
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  ref: ${{ matrix.ref }}
                   persist-credentials: false
+            # Only read as text: this job never runs code of the audited version.
+            - name: Get the lock files of the audited version
+              env:
+                  REF: ${{ matrix.ref }}
+              run: |
+                  mkdir -p "$RUNNER_TEMP/audited/website"
+                  git fetch --depth 1 origin "$REF"
+                  for file in pyproject.toml uv.lock .python-version website/package.json website/package-lock.json; do
+                    git show "FETCH_HEAD:$file" > "$RUNNER_TEMP/audited/$file"
+                  done
             - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
               with:
                   python-version-file: .python-version
             - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
               with:
                   version: ${{ env.UV_VERSION }}
+                  enable-cache: false
             - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version: "24.24.0"
+                  package-manager-cache: false
             - name: Audit the Python packages in the image
               run: |
-                  uv export --frozen --no-dev --no-emit-project --quiet -o "$RUNNER_TEMP/requirements.txt"
+                  uv export --project "$RUNNER_TEMP/audited" --frozen --no-dev --no-emit-project --quiet -o "$RUNNER_TEMP/requirements.txt"
                   uv run --frozen --all-groups pip-audit --strict --disable-pip --require-hashes \
                     --requirement "$RUNNER_TEMP/requirements.txt"
             - name: Audit the frontend packages
               if: ${{ !cancelled() }}
-              run: npm audit --prefix website --package-lock-only --audit-level=high
+              run: npm audit --prefix "$RUNNER_TEMP/audited/website" --package-lock-only --audit-level=high
 
     image:
         name: Debian packages in ${{ matrix.image }}

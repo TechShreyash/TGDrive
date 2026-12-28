@@ -252,15 +252,23 @@ interface LocalWriterState {
 export function createLocalProgressBackend<K extends ReaderKind>(options: {
     fileId: string;
     kind: K;
+    media?: "video" | "audio";
     scope: LocalProgressScope;
     onProblem: (message: string) => void;
     storagePort: BrowserStoragePort;
 }): ProgressStrategy<K> {
-    const { fileId, kind, scope, onProblem, storagePort } = options;
+    const {
+        fileId,
+        kind,
+        media = "video",
+        scope,
+        onProblem,
+        storagePort,
+    } = options;
     const storageNotice =
         kind === "pdf"
             ? "Browser storage is unavailable. Your PDF page cannot be saved on this device."
-            : "Browser storage is unavailable. Your video position cannot be saved on this device.";
+            : `Browser storage is unavailable. Your ${media} position cannot be saved on this device.`;
 
     let disposed = false;
     const storage = new SafeStorageAdapter(storagePort, () => {

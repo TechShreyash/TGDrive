@@ -515,3 +515,27 @@ def test_shared_browser_fixture_exposes_production_progress_routes():
             ]
             == 2
         )
+
+
+def test_audio_shares_the_video_position_record_without_a_listing_summary(app_client):
+    client, store, _runtime, _settings = app_client
+    identity = store.add_file("/", "talk.mp3", 7, 3)["id"]
+    login(client)
+    url = progress_url(identity)
+    writer = begin_session(client, url + "/session", "video").json()
+    saved = client.put(
+        url,
+        params={"kind": "video"},
+        json=sample_body("video", writer["session_id"], final=True),
+        headers=ORIGIN,
+    )
+    assert saved.status_code == 200, saved.text
+    read = client.get(url, params={"kind": "video"}).json()
+    assert read == saved.json() and read["progress"]["position_seconds"] == 20
+    # Rows show how much of a video was watched, and nothing for a song.
+    summaries = client.post(
+        "/api/v1/progress/summaries",
+        json={"kind": "video", "file_ids": [identity]},
+        headers=ORIGIN,
+    )
+    assert summaries.json() == {"progress": {}}

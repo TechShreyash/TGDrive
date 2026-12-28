@@ -33,6 +33,7 @@ VIEWER_MBPS = 6
 VIEWER_BLOCK = 4 * MIB
 #: A player keeps this many seconds ready, so a shorter wait is no stall.
 VIEWER_BUFFER = 3.0
+LARGE_NAME = "large.bin"
 SEEK_BYTES = MIB
 
 
@@ -297,7 +298,7 @@ async def large_file(run: Run) -> tuple[str, int]:
     try:
         async with Watch(run.target) as watch:
             receipt = await upload(
-                connection, run.space.path, "large.bin", size, Counter()
+                connection, run.space.path, LARGE_NAME, size, Counter()
             )
             before = time.perf_counter()
             states = await wait_for_jobs(
@@ -314,11 +315,11 @@ async def large_file(run: Run) -> tuple[str, int]:
             jobs=dict(states),
         )
         items = await children(connection, run.space.path)
-        identity = next(item["id"] for item in items if item["name"] == "large.bin")
+        identity = next(item["id"] for item in items if item["name"] == LARGE_NAME)
         path = f"{run.space.path}/{identity}"
         for cache in ("cold", "warm"):
             if cache == "cold":
-                await _forget(connection, identity)
+                await _forget(connection, LARGE_NAME, size)
             async with Watch(run.target) as watch:
                 answer, found = await download(connection, path)
             run.add(
@@ -335,13 +336,31 @@ async def large_file(run: Run) -> tuple[str, int]:
     return run.large
 
 
-async def _forget(connection: Connection, identity: str) -> None:
-    """Remove only this file from the cache, so the next read needs Telegram."""
-    answer = await connection.request(
-        "POST", "/api/v1/preloads/clear", {"file_id": identity}
-    )
+async def _cached(connection: Connection, name: str, size: int) -> list[str]:
+    """The cached copies of a file. They have IDs of their own, not the drive's."""
+    answer = await connection.request("GET", "/api/v1/preloads")
     if answer.status != 200:
-        raise SystemExit(f"Clearing the cache answered HTTP {answer.status}.")
+        raise SystemExit(f"Reading the cache answered HTTP {answer.status}.")
+    return [
+        row["id"]
+        for row in answer.json()["cache"]["files"]
+        if row["name"] == name and row["size"] == size and row["ready_bytes"]
+    ]
+
+
+async def _forget(connection: Connection, name: str, size: int) -> None:
+    """Remove only this file from the cache, so the next read needs Telegram."""
+    for _ in range(3):
+        cached = await _cached(connection, name, size)
+        if not cached:
+            return
+        for identity in cached:
+            answer = await connection.request(
+                "POST", "/api/v1/preloads/clear", {"file_id": identity}
+            )
+            if answer.status != 200:
+                raise SystemExit(f"Clearing the cache answered HTTP {answer.status}.")
+    raise SystemExit("The file stays in the cache, so nothing cold can be measured.")
 
 
 async def seeks(run: Run) -> None:
@@ -353,7 +372,7 @@ async def seeks(run: Run) -> None:
         for _ in range(run.options.seeks)
     ]
     try:
-        await _forget(connection, path.rsplit("/", 1)[-1])
+        await _forget(connection, LARGE_NAME, size)
         for cache in ("cold", "warm"):
             tally = Tally()
             async with Watch(run.target) as watch:

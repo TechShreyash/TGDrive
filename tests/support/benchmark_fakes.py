@@ -17,6 +17,10 @@ class FakeDrive:
         self.uploads: dict[str, dict[str, Any]] = {}
         self.requests: list[tuple[str, str]] = []
         self.cleared: list[str] = []
+        #: Cached copies by their own ID, like the server's list.
+        self.cached: dict[str, dict[str, Any]] = {}
+        #: Copies that stay although they are cleared.
+        self.sticky = False
         self.bytes: dict[str, bytes] = {}
         #: Answers that the next requests get instead: (path start, status) pairs.
         self.refuse: list[tuple[str, int]] = []
@@ -107,7 +111,14 @@ class FakeDrive:
         return self._catalog(route, query, payload)
 
     def _file(self, query, headers):
-        content = self.bytes[query["path"].rsplit("/", 1)[-1]]
+        identity = query["path"].rsplit("/", 1)[-1]
+        content = self.bytes[identity]
+        self.cached[f"copy-{identity}"] = {
+            "id": f"copy-{identity}",
+            "name": self.items[identity]["name"],
+            "size": len(content),
+            "ready_bytes": len(content),
+        }
         if "range" not in headers:
             return 200, {}, content
         first, last = headers["range"].removeprefix("bytes=").split("-")
@@ -155,6 +166,11 @@ class FakeDrive:
             answer = {"status": "completed"}
         elif route == "/api/v1/preloads/clear":
             self.cleared.append(payload["file_id"])
+            if not self.sticky:
+                # Like the server: an ID that is not in the list clears nothing.
+                self.cached.pop(payload["file_id"], None)
+        elif route == "/api/v1/preloads":
+            answer = {"cache": {"files": list(self.cached.values())}}
         elif route == "/api/v1/performance":
             answer = {
                 "server": {"cpu": {"percent": 41.5}},
