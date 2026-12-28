@@ -525,6 +525,7 @@ applies the formatter.
 | `tests/support/` | Shared app fixtures, synthetic server and generated samples |
 | `tests/fixtures/` | Committed media fixtures shared by tests |
 | `scripts/` | Release packaging, viewer vendoring and brand asset tooling |
+| `scripts/benchmark/` | [Benchmark suite](benchmarks/README.md) for a private test instance |
 | `docs/` | Public guides and their showcase assets |
 | `website/public/` | Browser assets, fonts, player and third-party notices |
 
@@ -562,6 +563,8 @@ public showcase media belongs in `docs/assets/`.
 | Checkpoints and database recovery | `tests/recovery/` |
 | Independent channel backups and activation | `tests/replication/` |
 | Performance counters, logging, request IDs and history | `tests/observability/` |
+| Speed check for owners | `tests/speedcheck/` |
+| Benchmark suite | `tests/benchmark/` |
 | Real Chromium with synthetic backend | `tests/browser/` |
 
 The default pytest invocation still discovers `tests/` recursively. Browser tests

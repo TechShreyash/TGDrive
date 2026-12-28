@@ -103,6 +103,8 @@ Values between the two columns count as slow. Two results are only comparable wh
 the drive was equally busy. “One account alone” and “accounts together” show whether
 [more bots](#bots-and-request-concurrency) help: if both are about equal, they do not.
 
+To compare whole servers or versions, use the [benchmark suite](benchmarks/README.md).
+
 ## Start with the website stats
 
 1. Find the slow stage in **Transfers**: device intake, URL downloading, Telegram
