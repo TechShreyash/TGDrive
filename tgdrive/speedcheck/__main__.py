@@ -50,7 +50,7 @@ class LocalApp:
             )
             response = connection.getresponse()
             content = response.read()
-        except OSError:
+        except OSError, http.client.HTTPException:
             raise CheckFailed(
                 f"TGDrive does not answer on port {self._port} of this machine. Run "
                 "this command where TGDrive runs, for example with "

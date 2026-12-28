@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from tgdrive.settings.managed_settings import SettingsProblem
-from tgdrive.speedcheck.local_access import is_loopback, token_matches
+from tgdrive.speedcheck.local_access import is_direct, is_loopback, token_matches
 from tgdrive.web.demo_access import is_demo_restricted
 from tgdrive.web.routing import add_router
 
@@ -141,6 +141,7 @@ def register_speed_check_routes(
         if (
             scheme != "Bearer"
             or not is_loopback(client)
+            or not is_direct(request.headers)
             or not await asyncio.to_thread(
                 token_matches, request.app.state.settings.resolved_data_dir, token
             )

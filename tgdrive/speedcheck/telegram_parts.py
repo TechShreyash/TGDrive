@@ -42,6 +42,7 @@ ACCOUNT_MEMORY_BYTES = 24 * MIB
 ALONE_SECONDS = 12.0
 TOGETHER_SECONDS = 16.0
 CLEANUP_SECONDS = 15.0
+WAIT_LOOK_SECONDS = 0.25
 # From here on, more accounts clearly help or clearly do not.
 MORE_ACCOUNTS_HELP, MORE_ACCOUNTS_DO_NOT = 1.6, 1.2
 
@@ -124,6 +125,7 @@ class TelegramCheck:
         self._accounts: list[Account] = []
         self._total = 0
         self._waiting: dict[str, int] = {}
+        self._channel_waits = False
         self._alone: list[Transfer] = []
         self._together: list[Transfer] = []
 
@@ -139,11 +141,15 @@ class TelegramCheck:
                 continue
             # Names can identify the owner, so the report only has numbers.
             account = Account(row.name, f"Account {number} ({kinds[row.kind]})")
-            waits = await self.pool.account_retry_at(row.name) - time.time()
-            if waits > 0:
-                self._waiting[account.label] = max(1, round(waits))
+            if waits := await self._wait_left(account):
+                self._waiting[account.label] = waits
             elif len(self._accounts) < self._places:
                 self._accounts.append(account)
+
+    async def _wait_left(self, account: Account) -> int:
+        """Seconds that Telegram still asks this account to wait; 0 when it is free."""
+        left = await self.pool.account_retry_at(account.name) - time.time()
+        return max(1, round(left)) if left > 0 else 0
 
     def _plan(self) -> tuple[list[Transfer], list[Transfer]]:
         """At most three files of ``file_bytes`` in total."""
@@ -162,11 +168,28 @@ class TelegramCheck:
         move: Callable[[Transfer], Awaitable[None]],
         seconds: float,
     ) -> None:
+        async def asked_to_wait(account: Account) -> int:
+            """An upload waits by itself when Telegram asks for it; notice that."""
+            while not (waits := await self._wait_left(account)):  # noqa: ASYNC110
+                await asyncio.sleep(WAIT_LOOK_SECONDS)
+            return waits
+
         async def one(transfer: Transfer) -> None:
             media_priority.set("preload")
+            if waits := await self._wait_left(transfer.account):
+                transfer.problem = self._must_wait(transfer.account, waits)
+                return
+            work = asyncio.ensure_future(move(transfer))
+            asked = asyncio.create_task(asked_to_wait(transfer.account))
             try:
                 async with asyncio.timeout(seconds):
-                    await move(transfer)
+                    await asyncio.wait({work, asked}, return_when="FIRST_COMPLETED")
+                    if work.done():
+                        await work
+                    else:
+                        transfer.problem = self._must_wait(
+                            transfer.account, asked.result()
+                        )
             except TimeoutError:
                 transfer.problem = (
                     "stopped at the time limit"
@@ -175,16 +198,25 @@ class TelegramCheck:
                 )
             except Exception as error:
                 transfer.problem = self._explain(error, transfer.account)
+            finally:
+                work.cancel()
+                asked.cancel()
+                await asyncio.gather(work, asked, return_exceptions=True)
 
         async with asyncio.TaskGroup() as group:
             for transfer in transfers:
                 group.create_task(one(transfer))
 
+    def _must_wait(self, account: Account, seconds: int) -> str:
+        self._waiting[account.label] = max(1, seconds)
+        return f"Telegram asked for a wait of {seconds} s"
+
     def _explain(self, error: Exception, account: Account) -> str:
         found = self.pool.classify_error(error)
         if found is not None and found.kind == "flood_wait":
-            self._waiting[account.label] = max(1, found.seconds)
-            return f"Telegram asked for a wait of {found.seconds} s"
+            if getattr(error, "tgdrive_channel_flood", False):
+                self._channel_waits = True
+            return self._must_wait(account, found.seconds)
         logger.warning("Speed check transfer failed: %s", type(error).__name__)
         return "the transfer failed"
 
@@ -269,6 +301,8 @@ class TelegramCheck:
         await asyncio.to_thread(write_source, self.source, self.file_bytes)
         self._alone, self._together = self._plan()
         await self._run(self._alone, self._send, ALONE_SECONDS)
+        if self._channel_waits:
+            self._together = []  # No account may send to the channel now.
         await self._run(self._together, self._send, TOGETHER_SECONDS)
         return [self._report("telegram_upload", self._alone, self._together)]
 

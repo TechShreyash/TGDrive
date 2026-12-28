@@ -118,6 +118,42 @@ async def test_a_telegram_wait_is_reported_and_not_waited_out(record, folder):
     await pool.stop()
 
 
+async def test_a_wait_during_an_upload_ends_it_at_once(record, folder):
+    """The client itself waits out a limit on file parts, so its error never comes."""
+    telegram = FakeTelegram()
+    pool = await running(
+        FakeAccount("first", telegram, seconds_per_mib=1),
+        FakeAccount("second", telegram),
+    )
+    speed = check(pool, record, folder, file_bytes=8 * MIB)
+    started = time.monotonic()
+    uploading = asyncio.create_task(speed.upload())
+    await asyncio.sleep(0.2)
+    await pool.defer_client("first", time.time() + 300)
+    [upload] = await uploading
+    assert time.monotonic() - started < 3
+    assert upload["readings"]["waits"] == {"Account 1 (bot)": 300}
+    # The waiting account gets no second file; the other one still works.
+    assert {account for account, _ in telegram.requests} == {"second"}
+    assert pool._slots[0].active == 0
+    await pool.stop()
+
+
+async def test_a_wait_for_the_channel_stops_every_upload(record, folder):
+    telegram = FakeTelegram()
+    error = FloodWaitError(request=None, capture=60)
+    setattr(error, "tgdrive_channel_flood", True)  # noqa: B010 - like the client
+    pool = await running(
+        FakeAccount("first", telegram, error=error), FakeAccount("second", telegram)
+    )
+    speed = check(pool, record, folder)
+    [upload] = await speed.upload()
+    assert upload["verdict"] == "problem"
+    assert "wait of 60 s" in upload["detail"]
+    assert not telegram.requests
+    await pool.stop()
+
+
 async def test_a_waiting_account_is_not_used(record, folder):
     telegram = FakeTelegram()
     pool = await running(FakeAccount("cooling", telegram))

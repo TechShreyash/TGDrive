@@ -269,6 +269,40 @@ async def test_a_start_after_a_crash_removes_the_test_messages(drive):
     assert drive.leftovers() == []
 
 
+async def test_a_second_stop_does_not_interrupt_the_cleanup(drive):
+    drive.telegram.may_delete.clear()
+    await drive.check.start(Options())
+    await asyncio.wait_for(drive.telegram.deleting.wait(), 20)
+    stops = [asyncio.create_task(drive.check.cancel()) for _ in range(2)]
+    await asyncio.sleep(0.05)
+    drive.telegram.may_delete.set()
+    await asyncio.gather(*stops)
+    assert not drive.telegram.messages
+    assert drive.leftovers() == []
+    assert drive.check._leftovers is None
+
+
+async def test_a_new_check_waits_for_the_cleanup_of_an_old_one(drive):
+    record = CleanupRecord(drive.settings.resolved_data_dir)
+    record.begin(drive.settings.storage_channel)
+    record.sending("secret-bot", 1)
+    record.sent(1, drive.telegram.publish("secret-bot", 1, b"x"))
+    drive.telegram.may_delete.clear()
+    drive.check.recover()
+    await asyncio.wait_for(drive.telegram.deleting.wait(), 10)
+    await drive.check.start(Options())
+    await asyncio.sleep(0.05)
+    # The old record must not be replaced or removed under the new check.
+    assert record.load() and len(record.messages) == 1
+    assert len(drive.telegram.requests) == 1
+    drive.telegram.may_delete.set()
+    await drive.finished()
+    assert drive.check.snapshot()["phase"] == "finished"
+    assert len(drive.telegram.requests) > 1
+    assert not drive.telegram.messages
+    assert drive.leftovers() == []
+
+
 async def test_messages_that_stay_are_removed_later(drive):
     drive.telegram.deletions_fail = True
     await drive.run()

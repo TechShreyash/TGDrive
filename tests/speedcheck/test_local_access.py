@@ -10,6 +10,7 @@ import pytest
 from tgdrive.speedcheck.local_access import (
     TOKEN_FILE,
     TOKEN_SECONDS,
+    is_direct,
     is_loopback,
     local_token,
     token_matches,
@@ -64,3 +65,19 @@ def test_an_old_readable_empty_or_linked_token_file_is_refused(tmp_path):
 )
 def test_loopback(host, local):
     assert is_loopback(host) is local
+
+
+@pytest.mark.parametrize(
+    ("headers", "direct"),
+    [
+        ({"host": "127.0.0.1:8000"}, True),
+        ({"host": "[::1]:8000"}, True),
+        ({"host": "drive.example"}, False),
+        ({"host": "127.0.0.1:8000", "x-forwarded-for": "127.0.0.1"}, False),
+        ({"host": "127.0.0.1:8000", "cf-connecting-ip": "203.0.113.9"}, False),
+        ({"host": "[broken"}, False),
+        ({}, False),
+    ],
+)
+def test_a_proxy_on_the_same_server_is_not_a_local_command(headers, direct):
+    assert is_direct(headers) is direct

@@ -90,7 +90,9 @@ class SpeedCheck:
         self._done = self._steps = 0
         self._started = 0.0
         self._delays: list[float] = []
-        self._closing = False
+        self._closing = self._cleaning = False
+        # An earlier cleanup and a new check use the same record and folders.
+        self._leftovers_lock = asyncio.Lock()
         self.report: Report | None = None
 
     # --------------------------------------------------------------- state
@@ -133,6 +135,7 @@ class SpeedCheck:
                 status=409,
             )
         self._phase, self._step, self._detail = "running", "Preparing", ""
+        self._cleaning = False
         self._done, self._steps = 0, 1
         self._started = time.monotonic()
         self._task = asyncio.create_task(self._run(options), name="speed-check")
@@ -149,16 +152,23 @@ class SpeedCheck:
     async def cancel(self) -> dict[str, Any]:
         """Stop the check and wait until its files and messages are removed."""
         if (task := self._task) is not None and not task.done():
-            task.cancel()
+            self._interrupt(task)
             await asyncio.wait({task})
         return self.snapshot()
+
+    def _interrupt(self, task: asyncio.Task[None]) -> None:
+        """Stop measuring, but let a cleanup that already runs come to its end."""
+        if not self._cleaning and not task.cancelling():
+            task.cancel()
 
     async def close(self) -> None:
         """Stop for shutdown. What cannot be removed in time waits for the start."""
         self._closing = True
         tasks = {task for task in (self._task, self._leftovers) if task is not None}
-        for task in tasks:
-            task.cancel()
+        if self._task is not None:
+            self._interrupt(self._task)
+        if self._leftovers is not None:
+            self._leftovers.cancel()
         if tasks:
             _, pending = await asyncio.wait(tasks, timeout=CLOSE_SECONDS)
             for task in pending:
@@ -189,6 +199,7 @@ class SpeedCheck:
             )
         finally:
             reaction.cancel()
+            self._cleaning = True
             self._step = "Removing the test files"
             try:
                 await self._clean_up()
@@ -199,12 +210,13 @@ class SpeedCheck:
         settings = self._settings
         data_dir, cache_dir = settings.resolved_data_dir, settings.resolved_cache_dir
         # Messages of an earlier check must be gone before new ones are sent.
-        leftovers = (
-            await asyncio.to_thread(self._record.load)
-            and not await self._remove_leftovers()
-        )
-        if not leftovers:
-            await asyncio.to_thread(self._record.begin, settings.storage_channel)
+        async with self._leftovers_lock:
+            leftovers = (
+                await asyncio.to_thread(self._record.load)
+                and not await self._remove_leftovers()
+            )
+            if not leftovers:
+                await asyncio.to_thread(self._record.begin, settings.storage_channel)
         files = await asyncio.to_thread(prepare_folder, cache_dir)
         blocks = await asyncio.to_thread(prepare_folder, data_dir)
         small = options.small or bool(getattr(settings, "demo_mode", False))
@@ -510,11 +522,12 @@ class SpeedCheck:
         async def retry() -> None:
             for pause in (0.0, *RETRY_PAUSES) if at_once else RETRY_PAUSES:
                 await asyncio.sleep(pause)
-                if self.running:
-                    return  # The new check removes them first.
-                found = await asyncio.to_thread(self._record.load)
-                if not found or await self._remove_leftovers():
-                    return
+                async with self._leftovers_lock:
+                    if self.running:
+                        return  # The new check removes them first.
+                    found = await asyncio.to_thread(self._record.load)
+                    if not found or await self._remove_leftovers():
+                        return
 
         self._leftovers = asyncio.create_task(retry(), name="speed-check-cleanup")
 

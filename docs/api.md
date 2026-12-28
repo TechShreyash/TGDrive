@@ -321,7 +321,7 @@ of a public demo get `403` on all of them.
 | `POST /api/v1/speedcheck/cancel` | Stop the check and remove its test files | Answers when they are removed |
 | `GET /api/v1/speedcheck/report` | The last report as a file; `format=markdown` or `format=json` | `404` before the first result |
 | `GET`, `POST /api/v1/speedcheck/browser` | Test bytes for the connection between browser and server: `size` up to 16 MiB down, a body up to 4 MiB up | Nothing is stored |
-| `GET`, `POST /api/v1/speedcheck/local` | Used by `python -m tgdrive.speedcheck` on the server | Only from the same machine, with a short-lived token from a private file in `DATA_DIR`; otherwise `403` |
+| `GET`, `POST /api/v1/speedcheck/local` | Used by `python -m tgdrive.speedcheck` on the server | Only from the same machine and not through a proxy, with a short-lived token from a private file in `DATA_DIR`; otherwise `403` |
 
 Live samples include Unix-second timestamps. Compare `server.sampled_at`,
 `resource_summary.sampled_at`, `drive_sampled_at`,

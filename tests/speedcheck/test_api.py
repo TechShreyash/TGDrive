@@ -152,6 +152,7 @@ def local_client(app_client, monkeypatch):
     """The same app, reached over the loopback connection without a session."""
     client, _, _, settings = app_client
     monkeypatch.setattr("tgdrive.speedcheck.api.is_loopback", lambda _host: True)
+    client.headers["host"] = "127.0.0.1:8000"
     return client, settings
 
 
@@ -176,10 +177,20 @@ def test_the_local_command_needs_its_token(local_client, check):
     assert check.started == [Options()]
 
 
+def test_the_token_does_not_work_through_a_proxy(local_client, check):
+    client, settings = local_client
+    with local_token(settings.resolved_data_dir) as token:
+        headers = {"Authorization": "Bearer " + token}
+        assert client.get(LOCAL_PATH, headers=headers).status_code == 200
+        for proxied in ({"host": "drive.example"}, {"x-forwarded-for": "127.0.0.1"}):
+            answer = client.get(LOCAL_PATH, headers=headers | proxied)
+            assert answer.status_code == 403
+
+
 def test_the_token_does_not_work_from_another_address(app_client, check):
     client, _, _, settings = app_client
     with local_token(settings.resolved_data_dir) as token:
-        headers = {"Authorization": "Bearer " + token}
+        headers = {"Authorization": "Bearer " + token, "host": "127.0.0.1:8000"}
         # The test client is "testclient", which is not this machine.
         assert client.get(LOCAL_PATH, headers=headers).status_code == 403
 

@@ -15,12 +15,23 @@ import os
 import secrets
 import stat
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
+from urllib.parse import urlsplit
 
 TOKEN_FILE = ".speedcheck-token"  # noqa: S105 - a file name, not a secret.
 TOKEN_SECONDS = 600
 _TOKEN_BYTES = 32
+# A reverse proxy or tunnel on the same server also connects from this machine.
+_PROXY_HEADERS = (
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "cf-connecting-ip",
+)
 
 
 @contextlib.contextmanager
@@ -65,6 +76,15 @@ def token_matches(data_dir: Path, presented: str) -> bool:
     return len(expected) == 2 * _TOKEN_BYTES and hmac.compare_digest(
         expected, presented.encode("utf-8", "replace")
     )
+
+
+def is_direct(headers: Mapping[str, str]) -> bool:
+    """False for a request that a proxy passed on, whoever sent it first."""
+    try:
+        host = urlsplit("//" + headers.get("host", "")).hostname
+    except ValueError:
+        return False
+    return is_loopback(host) and not any(name in headers for name in _PROXY_HEADERS)
 
 
 def is_loopback(host: str | None) -> bool:

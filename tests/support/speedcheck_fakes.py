@@ -22,6 +22,10 @@ class FakeTelegram:
         self.captions: set[str] = set()
         self.uploaded = 0
         self.deletions_fail = False
+        # Deletions wait here until a test lets them continue.
+        self.may_delete = asyncio.Event()
+        self.may_delete.set()
+        self.deleting = asyncio.Event()
 
     def publish(self, account: str, random_id: int, content: bytes) -> int:
         key = (account, random_id)
@@ -109,6 +113,8 @@ class FakeAccount:
             yield content[index * MIB : (index + 1) * MIB]
 
     async def delete_messages(self, channel: int, message_ids: list[int]) -> None:
+        self.telegram.deleting.set()
+        await self.telegram.may_delete.wait()
         if self.telegram.deletions_fail:
             raise ConnectionError("synthetic")
         for identity in message_ids:
