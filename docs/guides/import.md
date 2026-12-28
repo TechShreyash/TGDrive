@@ -7,23 +7,31 @@
 ## Upload through your Telegram bot
 
 1. Send or forward a file in a private chat with your bot. Send photos **as files** to keep the original quality.
-2. Wait for **Saved ✓**. The reply shows the destination. Use **Open in TGDrive** when available.
+2. Follow the progress message. It covers everything you are importing, stays at the bottom of the chat, and adjusts when you send more files. Use **Open Transfers** for details of each file.
+3. Wait for the summary. It shows what was saved, the folder, and why any file failed. Use **Open in TGDrive** to open the folder.
 
-The default destination is **My Files / TGDriveBotModeFiles**. To change it, go to **Settings → Transfer limits → Bot uploads → Change folder**. [Choose who can send files to your bot](../configuration.md#telegram-bot-access)
+**Open Transfers** and **Open in TGDrive** appear when TGDrive knows your website address.
 
-- **Files sent while TGDrive was off.** They are imported after TGDrive starts again. Telegram keeps waiting messages for a limited time, so check **My Files** after a long break.
+The default destination is **My Files / TGDriveBotModeFiles**. To change it, go to **Settings → Bot imports → Change folder**. [Choose who can send files to your bot](../configuration.md#telegram-bot-access)
+
+- **Cancel everything left.** Choose **Cancel remaining** on the progress message, or reply to it with **/cancel**. TGDrive asks you to confirm when more than one import is left. Files already saved stay in your drive.
+- **Cancel one file.** Reply to that file with **/cancel**, or choose **Cancel** in **Transfers**.
+- **Try again.** Choose **Retry failed** on the summary, or **Retry** in **Transfers**. TGDrive offers a retry only when it can work. Otherwise it tells you to send the file again, for example when the original message was deleted.
+- **After a restart.** Imports that were running have stopped. The summary lists the files to send again. Check **My Files** first if it asks you to.
+- **Files sent while TGDrive was off or reconnecting.** They are imported once the bot is back. Telegram keeps waiting messages for a limited time, so after a long break check **My Files** and send missing files again.
+- **Files sent while the Main Bot was turned off.** They are not imported. Send them again after the owner turns the bot on.
 - **Links.** The bot does not save links. Use [New → Upload from URL](#import-from-a-url).
-- **Stop an import.** Reply to the message with **/cancel**, or choose **Cancel** in **Transfers**.
-- **Try again.** Use **Retry** while TGDrive is running if offered. After a restart, check **My Files** and send any missing attachments again.
 
 <a name="pooled-bot-imports-and-temporary-copies"></a>
 
 <details>
 <summary>Pooled bot imports and temporary copies</summary>
 
-Encrypted imports of 20 MiB or more can use a temporary copy in the storage channel to download through several bots. These copies are plaintext. Limit channel membership to people you trust. If **Transfers** shows **Review temporary copy**, identify the tagged message before removing it. Check **My Files** before resending a file whose upload could not be confirmed.
+With encryption on and two or more accounts connected, TGDrive can post a temporary copy of a file of 20 MiB or more in the storage channel, so those accounts can download it together. The copy is not encrypted, and TGDrive deletes it after the import. To avoid it, turn on **Settings → Bot imports → Keep unencrypted copies out of the storage channel**. Only the Main Bot then downloads each file, which can be slower for large files.
 
-[Bot upload encryption](../reference.md#stored-file-encryption)
+Limit channel membership to people you trust. If **Transfers** shows **Review temporary copy**, identify the tagged message before removing it. Check **My Files** before resending a file whose upload could not be confirmed.
+
+[Bot import encryption](../reference.md#stored-file-encryption)
 
 </details>
 

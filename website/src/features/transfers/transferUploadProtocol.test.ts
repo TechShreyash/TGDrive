@@ -14,6 +14,7 @@ import {
     verifyReceivedChunks,
     type Transfer,
 } from "./transfers";
+import { canRetryTransfer, transferInterruptionHelp } from "./transferTasks";
 import {
     createMemoryStorage,
     createTransferTestHarness,
@@ -66,6 +67,47 @@ it.each(["completed", "cancelled", "error"] as const)(
             }[state],
         );
         expect(retainTransferBatches([item])).toEqual([item]);
+    },
+);
+
+it.each([
+    [{ is_retryable: true, bot_intake_cleanup_pending: true }, true, undefined],
+    [{ is_retryable: false }, false, undefined],
+    [
+        {
+            is_retryable: false,
+            retry_help: "Send the file again in Telegram.",
+        },
+        false,
+        "Send the file again in Telegram.",
+    ],
+])(
+    "follows the server's retry decision for bot imports",
+    (job, retry, help) => {
+        const item: Transfer = {
+            key: "bot",
+            name: "file.bin",
+            destination: "/",
+            size: 1,
+            lastModified: 0,
+            state: "error",
+            phase: "",
+            current: 0,
+            total: 1,
+            ...fromJob({
+                id: "bot",
+                kind: "telegram",
+                status: "error",
+                phase: "error",
+                current: 0,
+                total: 1,
+                error: "Telegram timed out. Try again.",
+                ...job,
+            }),
+            jobId: "bot",
+        };
+        expect(canRetryTransfer(item)).toBe(retry);
+        expect(transferInterruptionHelp(item)).toBe(help);
     },
 );
 

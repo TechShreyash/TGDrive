@@ -31,6 +31,7 @@ _COMMON_DEFAULT_SKIP_FALSE = frozenset(
         "single_threaded",
         "name_from_source",
         "bot_copy_deleted",
+        "bot_resend",
         "deletion_cleanup_started",
     }
 )
@@ -140,6 +141,9 @@ class BotIntake(_LifecycleBase):
     bot_source: dict[str, Any] | None = None
     bot_operation_id: str | None = None
     bot_encrypt: bool | None = None
+    bot_avoid_copy: bool | None = None
+    # The original in Telegram can no longer be read, so a retry cannot work.
+    bot_resend: bool = False
     bot_folder_label: str | None = None
     bot_retry_at: float | None = None
     bot_copy_message_id: int | None = None

@@ -153,7 +153,7 @@ async def _channel_guard(mode, plan, *, deleting=False):
         )
     if problem:
         raise SharedIntakeError(
-            "The main bot needs Post and Delete Messages rights in the storage channel."
+            "The Main Bot needs Post and Delete Messages rights in the storage channel."
         )
 
 

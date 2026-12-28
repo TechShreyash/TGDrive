@@ -279,7 +279,8 @@ def test_revoked_account_warning_links_to_connections_and_clears(
     expect(
         page.get_by_role("heading", name="Storage Clients", exact=True)
     ).to_be_visible()
-    expect(page.locator(".managed-client-state").first).to_contain_text(client_label)
+    storage = page.get_by_role("region", name="Storage Clients")
+    expect(storage.locator(".managed-client-state").first).to_contain_text(client_label)
     expect(page.locator(".restart-required-banner")).to_have_count(0)
     expect(page.locator(".connection-editor")).to_have_count(0)
     state.update(telegram_ready=True, telegram_issues=[])
@@ -294,22 +295,23 @@ def test_settings_connection_changes_are_write_only_verified_and_apply_live(
     open_admin(page)
     page.get_by_role("link", name="Connections", exact=True).click()
     section = page.locator(".connection-management")
+    storage = section.get_by_role("region", name="Storage Clients")
     initial = page.request.get(server.url + "/api/v1/settings")
     assert initial.ok and initial.json()["revision"] == 0
     assert "api_hash" not in initial.json()
     assert all("credential" not in client for client in initial.json()["clients"])
     expect(section.get_by_role("heading", name="Storage Clients")).to_be_visible()
-    expect(section.locator(".managed-client-info strong").first).to_have_text(
+    expect(storage.locator(".managed-client-info strong").first).to_have_text(
         "TGDrive Test Bot"
     )
-    expect(section.locator(".managed-client-info").first).to_contain_text(
+    expect(storage.locator(".managed-client-info").first).to_contain_text(
         "@tgdrive_fixture_bot"
     )
     section.get_by_role("button", name="Refresh", exact=True).click()
-    expect(section.locator(".managed-client-state").first).to_contain_text(
+    expect(storage.locator(".managed-client-state").first).to_contain_text(
         "Token and channel verified"
     )
-    expect(section.locator(".managed-client-info strong").first).to_have_text(
+    expect(storage.locator(".managed-client-info strong").first).to_have_text(
         "TGDrive Test Bot"
     )
     expect(section.get_by_role("heading", name="Telegram API")).to_be_visible()

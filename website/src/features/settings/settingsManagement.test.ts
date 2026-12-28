@@ -31,6 +31,16 @@ const snapshot = (): ManagementSettings => ({
         },
     ],
     active_clients: [],
+    main_bot: {
+        state: "connected",
+        error: null,
+        display_name: "Drive",
+        username: "drive_bot",
+        saved: true,
+        storage_client_id: null,
+        checking: false,
+        pending_imports: 0,
+    },
     stats: {
         files: 1,
         folders: 2,

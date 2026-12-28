@@ -6,6 +6,7 @@ import type {
     FolderTreeRequest,
     FolderTreeResponse,
     Job,
+    MainBotStatus,
     ManagementSettings,
     ManagementUpdate,
     PublicConfig,
@@ -161,9 +162,17 @@ export interface BotUploadSettings {
     resolved_path: string | null;
     folder_label: string;
     available: boolean;
-    enabled: boolean;
+    main_bot: MainBotStatus;
     encrypt: boolean;
+    avoid_temporary_copies: boolean;
+    /** Hidden from public demo visitors. */
+    allowed_users: AllowedUser[] | null;
+    allowed_users_saved: boolean;
     settings_url: string | null;
+}
+export interface AllowedUser {
+    id: number;
+    name: string | null;
 }
 function nodeParams(query: Partial<NodeQuery> & { auth?: string; q?: string }) {
     return new URLSearchParams(
@@ -415,15 +424,37 @@ export const api = {
         request<BotUploadSettings>("/api/v1/settings/bot-mode", undefined, {
             signal,
         }),
-    saveBotUploadSettings: (folder_path: string | null, encrypt?: boolean) =>
+    saveBotUploadSettings: (
+        change: Partial<
+            Pick<
+                BotUploadSettings,
+                "folder_path" | "encrypt" | "avoid_temporary_copies"
+            >
+        >,
+    ) =>
         request<BotUploadSettings>(
             "/api/v1/settings/bot-mode",
-            {
-                folder_path,
-                site_url: window.location.origin,
-                ...(encrypt === undefined ? {} : { encrypt }),
-            },
+            { ...change, site_url: window.location.origin },
             { method: "PATCH" },
+        ),
+    saveAllowedUser: ({ id, name }: AllowedUser) =>
+        request<BotUploadSettings>(
+            `/api/v1/settings/bot-mode/allowed-users/${id}`,
+            { name },
+            { method: "PUT" },
+        ),
+    /** Unlike saving, this never adds someone who was removed elsewhere. */
+    renameAllowedUser: ({ id, name }: AllowedUser) =>
+        request<BotUploadSettings>(
+            `/api/v1/settings/bot-mode/allowed-users/${id}`,
+            { name },
+            { method: "PATCH" },
+        ),
+    removeAllowedUser: (id: number) =>
+        request<BotUploadSettings>(
+            `/api/v1/settings/bot-mode/allowed-users/${id}`,
+            undefined,
+            { method: "DELETE" },
         ),
     markedPage: (
         view: MarkedView,

@@ -302,8 +302,9 @@
     font-size: 12.5px;
 }
 
-/* Parallel uploads and bot uploads */
+/* Parallel uploads and bot imports */
 .performance-settings .preference-controls > form > .settings-help,
+.performance-settings #allowed-users > .settings-help,
 .performance-settings #bot-mode > .settings-help {
     max-width: 75ch;
     margin: 4px 0 0;
@@ -331,6 +332,7 @@
     font-weight: 600;
     text-align: right;
 }
+.performance-settings #allowed-users .upload-settings-actions,
 .performance-settings #bot-mode .upload-settings-actions {
     margin: 12px 0 10px;
     padding: 0;
@@ -636,8 +638,11 @@
 }
 @media (max-width: 480px) {
     .settings-sections {
-        gap: 2px 4px;
+        gap: 2px 0;
         margin-bottom: 14px;
+    }
+    .settings-sections > a {
+        padding-inline: 8px;
     }
     .settings-sections > a svg {
         display: none;

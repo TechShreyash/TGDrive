@@ -9,7 +9,8 @@ import {
 } from "../features/files/fileSorting";
 import { itemLink, type View } from "../shared/types";
 
-export type SettingsSection = "cache" | "transfers" | "regional";
+export type SettingsSection =
+    "cache" | "transfers" | "bot-imports" | "regional";
 
 export interface ListingPosition {
     page: number;
@@ -56,6 +57,7 @@ const KNOWN_VIEWS: readonly View[] = [
 const KNOWN_SETTINGS_SECTIONS: readonly SettingsSection[] = [
     "cache",
     "transfers",
+    "bot-imports",
     "regional",
 ];
 
@@ -162,7 +164,11 @@ export function readLocation(
     const url = new URL(host.href);
     const path = url.searchParams.get("path") || "/";
     const requested = url.searchParams.get("view");
-    const section = url.searchParams.get("section");
+    // Older bot messages link to these settings under Transfer limits.
+    const section =
+        url.hash === "#bot-mode"
+            ? "bot-imports"
+            : url.searchParams.get("section");
     const view: View = path.startsWith("/share_")
         ? "files"
         : path === "/trash"

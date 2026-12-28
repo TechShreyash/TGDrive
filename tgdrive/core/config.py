@@ -352,6 +352,8 @@ class Settings(BaseSettings):
     managed_revision: int = Field(default=0, exclude=True, ge=0)
     managed_client_ids: tuple[str, ...] = Field(default=(), exclude=True)
     managed_client_labels: tuple[str, ...] = Field(default=(), exclude=True)
+    # An off Main Bot keeps its token, so Connections can turn it on again.
+    managed_main_bot_enabled: bool = Field(default=True, exclude=True)
 
     @classmethod
     def settings_customise_sources(
@@ -441,8 +443,17 @@ class Settings(BaseSettings):
                 for row in document.clients
                 if row.kind == kind and row.enabled
             ]
+            main_bot = (
+                {
+                    "MAIN_BOT_TOKEN": document.main_bot.credential,
+                    "managed_main_bot_enabled": document.main_bot.enabled,
+                }
+                if document.main_bot is not None
+                else {}
+            )
             return {
                 **bootstrap,
+                **main_bot,
                 "API_ID": document.api_id,
                 "API_HASH": document.api_hash,
                 "BOT_TOKENS": ",".join(
@@ -586,10 +597,6 @@ class Settings(BaseSettings):
         if token:
             if not _BOT_TOKEN_RE.fullmatch(token):
                 raise ValueError("MAIN_BOT_TOKEN is not a valid Telegram bot token")
-            if not self.telegram_admin_ids:
-                raise ValueError(
-                    "TELEGRAM_ADMIN_IDS is required when MAIN_BOT_TOKEN is set"
-                )
             # Seed new installations without reviving a saved, removed connection.
             if not self.bot_tokens and not self.managed_revision:
                 self.bot_tokens_csv = SecretStr(token)
