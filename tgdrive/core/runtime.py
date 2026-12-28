@@ -333,7 +333,8 @@ class Runtime:
                 logger.warning(
                     "Recovery key persistence needs attention: %s", type(error).__name__
                 )
-            self.registry = TransferRegistry(
+            self.registry = await _worker(
+                TransferRegistry,
                 ttl_seconds=self.settings.transfer_ttl_seconds,
                 mongo=self.mongo.db.jobs,
                 mongo_backend=self.mongo,
@@ -365,6 +366,9 @@ class Runtime:
             async def ensure_lineage() -> None:
                 await self.backup.verify_lineage(self.store)
 
+            async def ensure_catalog() -> None:
+                await self.backup.verify_catalog(self.store)
+
             self.transfers = TransferManager(
                 settings=self.settings,
                 pool=self.pool,
@@ -373,6 +377,7 @@ class Runtime:
                 registry=self.registry,
                 ensure_backup=ensure_backup,
                 ensure_lineage=ensure_lineage,
+                ensure_catalog=ensure_catalog,
                 ensure_channel=self._verify_storage_channel,
                 check_upload_allowed=self._check_upload_allowed,
             )
@@ -391,6 +396,8 @@ class Runtime:
             await self.governor.tick()
             if await _worker(lambda: self.replica.blocked):
                 lineage_ready = False
+            elif not lineage_ready:
+                await self.transfers.continue_deletions()
             if lineage_ready:
                 try:
                     await self._continue_transfers(self.transfers)

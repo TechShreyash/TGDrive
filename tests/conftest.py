@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from coverage import Coverage
 
+from tests.support import loop_guard
 from tgdrive.core import encryption, helper_memory, sizing
 
 # Every test runs on the same imaginary server: 2 cores and 4 GB, shared with
@@ -32,6 +33,16 @@ _WORKERS = frozenset(
     }
 )
 _LAUNCHER = Path(__file__).parent / "support" / "native_worker_coverage.py"
+
+
+@pytest.fixture(autouse=True)
+def database_off_the_event_loop():
+    """Fail a test whose product code asks the database on the event loop."""
+    loop_guard.take()
+    yield
+    calls = loop_guard.take()
+    if calls:
+        pytest.fail("Database calls on the event loop:\n" + "\n".join(calls))
 
 
 @pytest.fixture(autouse=True)

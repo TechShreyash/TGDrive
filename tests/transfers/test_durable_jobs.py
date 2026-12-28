@@ -371,15 +371,15 @@ async def test_accepted_delete_recovers_existing_job_after_restart(
     item = manager.store.add_file("/", "protected.bin", 77, 1)
     path = "/" + item["id"]
     manager.store.set_trashed(path, True)
-    checking_channel = asyncio.Event()
+    checking_catalog = asyncio.Event()
 
-    async def stall(record=None):
-        checking_channel.set()
+    async def stall():
+        checking_catalog.set()
         await asyncio.Future()
 
-    manager._verify_lineage = stall
+    manager._ensure_catalog = stall
     job = await manager.start_deletion(path)
-    await asyncio.wait_for(checking_channel.wait(), 1)
+    await asyncio.wait_for(checking_catalog.wait(), 1)
     await manager.close()
     if legacy_interrupted_error:
         await manager.registry.update(
@@ -453,15 +453,15 @@ async def test_restart_reports_persisted_failure_until_owner_retries(tmp_path):
     item = manager.store.add_file("/", "blocked.bin", 77, 1)
     path = "/" + item["id"]
     manager.store.set_trashed(path, True)
-    checking_channel = asyncio.Event()
+    checking_catalog = asyncio.Event()
 
-    async def stall(record=None):
-        checking_channel.set()
+    async def stall():
+        checking_catalog.set()
         await asyncio.Future()
 
-    manager._verify_lineage = stall
+    manager._ensure_catalog = stall
     job = await manager.start_deletion(path)
-    await asyncio.wait_for(checking_channel.wait(), 1)
+    await asyncio.wait_for(checking_catalog.wait(), 1)
     reason = "The storage channel is unavailable. Check Connections and retry."
     # Stop after the catalog outcome commits, before the transfer outcome does.
     manager.store.fail_deletion(job.id, reason)
@@ -573,7 +573,7 @@ async def test_repeating_delete_retries_the_original_job_after_a_failure(tmp_pat
     item = manager.store.add_file("/", "blocked.bin", 77, 1)
     path = "/" + item["id"]
     manager.store.set_trashed(path, True)
-    manager._verify_lineage = check = AsyncMock(
+    manager._ensure_catalog = check = AsyncMock(
         side_effect=SettingsProblem("The storage channel is unavailable.")
     )
     try:
@@ -654,7 +654,7 @@ async def test_bulk_failure_preserves_each_item_and_retry_hides_it(
         item = manager.store.add_file("/", f"{message_id}.bin", message_id, 1)
         paths.append("/" + item["id"])
         manager.store.set_trashed(paths[-1], True)
-    manager._verify_lineage = check = AsyncMock(
+    manager._ensure_catalog = check = AsyncMock(
         side_effect=TransferError("The storage channel is unavailable.")
     )
     try:

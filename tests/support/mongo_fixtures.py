@@ -20,6 +20,7 @@ from pymongo import (
 )
 from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailure
 
+from tests.support import loop_guard
 from tgdrive.storage.mongo import MongoBackend
 
 
@@ -250,6 +251,8 @@ class Cursor:
 def _locked(method):
     @wraps(method)
     def call(self, *args, **kwargs):
+        if method.__name__ not in {"__getattr__", "__getitem__"}:
+            loop_guard.check()  # Naming a collection sends nothing to MongoDB.
         lock = self.__dict__.get("_lock")
         with lock if lock is not None else nullcontext():
             return method(self, *args, **kwargs)

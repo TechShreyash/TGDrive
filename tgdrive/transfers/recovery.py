@@ -645,21 +645,14 @@ class TransferRecovery:
             report_failures=report_failures
         )
 
-    async def settle_and_recover(self) -> None:
-        """Settle interrupted jobs, reclaim staging, restore cooldowns, and re-spawn."""
-        from tgdrive.transfers.manager import restore_telegram_cooldowns
+    async def continue_deletions(self) -> set[str]:
+        """Go on with accepted deletions, which need the database only.
+
+        Returns the IDs of all deletions that are not completed.
+        """
         from tgdrive.transfers.tasks import TransferStatus
 
         manager = self._require_manager()
-        if not manager._settled_startup_uploads:
-            await self.settle_interrupted_uploads()
-        await self.settle_interrupted_workspace_jobs()
-        await self.fail_interrupted_jobs()
-        for record in self.registry.list():
-            await self.refresh_interrupted_upload_recovery(record)
-        # Failed rows do not spawn automatically, but their provider cooldowns
-        # still constrain every new upload after a process restart.
-        await restore_telegram_cooldowns(manager.pool, self.registry.list())
         intents = await asyncio.to_thread(manager.store.pending_deletions)
         pending_deletions = []
         for intent in intents:
@@ -683,6 +676,35 @@ class TransferRecovery:
                         else "Deletion could not finish. Try again."
                     ),
                 )
+        for intent in pending_deletions:
+            try:
+                record = self.registry.get(intent["id"])
+            except KeyError:
+                # The catalog already accepted this deletion. A full transfer
+                # journal cannot revoke its acceptance or keep the root hidden forever.
+                record = await manager._register_deletion(intent, recovering=True)
+            if record.status in {TransferStatus.ERROR, TransferStatus.CANCELLED}:
+                await self.registry.retry(record.id)
+            elif not record.terminal and (record.task is None or record.task.done()):
+                await manager._resume(record)
+        return {intent["id"] for intent in intents}
+
+    async def settle_and_recover(self) -> None:
+        """Settle interrupted jobs, reclaim staging, restore cooldowns, and re-spawn."""
+        from tgdrive.transfers.manager import restore_telegram_cooldowns
+        from tgdrive.transfers.tasks import TransferStatus
+
+        manager = self._require_manager()
+        if not manager._settled_startup_uploads:
+            await self.settle_interrupted_uploads()
+        await self.settle_interrupted_workspace_jobs()
+        await self.fail_interrupted_jobs()
+        for record in self.registry.list():
+            await self.refresh_interrupted_upload_recovery(record)
+        # Failed rows do not spawn automatically, but their provider cooldowns
+        # still constrain every new upload after a process restart.
+        await restore_telegram_cooldowns(manager.pool, self.registry.list())
+        active_deletions = await self.continue_deletions()
         restart_jobs = [
             row
             for row in self.registry.list()
@@ -692,25 +714,13 @@ class TransferRecovery:
             and row.lifecycle.kind == "upload"
             and not row.lifecycle.cancel_requested
         ]
-        if (
-            pending_deletions
-            or restart_jobs
-            or any(not row.terminal for row in self.registry.list())
+        if restart_jobs or any(
+            not row.terminal and not isinstance(row.lifecycle, DeletionIntent)
+            for row in self.registry.list()
         ):
             await manager._verify_lineage()
         for record in restart_jobs:
             await self.registry.retry(record.id)
-        for intent in pending_deletions:
-            try:
-                record = self.registry.get(intent["id"])
-            except KeyError:
-                # The catalog already accepted this deletion. A full transfer
-                # journal cannot revoke its acceptance or keep the root hidden forever.
-                await manager._register_deletion(intent, recovering=True)
-            else:
-                if record.status in {TransferStatus.ERROR, TransferStatus.CANCELLED}:
-                    await self.registry.retry(record.id)
-        active_deletions = {intent["id"] for intent in intents}
         # Uploads wait for a free slot in the order in which they were accepted.
         for record in sorted(self.registry.list(), key=lambda row: row.created_at):
             if (

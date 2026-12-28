@@ -1493,10 +1493,15 @@ def test_touch_hold_selects_once_and_cancels_during_scroll(server, browser, view
         expect(page.locator("dialog.file-preview")).to_have_count(0)
 
         send("touchStart", target_point())
+        # The browser reports a scroll with its next frame, which the clock of the
+        # page does not control.
         assert page.locator(".file-workspace").evaluate("""scroller => {
             const before = scroller.scrollTop;
+            const reported = new Promise(resolve => scroller.addEventListener(
+                "scroll", () => resolve(true), { once: true }
+            ));
             scroller.scrollTop += before > 20 ? -20 : 20;
-            return scroller.scrollTop !== before;
+            return scroller.scrollTop !== before && reported;
         }""")
         page.clock.run_for(600)
         expect(done).to_have_count(0)

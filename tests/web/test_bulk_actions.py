@@ -275,7 +275,7 @@ def test_bulk_delete_confirmation_retries_a_failed_job(
     check = AsyncMock(
         side_effect=SettingsProblem("The storage channel is unavailable.")
     )
-    manager._verify_lineage = check
+    manager._ensure_catalog = check
     item = store.add_file("/", "blocked.txt", 771, 12)
     path = "/" + item["id"]
     store.set_trashed(path, True)

@@ -26,6 +26,26 @@ GRACEFUL_SHUTDOWN_SECONDS = 10
 MAX_OPEN_FILES = 65536
 
 
+# This name in TGDRIVE_PROXY_HOSTS means the container's own network gateway: Docker
+# passes on connections from the server itself with that address.
+_GATEWAY = "@gateway"
+_ROUTES = "/proc/net/route"
+
+
+def _gateway() -> set[str]:
+    """The IPv4 address of the default route, or nothing outside of Linux."""
+    try:
+        with open(_ROUTES, encoding="ascii") as routes:
+            rows = [line.split() for line in routes][1:]
+        return {
+            str(ipaddress.IPv4Address(int(row[2], 16).to_bytes(4, sys.byteorder)))
+            for row in rows
+            if row[1] == row[7] == "00000000" and row[2] != "00000000"
+        }
+    except OSError, ValueError, IndexError:
+        return set()
+
+
 class ProxyAddresses:
     """Addresses whose forwarded headers are trusted, looked up on each call."""
 
@@ -49,6 +69,9 @@ class ProxyAddresses:
             return self.fixed
         trusted = {"127.0.0.1", "::1"}
         for host in self.hosts:
+            if host == _GATEWAY:
+                trusted |= _gateway()
+                continue
             try:
                 found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
             except socket.gaierror:

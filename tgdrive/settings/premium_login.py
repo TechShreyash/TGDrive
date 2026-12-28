@@ -246,7 +246,7 @@ class PremiumLoginService:
                     status=429,
                     retry_after=60,
                 )
-            api_id, api_hash, revision = self.api_credentials()
+            api_id, api_hash, revision = await asyncio.to_thread(self.api_credentials)
             if expected_revision != revision:
                 raise PremiumLoginProblem(
                     "Settings changed. Reload settings before connecting this account.",

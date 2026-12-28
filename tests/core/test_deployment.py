@@ -8,6 +8,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -411,7 +412,26 @@ def test_proxy_discovery_failure_does_not_trust_the_network(monkeypatch, caplog)
     assert "could not be resolved" in caplog.text
 
 
+def test_a_proxy_on_the_same_server_is_trusted_through_the_gateway(
+    monkeypatch, tmp_path
+):
+    monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    monkeypatch.setenv("TGDRIVE_PROXY_HOSTS", "@gateway")
+    routes = tmp_path / "route"
+    monkeypatch.setattr("tgdrive.server._ROUTES", str(routes))
+    assert set(trusted_proxy_ips().split(",")) == {"127.0.0.1", "::1"}
+    gateway = int.from_bytes(bytes([172, 21, 0, 1]), sys.byteorder)
+    network = int.from_bytes(bytes([172, 21, 0, 0]), sys.byteorder)
+    routes.write_text(
+        "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+        f"eth0 00000000 {gateway:08X} 0003 0 0 0 00000000 0 0 0\n"
+        f"eth0 {network:08X} 00000000 0001 0 0 0 0000FFFF 0 0 0\n"
+    )
+    assert set(trusted_proxy_ips().split(",")) == {"127.0.0.1", "::1", "172.21.0.1"}
+
+
 def test_explicit_proxy_configuration_is_preserved(monkeypatch):
+    monkeypatch.setenv("TGDRIVE_PROXY_HOSTS", "@gateway")
     monkeypatch.setenv("FORWARDED_ALLOW_IPS", "127.0.0.1,10.0.2.0/24")
     assert trusted_proxy_ips() == "127.0.0.1,10.0.2.0/24"
 
@@ -584,7 +604,8 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     server = config("compose.yaml", "compose.server.yaml")
     assert server["ports"][0]["host_ip"] == "127.0.0.1"
     assert server["environment"]["COOKIE_SECURE"] == "true"
-    assert server["environment"]["TGDRIVE_PROXY_HOSTS"] == ""
+    assert server["environment"]["TGDRIVE_PROXY_HOSTS"] == "@gateway"
+    assert server["environment"]["FORWARDED_ALLOW_IPS"] == ""
     assert server["restart"] == "unless-stopped"
     assert "build" not in server
     source = config("compose.yaml", "compose.override.yaml", "compose.source.yaml")

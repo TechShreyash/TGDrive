@@ -386,14 +386,23 @@ class MongoProtection:
         self.backend.check_owner()
         self.check_local_binding(store)
 
-    async def verify_lineage(self, store):
+    async def _check_recovery_pause(self):
         replica = self.replica
         if replica is not None and await _worker(lambda: replica.blocked):
             raise SettingsProblem(
                 "Channel recovery has paused Telegram changes.", status=409
             )
+
+    async def verify_lineage(self, store):
+        """Check that this drive and its storage channel accept changes."""
+        await self._check_recovery_pause()
         if self._verify_channel is not None:
             await self._verify_channel()
+        await asyncio.to_thread(self.check_upload_allowed, store)
+
+    async def verify_catalog(self, store):
+        """The same for a change that needs nothing from Telegram."""
+        await self._check_recovery_pause()
         await asyncio.to_thread(self.check_upload_allowed, store)
 
     async def ensure_revision(self, store, required_revision):
@@ -677,7 +686,7 @@ class MongoProtection:
         )
         restored = await asyncio.to_thread(self._restore_identity)
         if pending is not None and (
-            self._replaced_by_channel_backup(pending)
+            await asyncio.to_thread(self._replaced_by_channel_backup, pending)
             # A restore brings back a row that describes the drive before it.
             or pending.get("restore") != restored
         ):
@@ -877,7 +886,7 @@ class MongoProtection:
         # never an older one over a newer one.
         main_pin = getattr(self.replica, "main_pin", None) or nullcontext()
         async with main_pin:
-            if self._replaced_by_channel_backup(row):
+            if await asyncio.to_thread(self._replaced_by_channel_backup, row):
                 await self._retire(row, "superseded")
                 self._last_error = None
                 return

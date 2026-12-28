@@ -1168,7 +1168,7 @@ class ConnectionManager:
     async def add_authenticated_session(
         self, expected_revision: int, label: str, session_string: str
     ) -> dict[str, Any]:
-        revision, _, _, existing = self._desired()
+        revision, _, _, existing = await asyncio.to_thread(self._desired)
         if revision != expected_revision:
             raise SettingsProblem(
                 "Connection settings changed. Refresh before saving.",

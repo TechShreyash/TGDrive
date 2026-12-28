@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -47,6 +48,7 @@ from tgdrive.web.schemas import (
 from tgdrive.web.share_links import share_unlock, token_factory
 from tgdrive.web.transfer_api import (
     cancel_transfer_operation,
+    check_writable,
     lookup_transfer_by_request,
     start_remote_transfer,
     start_torrent_transfer,
@@ -158,7 +160,7 @@ def build_legacy_router(
         request: Request,
     ) -> dict[str, str]:
         store = context.store(request)
-        check_path(store, payload.path, descendants=True)
+        await check_writable(partial(check_path, descendants=True), store, payload.path)
         await asyncio.to_thread(store.set_trashed, payload.path, payload.trash)
         return {"status": "ok"}
 
@@ -168,7 +170,7 @@ def build_legacy_router(
         request: Request,
     ) -> JSONResponse:
         store = context.store(request)
-        check_path(store, payload.path, descendants=True)
+        await check_writable(partial(check_path, descendants=True), store, payload.path)
         manager = context.transfers(request)
         try:
             await asyncio.to_thread(store.validate_deletion, payload.path)
@@ -190,7 +192,7 @@ def build_legacy_router(
         expected_type: str,
     ) -> dict[str, str]:
         store = context.store(request)
-        check_path(store, payload.path, descendants=True)
+        await check_writable(partial(check_path, descendants=True), store, payload.path)
         await asyncio.to_thread(
             store.get_directory if expected_type == "folder" else store.get_file,
             payload.path,
@@ -226,7 +228,7 @@ def build_legacy_router(
             Form(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"),
         ] = None,
     ) -> JSONResponse:
-        check_path(context.store(request), path)
+        await check_writable(check_path, context.store(request), path)
         manager = context.transfers(request)
         entry: TransferStart | None = None
         if client_request_id:

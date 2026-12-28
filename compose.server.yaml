@@ -4,7 +4,9 @@ services:
     app:
         environment:
             COOKIE_SECURE: "true"
-            TGDRIVE_PROXY_HOSTS: ""
-            FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+            # A proxy on this server reaches the app through the Docker gateway. Only
+            # this server can use the port below, so its address is safe to trust.
+            TGDRIVE_PROXY_HOSTS: "@gateway"
+            FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-}
         ports:
             - "127.0.0.1:${PORT:-8000}:8000"

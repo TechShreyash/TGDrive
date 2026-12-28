@@ -179,6 +179,7 @@ class TransferManager:
         registry: TransferRegistry,
         ensure_backup: Callable[[int], Awaitable[int]] | None = None,
         ensure_lineage: Callable[[], Awaitable[None]] | None = None,
+        ensure_catalog: Callable[[], Awaitable[None]] | None = None,
         ensure_channel: Callable[[], Awaitable[None]] | None = None,
         check_upload_allowed: Callable[[], None] | None = None,
     ) -> None:
@@ -190,6 +191,7 @@ class TransferManager:
         self.registry.demo_mode = bool(getattr(settings, "demo_mode", False))
         self._ensure_backup = ensure_backup
         self._ensure_lineage = ensure_lineage
+        self._ensure_catalog = ensure_catalog
         self._ensure_channel = ensure_channel
         self._check_upload_allowed = check_upload_allowed
         self.cache_dir = settings.resolved_cache_dir
@@ -854,6 +856,9 @@ class TransferManager:
     async def recover(self) -> None:
         await self._recovery.settle_and_recover()
 
+    async def continue_deletions(self) -> None:
+        await self._recovery.continue_deletions()
+
     @journalled
     async def cancel_job(self, job_id: str) -> TransferRecord:
         record = self.registry.get(job_id)
@@ -1347,7 +1352,9 @@ class TransferManager:
                     )
             # Permanent deletion forgets the catalog subtree, not its Telegram
             # documents. This policy applies consistently to every file age.
-            await self._verify_lineage(record)
+            # So it also works while Telegram cannot be reached.
+            if self._ensure_catalog is not None:
+                await self._ensure_catalog()
             record.context["deletion_cleanup_started"] = True
             await self.registry.update(record.id, phase="deleting")
             # Large folders go one after another; the others hold no worker thread.

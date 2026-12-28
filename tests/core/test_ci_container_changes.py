@@ -209,6 +209,8 @@ echo "$reply"
 
 def test_browser_workflow_patterns_match_tracked_files() -> None:
     root = Path(__file__).resolve().parents[2]
+    if not (root / ".git").exists():
+        pytest.skip("An extracted source archive has no Git file list")
     script = (root / "scripts/browser-workflow-tests.sh").read_text(encoding="utf-8")
     joined = script.replace("\\\n", "")
     tracked = subprocess.run(

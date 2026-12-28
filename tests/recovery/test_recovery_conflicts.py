@@ -33,6 +33,7 @@ def manager_for(tmp_path, pool, store, guard):
         remote=cast(RemoteClient, SimpleNamespace(close=AsyncMock())),
         registry=TransferRegistry(),
         ensure_lineage=guard,
+        ensure_catalog=guard,
     )
 
 
@@ -100,6 +101,37 @@ async def test_catalog_deletion_checks_lineage_before_removing_refs(
     manager.registry.close()
     store.close()
     await pool.stop()
+
+
+async def test_deletion_needs_only_the_database(tmp_path):
+    store = new_store()
+    folder = store.create_folder("/", "Bulk")
+    path = "/" + folder["id"]
+    store.add_file(path, "one", 1, 1)
+    waiting = "/" + store.create_folder("/", "Accepted before a restart")["id"]
+    store.set_trashed_many([path, waiting], True)
+
+    async def telegram_unreachable():
+        raise ConnectionError("Telegram cannot be reached")
+
+    manager = manager_for(tmp_path, ClientPool([]), store, telegram_unreachable)
+    manager._ensure_catalog = AsyncMock()
+    record = await manager.start_deletion(path)
+    assert record.task is not None
+    await record.task
+    assert record.status is TransferStatus.COMPLETED
+
+    intent = store.begin_deletion(waiting)
+    await manager.continue_deletions()
+    resumed = manager.registry.get(intent["id"])
+    assert resumed.task is not None
+    await resumed.task
+    assert resumed.status is TransferStatus.COMPLETED
+    assert store.pending_deletions() == [] and store.list_trash() == {}
+    assert manager._ensure_catalog.await_count == 2
+    await manager.close()
+    manager.registry.close()
+    store.close()
 
 
 async def test_cancel_cleanup_does_not_delete_media_after_late_conflict(

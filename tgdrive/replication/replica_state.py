@@ -279,18 +279,22 @@ class ReplicaJournal:
         return copy.deepcopy(default if value is _ABSENT else value)
 
     def resource_error(self):
-        """Return a memoized rejection without reading the preserved value again."""
-        with self.lock:
-            if not self._resource_errors:
-                return None
-            key, reason = next(iter(self._resource_errors.items()))
-            from tgdrive.replication.replica_activation import _resource_error
+        """Return a memoized rejection without reading the preserved value again.
 
-            return {
-                "key": key,
-                "code": "ACTIVATION_RESOURCE_LIMIT",
-                "detail": str(_resource_error(reason)),
-            }
+        The event loop asks too, so this must not wait for the lock: a save holds it
+        for as long as MongoDB does not answer. Copying the items is one step.
+        """
+        errors = list(self._resource_errors.items())
+        if not errors:
+            return None
+        from tgdrive.replication.replica_activation import _resource_error
+
+        key, reason = errors[0]
+        return {
+            "key": key,
+            "code": "ACTIVATION_RESOURCE_LIMIT",
+            "detail": str(_resource_error(reason)),
+        }
 
     def _read(self, key, row, default):
         from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
