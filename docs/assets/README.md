@@ -60,15 +60,32 @@ gallery. No page was edited.
 
 <a id="readme-banner"></a>
 
-## README lead image
+## README pictures
 
-[my-files-space-atlas.jpg](my-files-space-atlas.jpg), 1440 × 620, shows My Files in a local v2.3 demo at
-`8ff8075`, with a generated PDF and three NASA images. [Earthrise](https://www.nasa.gov/image-detail/apollo-8-earthrise/) ·
-[Blue Marble](https://commons.wikimedia.org/wiki/File:The_Blue_Marble,_AS17-148-22727.jpg) ·
-[Saturn and its rings](https://science.nasa.gov/resource/the-day-the-earth-smiled/)
-(NASA/JPL-Caltech/SSI).
+The pictures in [readme/](readme/) were taken on 28 December 2026 in Chromium with the
+[sample server](../development.md#preview-with-sample-content). The app and the web page are
+real; Telegram and MongoDB are stand-ins. The **Local demo** note was turned off, except for
+the speed check. Replace the light and the dark lead picture together.
 
-An [earlier capture](my-files-dev.jpg) stays for old links. Compare the lead image with the final release.
+| Picture | Window | What it shows |
+| --- | --- | --- |
+| [my-files-light](readme/my-files-light.jpg), [my-files-dark](readme/my-files-dark.jpg) | 1440 × 760 | The same made-up drive in both appearances. GitHub shows the one that fits the reader's theme |
+| [video](readme/video.jpg) | 1000 × 625 | The real player and TGDrive's own seek pictures. The film was cut from a NASA film; its chapters and its sound were added |
+| [pdf](readme/pdf.jpg), [archive](readme/archive.jpg) | 1000 × 625 | The real viewers with sample files |
+| [share](readme/share.jpg) | 1000 × 625 | The dialog was filled in and not submitted |
+| [phone](readme/phone.jpg) | 390 × 760 each | Three emulated phone windows. The frames and the background were added afterwards |
+| [speed-check](readme/speed-check.jpg) | 1120 × 700 | Made-up readings, as in the [gallery](#fixture-states). Nothing was measured |
+
+The space photos, the PDF, the recipe and the map are samples of the public demo. The song and its
+cover were generated. Credits: film from the
+[NASA Scientific Visualization Studio](https://svs.gsfc.nasa.gov/30623/);
+[Earthrise](https://www.nasa.gov/image-detail/apollo-8-earthrise/),
+[Blue Marble](https://commons.wikimedia.org/wiki/File:The_Blue_Marble,_AS17-148-22727.jpg) and the
+Apollo photos: NASA;
+[Saturn](https://science.nasa.gov/resource/the-day-the-earth-smiled/): NASA/JPL-Caltech/SSI;
+Pillars of Creation: NASA, ESA, CSA, STScI.
+
+An [earlier capture](my-files-dev.jpg) stays for old links. Compare the README pictures with the final release.
 
 ## v2.3 guide screenshots
 

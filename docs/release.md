@@ -100,6 +100,7 @@ published. Change them in the pull request to `main`:
 | File and section | Now | On release day |
 | --- | --- | --- |
 | [What's new](whats-new.md), top | The note **v2.3 is not published yet** | Remove the note |
+| [Project README](../README.md#get-started) | "This page shows v2.3, which is not released yet", and the v2.2.0 setup guide | Remove both sentences |
 | [Roadmap](roadmap.md#before-public-release) | "v2.3 is not published yet." | Remove the sentence, and tick or move the checks that are done |
 | [Setup](setup.md), before **Before you start** | "For the published release, use the v2.2.0 guide" | Remove the sentence |
 | [Setup → Get the Compose files](setup.md#get-the-compose-files) | "v2.3 is on the branch `dev`", `git clone --branch dev`, and the ZIP link with `heads/dev.zip` | Use `main` in all three places |
