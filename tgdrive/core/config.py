@@ -254,8 +254,9 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = Field(default=86400, alias="SESSION_TTL_SECONDS", ge=300)
     cookie_secure: bool = Field(default=True, alias="COOKIE_SECURE")
     demo_mode: bool = Field(default=False, alias="DEMO_MODE")
-    # Visitors of a demo need no password. Ignored while DEMO_MODE is off.
-    demo_open: bool = Field(default=True, alias="DEMO_OPEN")
+    # Visitors of a demo need no password. Ignored while DEMO_MODE is off. An update
+    # must not open a demo that asked for one, so the owner turns this on.
+    demo_open: bool = Field(default=False, alias="DEMO_OPEN")
     allow_private_remote_urls: bool = Field(
         default=False, alias="ALLOW_PRIVATE_REMOTE_URLS"
     )

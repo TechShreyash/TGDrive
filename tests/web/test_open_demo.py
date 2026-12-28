@@ -16,9 +16,9 @@ from tests.web.test_demo_admin_auth import (
     ADMIN,
     ORIGIN,
     VISITOR,
-    auth_client,
     sign_in,
 )
+from tests.web.test_demo_admin_auth import auth_client as demo_client
 from tgdrive.core.config import Settings
 from tgdrive.core.security import (
     SESSION_COOKIE,
@@ -46,6 +46,10 @@ PUBLIC = {
     ("POST", "/api/checkPassword"),
     ("POST", "/api/logout"),
 }
+
+
+def auth_client(directory, **overrides):
+    return demo_client(directory, **({"DEMO_OPEN": True} | overrides))
 
 
 def visit(client: TestClient, **options):
@@ -218,7 +222,7 @@ def test_closing_the_demo_keeps_the_login_and_ends_open_visits(tmp_path):
         assert client.get("/api/v1/session").json()["demo_read_only"] is True
 
 
-@pytest.mark.parametrize("opened", [None, True])
+@pytest.mark.parametrize("opened", [False, True])
 def test_no_route_answers_without_a_session_outside_demo_mode(tmp_path, opened):
     """DEMO_OPEN alone must not open a private drive."""
     (tmp_path / "demo").mkdir()
@@ -226,8 +230,7 @@ def test_no_route_answers_without_a_session_outside_demo_mode(tmp_path, opened):
     with auth_client(tmp_path / "demo") as (client, _, _):
         assert visit(client).status_code == 200
         token = client.cookies[SESSION_COOKIE]
-    overrides = {} if opened is None else {"DEMO_OPEN": opened}
-    with auth_client(tmp_path / "private", DEMO_MODE=False, **overrides) as (
+    with auth_client(tmp_path / "private", DEMO_MODE=False, DEMO_OPEN=opened) as (
         client,
         settings,
         _,
@@ -294,7 +297,8 @@ def test_a_visitor_signature_proves_no_other_capability():
 
 def test_the_open_demo_setting_belongs_to_the_deployment():
     values = settings_values(DEMO_MODE=True)
-    assert Settings(_env_file=None, **values).open_demo is True
-    closed = Settings(_env_file=None, **values, DEMO_OPEN=False)
-    assert closed.open_demo is False
-    assert "DEMO_OPEN" not in bootstrap_values(closed)
+    # An update must not open a demo that asked its visitors for a password.
+    assert Settings(_env_file=None, **values).open_demo is False
+    opened = Settings(_env_file=None, **values, DEMO_OPEN=True)
+    assert opened.open_demo is True
+    assert "DEMO_OPEN" not in bootstrap_values(opened)

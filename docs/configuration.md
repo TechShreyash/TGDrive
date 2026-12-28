@@ -215,17 +215,17 @@ Demo mode does not isolate visitors, reset content or add quotas.
 Configure accounts, limits and backups first. Then set `DEMO_MODE=true` in the
 deployment environment and recreate/redeploy; the default is `false`.
 
-Anyone who opens the website is then a visitor and lands in the drive. There is
-no login screen. To keep the login screen, also set `DEMO_OPEN=false`.
+Visitors sign in with `ADMIN_PASSWORD`. To let everyone in without a password,
+also set `DEMO_OPEN=true`: anyone who opens the website then lands in the drive.
 
 | Who | How they get in | Access |
 | --- | --- | --- |
-| Visitor | Opens the website. With `DEMO_OPEN=false`: signs in with `ADMIN_PASSWORD`. | Settings and management stay read-only. Files outside Demo Files remain editable. |
+| Visitor | Signs in with `ADMIN_PASSWORD`. With `DEMO_OPEN=true`: only opens the website. | Settings and management stay read-only. Files outside Demo Files remain editable. |
 | Demo administrator | Chooses **Owner sign-in** in the sidebar, or opens `/?signin=1`, and uses `DEMO_ADMIN_PASSWORD`. | Settings, backups and sample files, except database archive restoration. Keep this password private. |
 
-`ADMIN_PASSWORD` (or `ADMIN_PASSWORD_HASH`) stays required, although visitors no
-longer need it. Choose a private one: it becomes the owner password when you turn
-demo mode off.
+`ADMIN_PASSWORD` (or `ADMIN_PASSWORD_HASH`) stays required with
+`DEMO_OPEN=true`, although visitors no longer need it. Choose a private one then:
+it becomes the owner password when you turn demo mode off.
 
 The administrator password works only in demo mode. Without it, nobody can manage
 the demo from the website. Add a **different private password of at least 12
@@ -233,6 +233,7 @@ characters**:
 
 ```dotenv
 DEMO_MODE=true
+DEMO_OPEN=true  # Leave out to ask visitors for ADMIN_PASSWORD
 DEMO_ADMIN_PASSWORD=<your-different-private-password>
 DEMO_ADMIN_PASSWORD_HASH=
 ```

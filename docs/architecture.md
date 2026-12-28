@@ -378,7 +378,7 @@ links and embeds stay without a session. A visitor session is proven by its sign
 and expiry alone. TGDrive stores nothing for it, so a flood of visitors costs one
 signature each and is limited per address. The key exists only while `DEMO_MODE` and
 `DEMO_OPEN` are on, so visitor cookies end when the demo closes. With
-`DEMO_OPEN=false`, visitors sign in with the usual password. Deployment-only demo administrator credentials are
+`DEMO_OPEN` off, the default, visitors sign in with the usual password. Deployment-only demo administrator credentials are
 excluded from saved bootstrap settings. See [authentication](reference.md#owner-authentication).
 
 At startup, demo mode creates a catalog folder with reserved identity

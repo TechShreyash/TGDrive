@@ -80,7 +80,7 @@ override permits localhost HTTP. [Docker environment details](https://docs.docke
 | Deployment flag | Default | Behavior |
 | --- | --- | --- |
 | `DEMO_MODE` | false | Give everyone who opens the website restricted visitor access; protect Demo Files and lock management writes/backup downloads. A separately configured demo administrator can bypass those restrictions. Requires container recreation/redeploy. See [public demo mode](configuration.md#public-demo-mode). |
-| `DEMO_OPEN` | true | Only with `DEMO_MODE=true`: visitors need no password. Set `false` to show the login screen and ask visitors for `ADMIN_PASSWORD`. Has no effect on a private drive. |
+| `DEMO_OPEN` | false | Only with `DEMO_MODE=true`: visitors need no password. By default they see the login screen and need `ADMIN_PASSWORD`. Has no effect on a private drive. |
 
 > [!IMPORTANT]
 > Keep real credentials private. Example placeholders are not working credentials.

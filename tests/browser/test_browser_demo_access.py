@@ -20,20 +20,24 @@ FULL_PASSWORD = "synthetic full demo password"
 SAMPLE_CONTENT = b"Welcome to the public TGDrive demo.\n"
 
 
-@pytest.fixture
-def open_demo_server(monkeypatch, request):
+def demo_server(monkeypatch, request, *, opened):
     # Resolve the server only after its child process can inherit this policy.
     monkeypatch.setenv("DEMO_MODE", "true")
+    monkeypatch.setenv("DEMO_OPEN", str(opened).lower())
     monkeypatch.setenv("DEMO_ADMIN_PASSWORD", FULL_PASSWORD)
     monkeypatch.delenv("DEMO_ADMIN_PASSWORD_HASH", raising=False)
     return request.getfixturevalue("server")
 
 
 @pytest.fixture
+def open_demo_server(monkeypatch, request):
+    return demo_server(monkeypatch, request, opened=True)
+
+
+@pytest.fixture
 def full_demo_server(monkeypatch, request):
     """The same demo with its login form for visitors."""
-    monkeypatch.setenv("DEMO_OPEN", "false")
-    return request.getfixturevalue("open_demo_server")
+    return demo_server(monkeypatch, request, opened=False)
 
 
 def navigate(page, label):
