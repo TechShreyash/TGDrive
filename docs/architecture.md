@@ -1213,7 +1213,7 @@ upload tuning. For setup, status meanings and recovery actions, use the
 
 | Policy | Behavior |
 | --- | --- |
-| Changed checkpoints | About 10 minutes after changes settle, at most about once an hour, and once a day without changes. Initial setup, explicit backup and sync do not wait. Provider cooldowns still apply. |
+| Changed checkpoints | About 10 minutes after changes settle, at most about once an hour, and once a day without changes. The pause is at least 20 times the processor time of the last backup, up to a day. Nothing scheduled starts in the first five minutes. Initial setup, explicit backup and sync do not wait. Provider cooldowns still apply. |
 | Copying | New documents are read and copied in groups of up to 25, and their copies are verified in one request. One channel check serves 30 seconds. Progress is saved after each group. |
 | Operation pacing | One-second gap between explicit Telegram metadata reads, sends and verification calls. Each FloodWait doubles it, up to four seconds. A confirmed checkpoint resets it to one second. |
 | Older copies | Saved copies are loaded once per cycle and trusted. A background check looks at up to 2,000 of them an hour, one round a week, and a lost one is copied again. |
@@ -1243,6 +1243,9 @@ sign-in. Idle health-check waits retain the confirmed restore point and are
 identified separately in activity messages.
 
 Explicit **Sync now** requests an earlier check but cannot bypass a saved deadline.
+**Back Up Now** waits about a minute for this channel. If the channel is paused,
+has a saved deadline or fails, it saves in the main channel alone at once; the
+request stays saved in memory, so this channel makes its own point when it can.
 A failed check's saved retry time governs the next attempt. Permanent delete does
 not wait for a backup. Browser status refresh remains read-only.
 

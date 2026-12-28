@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import threading
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -17,11 +21,13 @@ from tests.replication._replica_helpers import (
     journal_record,
     remote_bundle,
     setup,
+    wait_for_phase,
 )
 from tests.replication._replica_helpers import replica_backend as replica_backend
 from tgdrive.recovery.recovery_file import (
     decode_recovery_file as decode_bundle,
 )
+from tgdrive.recovery.schedule import QUIET_START_SECONDS
 from tgdrive.recovery.staged_snapshot import is_missing_message
 from tgdrive.replication import replica as replica_module
 from tgdrive.replication.replica import ChannelReplica
@@ -644,6 +650,162 @@ async def test_pin_that_is_no_backup_does_not_block_the_cycle(
         else:
             await replica._sync(config)
             assert remote.pins[BACKUP] != foreign
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_pause_between_backups_follows_their_work(tmp_path, monkeypatch):
+    _, store, remote, replica, config = setup(tmp_path)
+    tick = 0.0
+    replica._schedule._clock = lambda: tick
+
+    def timed(function, *args, **kwargs):
+        return function(*args, **kwargs), 1.0
+
+    monkeypatch.setattr(replica_module, "timed", timed)
+    try:
+        await replica._sync(config)
+        assert replica.status()["work_seconds"] >= 2
+        replica.update(work_seconds=1000.0)
+
+        def saved(hours):
+            moment = datetime.fromtimestamp(time.time() - hours * 3600, UTC)
+            replica.update(last_success_at=moment.isoformat())
+
+        store.create_folder("/", "New")
+        saved(5)
+        assert not replica._backup_due()
+        tick += 2 * 60 * 60
+        assert not replica._backup_due()
+
+        # The hourly check of the last restore point must not make a new one.
+        replica.update(checked_at=0)
+        assert replica._due()
+        remote.calls.clear()
+        await replica._pass()
+        status = replica.status()
+        assert status["phase"] == "protected" and status["pending_revision"] == 1
+        assert [call[0] for call in remote.calls] == ["verify"]
+        assert not replica._due()
+
+        saved(6)
+        assert replica._backup_due()
+        replica.update(work_seconds=1_000_000.0)
+        assert not replica._backup_due()
+        saved(25)
+        assert replica._backup_due(), "A day is the longest pause"
+        saved(1)
+        assert not replica._backup_due()
+        assert await replica.back_up_now()
+        assert replica.status()["pending_revision"] == 0
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_requested_backup_that_failed_is_repeated_without_a_pause(
+    tmp_path, monkeypatch
+):
+    _, store, _, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        store.create_folder("/", "New")
+        assert not replica._backup_due()
+        with monkeypatch.context() as patch:
+            patch.setattr(replica, "_capture", Mock(side_effect=OSError("synthetic")))
+            assert not await replica.back_up_now()
+        assert replica.status()["error"]
+        assert replica._backup_due()
+        replica.update(error=None)
+        await replica._pass()
+        assert replica.status()["pending_revision"] == 0
+        assert not replica._backup_due()
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_requested_backup_holds_changes_made_during_an_earlier_one(
+    tmp_path, monkeypatch
+):
+    """The answer also does not wait for the slow check of older copies."""
+    _, store, _, replica, config = setup(tmp_path)
+    capture = replica._capture
+    captured, release = threading.Event(), threading.Event()
+    looking = asyncio.Event()
+
+    def slow_capture(**options):
+        job = capture(**options)
+        captured.set()
+        assert release.wait(5)
+        return job
+
+    async def check_older_copies(*_args):
+        if replica._answered == 2:
+            looking.set()
+            await asyncio.Event().wait()
+
+    try:
+        await replica._sync(config)
+        monkeypatch.setattr(replica, "_capture", slow_capture)
+        monkeypatch.setattr(replica, "_check_saved_copies", check_older_copies)
+        first = asyncio.create_task(replica.back_up_now())
+        assert await asyncio.to_thread(captured.wait, 5)
+        store.create_folder("/", "Too late for the first snapshot")
+        second = asyncio.create_task(replica.back_up_now())
+        await asyncio.sleep(0.05)
+        release.set()
+        assert await asyncio.wait_for(first, 5)
+        assert await asyncio.wait_for(second, 5)
+        assert replica.status()["pending_revision"] == 0
+        await asyncio.wait_for(looking.wait(), 5)
+    finally:
+        release.set()
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_requested_backup_does_not_ask_telegram_during_a_wait(tmp_path):
+    _, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        remote.calls.clear()
+        opened = len(remote.instances)
+        replica.update(
+            phase="waiting",
+            error={"code": "REPLICA_FLOOD_WAIT", "retry_at": time.time() + 3600},
+        )
+        assert not await replica.back_up_now()
+        await replica._pass()
+        assert not remote.calls and len(remote.instances) == opened
+        # The channel makes the restore point that was asked for once it may.
+        replica.update(error={"retry_at": time.time() - 1})
+        await replica._pass()
+        assert replica.status()["phase"] == "protected"
+        assert not replica._backup_due()
+        assert remote.calls
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wake", ["sync", "resume", "restore"])
+async def test_start_stays_quiet_unless_the_owner_asks(tmp_path, wake):
+    _, store, remote, replica, _ = setup(tmp_path)
+    try:
+        assert replica._due()
+        replica.start(after=QUIET_START_SECONDS)
+        await asyncio.sleep(0.05)
+        assert not replica._due() and not remote.instances
+        if wake == "restore":
+            with replica.journal.lock:
+                replica.journal.set("recovery", {"target": -1, "target_token": "x"})
+                assert replica._due(), "A restore that was started goes on at once"
+                replica.journal.set("recovery", None)
+        else:
+            await replica.action(wake)
+            await wait_for_phase(replica, "protected")
     finally:
         await dispose(replica, store)
 

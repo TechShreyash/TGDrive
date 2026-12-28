@@ -28,6 +28,8 @@ from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.observability.server_timings import measure_round_trip, warn_about_distance
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.recovery.mongo_backup import MongoProtection
+from tgdrive.recovery.schedule import QUIET_START_SECONDS
+from tgdrive.recovery.stopping import stoppable
 from tgdrive.settings.bot_settings import get_bot_settings
 from tgdrive.storage.mongo import DatabaseUnavailable, OwnershipHeld
 from tgdrive.storage.mongo_store import MongoStore
@@ -388,7 +390,7 @@ class Runtime:
             if lineage_ready:
                 self.bot_mode = self._build_bot_mode(self.store)
             self.backup.start(self.store)
-            self.replica.start()
+            self.replica.start(after=QUIET_START_SECONDS)
             self.ready = True
             self.governor.start()
             if self.bot_mode is not None:
@@ -434,7 +436,8 @@ class Runtime:
             recovery_evidence = await _worker(self.replica.startup_recovery_evidence)
             if activation_error := getattr(self, "_activation_unavailable", None):
                 raise activation_error
-            await _worker(apply_activation, self.settings, self.mongo)
+            # A stop during startup ends this between two batches of rows.
+            await stoppable(_worker(apply_activation, self.settings, self.mongo))
             from tgdrive.storage.upgrade import upgrade
 
             # A 2.0-2.2 drive is upgraded in place; its files stay where they are.
@@ -720,9 +723,16 @@ class Runtime:
                 return [exc]
         return []
 
+    def stop_backups(self) -> None:
+        """End long backup steps now, while open requests may still finish."""
+        for service in (self.backup, getattr(self, "replica", None)):
+            if service is not None:
+                service.request_stop()
+
     @journalled
     async def stop(self) -> list[BaseException]:
         self.ready = False
+        self.stop_backups()
         failures: list[BaseException] = []
         if getattr(self, "governor", None) is not None:
             try:
