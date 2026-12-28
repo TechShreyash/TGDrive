@@ -50,7 +50,7 @@ async def packed(native: MediaTelegramClient, request: Any) -> bytes:
 
 
 def test_telethon_version_is_the_one_these_overrides_were_written_for():
-    assert telethon.__version__ == "1.45.0", (
+    assert telethon.__version__ == "1.46.0", (
         "Read tgdrive/telegram/telethon_client.py against the new version first."
     )
 

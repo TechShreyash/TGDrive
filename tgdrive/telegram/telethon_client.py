@@ -1,4 +1,4 @@
-"""Media connection ownership and tuning for the pinned Telethon 1.45.0.
+"""Media connection ownership and tuning for the pinned Telethon 1.46.0.
 
 This module relies on private Telethon attributes. ``tests/telegram/
 test_telethon_client.py`` drives them through the installed version, so an
