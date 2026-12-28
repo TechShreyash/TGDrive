@@ -41,6 +41,7 @@ from tgdrive.telegram.bot_mode import BotMode
 from tgdrive.telegram.channel_check import check_storage_channel, probe_channel
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import build_bot_mode_client, build_client_pool
+from tgdrive.telegram.main_bot import MainBot
 from tgdrive.telegram.stored_messages import StoredMessageCheck
 from tgdrive.transfers.background import BackgroundAdmission
 from tgdrive.transfers.bandwidth import FileBandwidth
@@ -224,6 +225,8 @@ class Runtime:
         self.store: MongoStore | None = None
         self.transfers: TransferManager | None = None
         self.bot_mode: BotMode | None = None
+        self.telegram_ready = False
+        self.main_bot = MainBot(self, self._create_bot_mode)
         self.ready = False
         self.database_round_trip: float | None = None
         # An update of the container deletes the data directory.
@@ -399,23 +402,16 @@ class Runtime:
                         "Durable transfers are waiting for verified protection; "
                         "owner metadata and backup controls remain available"
                     )
+            self.telegram_ready = lineage_ready
+            self.main_bot.detach()
             if lineage_ready:
-                self.bot_mode = self._build_bot_mode(self.store)
+                self.main_bot.prepare()
             self.backup.start(self.store)
             self.replica.start(after=QUIET_START_SECONDS)
             self.ready = True
             self.governor.start()
-            if self.bot_mode is not None:
-                # Imports begin only after this start succeeds.
-                background = self._start_bot_mode(self.bot_mode)
-            elif not lineage_ready:
-                background = self._reconnect()
-            else:
-                background = None
-            if background is not None:
-                self._reconnector = asyncio.create_task(
-                    background, name="telegram-reconnect"
-                )
+            # The Main Bot never holds up the drive. Imports begin once it runs.
+            self.retry_connections()
             logger.info("TGDrive runtime is ready")
             self._log_start(time.monotonic() - began)
             self.events.start()
@@ -678,9 +674,10 @@ class Runtime:
         self._connecting = connecting
         return False
 
-    def _build_bot_mode(self, store: MongoStore) -> BotMode | None:
+    def _create_bot_mode(self) -> BotMode | None:
+        store = self.store
         client = build_bot_mode_client(self.settings)
-        if client is None:
+        if client is None or store is None:
             return None
         client.bind_send_gate(self.pool.pace_send, self.pool.defer_channel)
         binder = getattr(client, "bind_bandwidth", None)
@@ -696,16 +693,20 @@ class Runtime:
             transfers=self.transfers,
         )
 
-    async def _start_bot_mode(self, bot_mode: BotMode) -> None:
-        """Start the Main Bot without holding up the drive, then keep retrying."""
-        try:
-            await bot_mode.start()
-        except Exception as error:
-            logger.warning(
-                "Main bot startup failed (%s); retrying automatically",
-                type(error).__name__,
-            )
-            await self._reconnect(storage_ready=True)
+    def retry_connections(self, *, now: bool = False) -> None:
+        """Keep trying in the background; ``now`` skips the wait between tries."""
+        if not self.ready:
+            return
+        running = self._reconnector
+        if running is not None and not running.done():
+            # Storage recovery is never interrupted, only the bot's next try.
+            if not now or not self.telegram_ready:
+                return
+            running.cancel()
+        self._reconnector = asyncio.create_task(
+            self._reconnect(storage_ready=self.telegram_ready),
+            name="telegram-reconnect",
+        )
 
     async def _reconnect(self, *, storage_ready: bool = False) -> None:
         store = self.store
@@ -715,6 +716,9 @@ class Runtime:
             # Startup stopped waiting for this; the checks below repeat its steps.
             await self._connecting
             self._connecting = None
+        reported = None
+        # The bot's first failure is often a short outage, so try once more soon.
+        pause = 1 if storage_ready else 30
         while self.ready:
             try:
                 if not storage_ready:
@@ -723,15 +727,20 @@ class Runtime:
                     await self.backup.backup(store)
                     if self.transfers is not None:
                         await self._continue_transfers(self.transfers)
-                    storage_ready = True
+                    storage_ready = self.telegram_ready = True
                     logger.info("Telegram connection and catalog lineage verified")
-                if self.bot_mode is None:
-                    self.bot_mode = self._build_bot_mode(store)
-                if self.bot_mode is not None:
-                    await self.bot_mode.start()
+                await self.main_bot.start()
                 return
-            except Exception:
-                await asyncio.sleep(30)
+            except Exception as error:
+                if storage_ready and type(error) is not reported:
+                    reported = type(error)
+                    logger.warning(
+                        "Main Bot startup failed (%s); retrying automatically",
+                        reported.__name__,
+                    )
+                # Telegram may name a longer wait, such as after many sign-ins.
+                await asyncio.sleep(max(pause, getattr(error, "seconds", 0)))
+                pause = 30
 
     async def _verify_storage_channel(self) -> None:
         """Recheck Telegram-side changes before resuming durable mutations."""
@@ -820,7 +829,7 @@ class Runtime:
             try:
                 await self.bot_mode.stop()
             except Exception as exc:
-                logger.exception("Failed to stop bot mode")
+                logger.exception("Failed to stop the Main Bot")
                 failures.append(exc)
         if getattr(self, "replica", None) is not None:
             try:

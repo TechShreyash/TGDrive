@@ -34,6 +34,7 @@ import {
     performanceCategoryDraft,
     performanceCategoryKeys,
     InvalidTimezoneError,
+    type PerformanceCategory,
     type PerformanceDraft,
     type PerformancePreferences,
     type ResourceLimitDraft,
@@ -59,7 +60,7 @@ export default function PerformanceSettings({
 }: {
     onSaved?: (value: PerformancePreferences) => void;
     onNotice?: (message: string, error?: boolean) => void;
-    category?: "cache" | "transfers" | "regional";
+    category?: PerformanceCategory;
     demoMode?: boolean;
 } = {}) {
     const [saved, setSaved] = useState<PerformancePreferences | null>(null);
@@ -312,6 +313,7 @@ export default function PerformanceSettings({
                             {
                                 cache: "Cache and preloading",
                                 transfers: "Uploads and Telegram",
+                                "bot-imports": "Bot imports",
                                 regional: "Regional settings",
                             }[category]
                         }
@@ -322,6 +324,8 @@ export default function PerformanceSettings({
                                 cache: "Automatic tuning stays within your media cache limits.",
                                 transfers:
                                     "Control aggregate file speeds, temporary storage and Telegram file splitting.",
+                                "bot-imports":
+                                    "Choose who can send files to your Telegram bot and how those files are saved.",
                                 regional:
                                     "Choose the timezone used for dates and share expiry across this installation.",
                             }[category]
@@ -340,15 +344,11 @@ export default function PerformanceSettings({
                     Configuration guide <ExternalLink size={14} />
                 </a>
             </div>
-            <div
-                className="settings-card-grid"
-                hidden={category !== "transfers"}
-            >
-                {category === "transfers" && (
+            {category === "bot-imports" ? (
+                <div className="settings-card-grid">
                     <BotModeSettings demoMode={demoMode} onNotice={onNotice} />
-                )}
-            </div>
-            {loading ? (
+                </div>
+            ) : loading ? (
                 <p className="performance-loading" role="status">
                     <Spinner /> Loading performance settings…
                 </p>
@@ -864,7 +864,7 @@ export default function PerformanceSettings({
                     {refreshing ? "Refreshing…" : "Try Again"}
                 </Button>
             )}
-            <ErrorNotice message={error} />
+            {category !== "bot-imports" && <ErrorNotice message={error} />}
             {category === "cache" && <ThumbnailSettings demoMode={demoMode} />}
         </section>
     );

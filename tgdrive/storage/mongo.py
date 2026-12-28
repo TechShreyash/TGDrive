@@ -68,6 +68,7 @@ ENDED_LEASE_SECONDS = 20
 SINGLE_DOCUMENT_COLLECTIONS = frozenset(
     {
         "backups",
+        "bot_chats",
         "jobs",
         "receipts",
         "replica_copies",

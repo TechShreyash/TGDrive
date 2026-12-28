@@ -55,16 +55,23 @@ export function useTransferHistory({
     // the page. The next load puts it in its place in the history.
     const live = liveHistoryRows(items);
     const liveKeys = useRef(new Set<string>());
+    const waitingKeys = useRef<Set<string> | null>(null);
     useEffect(() => {
         const before = liveKeys.current;
         const now = new Set(live.map((item) => item.key));
         liveKeys.current = now;
-        const stopped = items.filter(
-            (item) =>
-                before.has(item.key) &&
-                !now.has(item.key) &&
-                needsDeviceUpload(item),
+        const waiting = items.filter(
+            (item) => !now.has(item.key) && needsDeviceUpload(item),
         );
+        const known = waitingKeys.current;
+        waitingKeys.current = new Set(waiting.map((item) => item.key));
+        // The browser can return saved uploads after the history was requested.
+        if (
+            known &&
+            waiting.some(({ key }) => !known.has(key) && !before.has(key))
+        )
+            setHistoryVersion((version) => version + 1);
+        const stopped = waiting.filter((item) => before.has(item.key));
         if (!stopped.length || pageNumber !== 1) return;
         const keys = new Set(stopped.map((item) => item.key));
         setLocalItems((rows) => [

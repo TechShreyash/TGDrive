@@ -17,7 +17,7 @@ from tgdrive.recovery import recovery_file, snapshot_stream
 from tgdrive.recovery.backup import BackupError
 from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.recovery.staged_snapshot import stage_snapshot, validate_snapshot
-from tgdrive.replication.replica_settings import credentials_from_snapshot
+from tgdrive.replication.replica_settings import bots_row, credentials_from_snapshot
 from tgdrive.storage.mongo import MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
 
@@ -73,6 +73,7 @@ def test_streaming_export_matches_existing_decoder(source, tmp_path):
     settings, backend, store, session = source
     path = tmp_path / "snapshot.tgdrive"
     expected = recovery_file.capture_database(backend)
+    expected["settings"].append(bots_row(settings, expected["settings"]))
     reads = []
     for name in COLLECTIONS:
         collection = backend.db[name]
