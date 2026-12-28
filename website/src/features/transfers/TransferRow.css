@@ -35,7 +35,7 @@
 .transfer-item:is(
     [data-status="cancelled"],
     [data-status="cancelling"],
-    [data-status="queued"]
+    [data-queued]
 ),
 .transfer-batch[data-cancelled="true"] > .transfer-batch-summary {
     --kind: var(--muted);
@@ -174,8 +174,9 @@
 .transfer-row-status > span:not(:first-child)::before {
     content: "· ";
 }
-/* The stage stays readable while a long folder path gives way. */
-.transfer-row-status > :is(.transfer-location, .transfer-batch-location) {
+/* The stage stays readable while a longer text gives way. */
+.transfer-row-status
+    > :is(.transfer-location, .transfer-batch-location, .transfer-source-wait) {
     flex-shrink: 1000;
 }
 .transfer-row-status > .transfer-batch-failed {
@@ -190,6 +191,9 @@
     overflow: visible;
     overflow-wrap: anywhere;
     white-space: normal;
+}
+.transfer-row-status[data-wraps] > span:not(:first-child)::before {
+    content: " · ";
 }
 .transfer-row-status .transfer-error {
     color: var(--danger);
@@ -304,11 +308,19 @@
     display: none;
 }
 
+/* Buttons for a finger are higher than the name, so the icon follows it. */
+@media (max-width: 720px),
+    (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
+    .transfer-center:not(.transfer-page) .transfer-state-icon {
+        margin-top: 7px;
+    }
+}
+
 /* The Transfers page: larger icons and controls, and rounded rows. */
 .transfer-page .transfer-item,
 .transfer-page .transfer-batch-summary {
     column-gap: 12px;
-    padding: 7px 12px 9px;
+    padding: 7px 12px 11px;
     border-bottom: 0;
     border-radius: 14px;
     transition: background-color var(--dur-1);
@@ -404,7 +416,9 @@
     .transfer-page .transfer-item,
     .transfer-page .transfer-batch-summary {
         grid-template-columns: 36px minmax(0, 1fr) auto;
-        grid-template-rows: minmax(22px, auto) minmax(20px, auto) 18px;
+        grid-template-rows:
+            minmax(22px, auto) minmax(20px, auto)
+            minmax(18px, auto);
         column-gap: 10px;
         padding-block: 10px 13px;
     }
@@ -412,9 +426,16 @@
         grid-area: 1 / 3 / 3 / 4;
         align-self: start;
     }
+    /* A text that uses the whole width starts below the buttons. */
+    .transfer-page .transfer-item:has([data-wraps]) .transfer-item-actions {
+        grid-row-end: 2;
+    }
     .transfer-page .transfer-item-actions .icon-button {
         width: 44px;
         height: 44px;
+    }
+    .transfer-page .transfer-item-actions .transfer-retry > svg {
+        display: none;
     }
     .transfer-page .transfer-item-actions .transfer-retry {
         min-height: 44px;
@@ -431,8 +452,9 @@
     }
     .transfer-page .transfer-batch-percent {
         grid-area: 3 / 2;
+        align-self: start;
         justify-self: start;
-        min-inline-size: 4ch;
+        line-height: 18px;
         text-align: start;
     }
     .transfer-page .transfer-row-details {
@@ -481,5 +503,11 @@
         height: 44px;
         margin-block: -12px;
         color: var(--muted);
+    }
+}
+/* The smallest phones keep the room for the name. An open folder has its count. */
+@container (max-width: 320px) {
+    .transfer-page .transfer-batch-count {
+        display: none;
     }
 }

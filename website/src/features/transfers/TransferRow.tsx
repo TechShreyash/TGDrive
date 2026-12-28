@@ -208,6 +208,7 @@ function TransferRowContent({
             }
             role="listitem"
             data-status={item.state}
+            data-queued={queued || undefined}
             data-live-metrics={row.liveMetrics || undefined}
             onDoubleClick={(event) => {
                 if (
@@ -225,7 +226,11 @@ function TransferRowContent({
                         ? formatProgressPercent(row.meter.fraction)
                         : undefined
                 }
-                statusWraps={item.state === "error" || Boolean(item.error)}
+                statusWraps={
+                    item.state === "error" ||
+                    Boolean(item.error) ||
+                    (item.state === "cancelled" && Boolean(row.fileCounts))
+                }
                 status={
                     <RowStatus
                         item={item}

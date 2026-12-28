@@ -1169,7 +1169,8 @@ export class TransferManager {
     }
     /** Many files change their buttons together, and an instant action never. */
     private notifySoon() {
-        this.actionTimer ??= setTimeout(() => {
+        if (this.actionTimer) return;
+        this.actionTimer = setTimeout(() => {
             this.actionTimer = undefined;
             const pending = [...this.actions.keys()].join("\n");
             if (pending === this.shownActions) return;
