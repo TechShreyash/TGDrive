@@ -17,7 +17,9 @@ from tests.telegram.test_bot_mode import (
 from tgdrive.settings.bot_settings import (
     DEFAULT_FOLDER_NAME,
     SETTINGS_LOCATION,
+    AllowedUser,
     BotSettings,
+    BotUploadChange,
     BotUploadPreferences,
     get_bot_settings,
 )
@@ -119,9 +121,9 @@ async def test_website_change_applies_to_next_import_without_restart(bot_setup):
         BotUploadPreferences(folder_path=path, site_url="https://drive.example")
     )
     message = file_message()
-    await run_bot_import(bot, message)
+    record = await run_bot_import(bot, message)
     assert len(store.list_directory(path)) == 1
-    assert "Incoming" in message.status.edit_text.calls[-1][0][0]
+    assert record.context["bot_folder_label"] == "My Files / Incoming"
     link_message = FakeMessage(2, text="/set_folder")
     await bot._set_folder(bot.client, link_message)
     text, buttons = link_message.replies[-1]
@@ -163,7 +165,7 @@ async def test_default_reuses_existing_folder_and_reset_restores_default(bot_set
     folder = store.create_folder("/", DEFAULT_FOLDER_NAME)
     custom = store.create_folder("/", "Custom")
     await service.save(BotUploadPreferences(folder_path=f"/{custom['id']}"))
-    await service.save(BotUploadPreferences())
+    await service.save(BotUploadPreferences(folder_path=None))
     assert (await service.destination())[0] == f"/{folder['id']}"
     store.rename(f"/{folder['id']}", "Renamed inbox")
     assert (await service.destination())[1] == "My Files / Renamed inbox"
@@ -222,7 +224,7 @@ async def test_failed_write_does_not_apply_new_folder(bot_setup, monkeypatch):
 
     monkeypatch.setattr(service, "_write", fail)
     with pytest.raises(SettingsProblem):
-        await service.save(BotUploadPreferences())
+        await service.save(BotUploadPreferences(folder_path=None))
     assert service.value.folder_path == "/"
     assert (await BotSettings(service.settings, service.runtime).snapshot())[
         "folder_path"
@@ -428,3 +430,168 @@ async def test_bot_destination_validation_stays_cancellable_before_commit(
         release.set()
         await asyncio.gather(task, return_exceptions=True)
         assert await asyncio.to_thread(finished.wait, 2)
+
+
+def saved_document(service):
+    row = service.runtime.mongo.db.settings.find_one({"_id": "bot-preferences"})
+    # An earlier version refuses fields it does not know inside "document".
+    assert set(row["document"]) == {"folder_path", "site_url", "encrypt"}
+    return row
+
+
+async def test_environment_users_apply_until_the_list_is_first_saved(bot_setup):
+    service, bot, _ = bot_setup
+    assert bot.allows(1) and bot.allows(2) and not bot.allows(3)
+    # Saving something else, or pinning the default folder, is not saving the list.
+    await service.save(BotUploadChange(encrypt=True))
+    await service.destination()
+    assert "allowed_users" not in saved_document(service)
+    service.settings.telegram_admin_ids_csv = "3"
+    assert bot.allows(3) and not bot.allows(1)
+    assert (await service.snapshot())["allowed_users_saved"] is False
+
+    service.settings.telegram_admin_ids_csv = "1,2"
+    value = await service.set_allowed_user(AllowedUser(id=3, name="  Mira "))
+    assert value["allowed_users"] == [
+        {"name": None, "id": 1},
+        {"name": None, "id": 2},
+        {"name": "Mira", "id": 3},
+    ]
+    assert value["allowed_users_saved"] is True
+
+    # A later environment edit is neither used nor merged, even after a restart.
+    service.settings.telegram_admin_ids_csv = "1,2,9"
+    restarted = BotSettings(service.settings, service.runtime)
+    await restarted.load()
+    assert [row.id for row in restarted.allowed_users] == [1, 2, 3]
+    for identity in (1, 2, 3):
+        await restarted.remove_allowed_user(identity)
+    restarted = BotSettings(service.settings, service.runtime)
+    await restarted.load()
+    assert restarted.allowed_users == [] and not restarted.allows(1)
+
+
+async def test_user_changes_apply_to_the_next_message(bot_setup):
+    service, bot, _ = bot_setup
+    stranger = FakeMessage(77)
+    await bot._unauthorized(bot.client, stranger)
+    reply = stranger.replies[-1][0]
+    assert "77" in reply and "Settings → Bot imports" in reply
+    await service.set_allowed_user(AllowedUser(id=77))
+    assert bot.allows(77)
+    await service.set_allowed_user(AllowedUser(id=77, name="Second phone"))
+    assert [row.name for row in service.allowed_users if row.id == 77] == [
+        "Second phone"
+    ]
+    await service.remove_allowed_user(77)
+    assert not bot.allows(77)
+    removed = FakeMessage(77)
+    await bot._unauthorized(bot.client, removed)
+    assert "77" in removed.replies[-1][0]
+
+
+async def test_user_list_stays_unchanged_when_it_cannot_be_saved(
+    bot_setup, monkeypatch
+):
+    service, bot, _ = bot_setup
+
+    def fail(_value):
+        raise OSError("synthetic write failure")
+
+    monkeypatch.setattr(service, "_write", fail)
+    with pytest.raises(SettingsProblem):
+        await service.remove_allowed_user(1)
+    with pytest.raises(SettingsProblem):
+        await service.set_allowed_user(AllowedUser(id=3))
+    assert bot.allows(1) and not bot.allows(3)
+
+
+async def test_long_environment_list_stays_readable_after_a_removal(bot_setup):
+    service, _, _ = bot_setup
+    service.settings.telegram_admin_ids_csv = ",".join(map(str, range(1, 503)))
+    await service.remove_allowed_user(1)
+    restarted = BotSettings(service.settings, service.runtime)
+    await restarted.load()
+    assert len(restarted.allowed_users) == 501 and not restarted.allows(1)
+    with pytest.raises(SettingsProblem, match="up to 500"):
+        await restarted.set_allowed_user(AllowedUser(id=1))
+
+
+async def test_changing_one_setting_keeps_the_others(bot_setup):
+    service, _, store = bot_setup
+    folder = store.create_folder("/", "Inbox")
+    path = f"/{folder['id']}"
+    await service.save(BotUploadChange(folder_path=path, encrypt=True))
+    await service.set_allowed_user(AllowedUser(id=5))
+    await service.save(BotUploadChange(avoid_temporary_copies=True))
+    value = await service.snapshot()
+    assert value["folder_path"] == path and value["encrypt"] is True
+    assert value["avoid_temporary_copies"] is True
+    assert [row["id"] for row in value["allowed_users"]] == [1, 2, 5]
+
+
+async def test_settings_saved_by_earlier_versions_still_load(bot_setup):
+    service, _, _ = bot_setup
+    service.runtime.mongo.db.settings.insert_one(
+        {
+            "_id": "bot-preferences",
+            "document": {
+                "folder_path": "/",
+                "site_url": "https://drive.example",
+                "encrypt": False,
+            },
+        }
+    )
+    loaded = BotSettings(service.settings, service.runtime)
+    value = await loaded.snapshot()
+    assert value["encrypt"] is False and value["avoid_temporary_copies"] is False
+    assert value["allowed_users_saved"] is False
+    assert [row["id"] for row in value["allowed_users"]] == [1, 2]
+
+
+def test_allowed_user_api_validates_and_applies_each_change(tmp_path, monkeypatch):
+    configured = make_settings(tmp_path)
+    store = new_store(tmp_path / "drive")
+    runtime = FakeRuntime(store)
+    register_test_backend(monkeypatch, configured, runtime.mongo)
+    app = create_app(configured, runtime=runtime)
+    root = "/api/v1/settings/bot-mode"
+    try:
+        with TestClient(app, base_url="https://testserver") as client:
+            assert client.put(f"{root}/allowed-users/7", json={}).status_code == 401
+            assert client.delete(f"{root}/allowed-users/7").status_code == 401
+            login(client)
+            value = client.get(root).json()
+            assert value["allowed_users"] == []
+            assert value["allowed_users_saved"] is False
+            for identity in ("0", "-100123", "@name", "1.5", str(2**52)):
+                response = client.put(f"{root}/allowed-users/{identity}", json={})
+                assert response.status_code == 422, identity
+            for body in ({"name": "x" * 65}, {"name": "a\nb"}, {"id": 8}):
+                response = client.put(f"{root}/allowed-users/7", json=body)
+                assert response.status_code == 422, body
+            # The list changes only through its own route.
+            response = client.patch(root, json={"allowed_users": [{"id": 7}]})
+            assert response.status_code == 422
+            assert client.get(root).json()["allowed_users_saved"] is False
+
+            response = client.put(f"{root}/allowed-users/7", json={"name": "Asha"})
+            assert response.status_code == 200
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.json()["allowed_users"] == [{"name": "Asha", "id": 7}]
+            assert client.put(f"{root}/allowed-users/8", json={}).status_code == 200
+            for _repeat in range(2):
+                response = client.delete(f"{root}/allowed-users/7")
+                assert response.status_code == 200
+                assert [row["id"] for row in response.json()["allowed_users"]] == [8]
+            # Renaming from an outdated tab must not restore someone removed.
+            response = client.patch(f"{root}/allowed-users/7", json={"name": "Asha"})
+            assert response.status_code == 404
+            assert [row["id"] for row in client.get(root).json()["allowed_users"]] == [
+                8
+            ]
+            response = client.patch(f"{root}/allowed-users/8", json={"name": "Mira"})
+            assert response.json()["allowed_users"] == [{"name": "Mira", "id": 8}]
+    finally:
+        runtime.transfers.registry.close()
+        store.close()

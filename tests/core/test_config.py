@@ -149,12 +149,13 @@ def test_settings_reject_unsafe_values(field: str, value: str) -> None:
         Settings(_env_file=None, **settings_values(**{field: value}))
 
 
-def test_bot_mode_requires_admin_ids() -> None:
-    with pytest.raises(ValidationError, match="TELEGRAM_ADMIN_IDS"):
-        Settings(
-            _env_file=None,
-            **settings_values(BOT_TOKENS="", MAIN_BOT_TOKEN="654321:" + "y" * 30),
-        )
+def test_main_bot_starts_without_allowed_users() -> None:
+    settings = Settings(
+        _env_file=None,
+        **settings_values(BOT_TOKENS="", MAIN_BOT_TOKEN="654321:" + "y" * 30),
+    )
+    assert settings.main_bot_token_value
+    assert settings.telegram_admin_ids == ()
 
 
 def test_logical_limit_can_exceed_message_limit_but_is_bounded_by_staging() -> None:

@@ -128,7 +128,7 @@ the same database: stop one of them.
 
 ## If someone changed the Telegram channel
 
-Keep storage bots as administrators, the channel private and auto-delete off. Repair tokens, membership or permissions in Telegram, then use **Connections → Refresh** and retry; replaced credentials apply when you save.
+Keep Storage Bots as administrators, the channel private and auto-delete off. Repair tokens, membership or permissions in Telegram, then use **Connections → Refresh** and retry; replaced credentials apply when you save.
 
 Missing/replaced documents are detected when checked or accessed; cached bytes can temporarily hide damage. Make changes through TGDrive rather than editing Telegram messages or captions. Restore a [confirmed independent copy](backup-recovery.md#main-channel-lost), or upload the original as a new file. **A database backup cannot recreate missing Telegram bytes.** Do not change channel/database bindings to bypass the error.
 
@@ -242,10 +242,29 @@ Manage accounts in **Connections**; saves apply at once, without a restart. Keep
 channel permissions. **Changing channel ID does not move files**; a different
 drive needs its own database.
 
-`MAIN_BOT_TOKEN` separately controls the Telegram chat interface. If a bot serves
-both storage and chat uploads and its token changes, update its saved token in
-**Connections** and `MAIN_BOT_TOKEN` in the deployment, then restart/redeploy.
-Changing the deployment variable alone does not replace saved storage credentials.
+The Main Bot, which receives files in Telegram, has its own card there. When it is
+also a Storage Bot, one new token updates both. `MAIN_BOT_TOKEN` has no effect
+once a Main Bot token is saved, and changing it never replaces saved storage
+credentials.
+
+### Switch or turn off the Main Bot
+
+Only the bot that received a file can read it. So when you switch to a different
+bot, or turn off **Receive files in Telegram**, TGDrive first shows how many
+pending imports it will cancel. After you confirm, it:
+
+1. Checks a new bot before anything changes. If the check fails, the current bot
+   and its imports continue.
+2. Cancels the pending imports and frees their temporary disk space. Files
+   already saved stay in your drive.
+3. Removes temporary copies from the storage channel while the old bot is still
+   connected. If it cannot confirm one, such as after the old token was revoked,
+   **Transfers** shows **Review temporary copy**.
+4. Connects the new bot. If that fails later, **Connections** shows the reason
+   and TGDrive keeps trying.
+
+Send unsaved files again, to the new bot or after turning the bot back on. A new
+token for the *same* bot cancels nothing. The on/off choice survives a restart.
 
 Finish or cancel unfinished/failed transfers before changing accounts, enabled
 states or API credentials. With work pending, repair only the token/session for
@@ -418,7 +437,11 @@ made by v2.3.
 4. Check representative files, folders, shares, original downloads, and
    **Connections**. If v2.2 had an independent backup channel, set it up again
    in [Backups](backup-recovery.md#add-a-backup-channel).
-5. [Confirm a new backup](backup-recovery.md#how-backups-work) before retiring
+5. If you send files to your bot, open **Connections → Main Bot** and check that
+   it is connected. It now needs **Post Messages** and **Delete Messages** in the
+   storage channel, and stays off until it has them.
+   [What changed for the bot](release.md#telegram-bot-in-v23).
+6. [Confirm a new backup](backup-recovery.md#how-backups-work) before retiring
    old resources. Keep the v2.2 archive and matching key for rollback.
 
 | What happens | Detail |

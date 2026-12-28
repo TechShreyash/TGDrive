@@ -556,7 +556,7 @@ public showcase media belongs in `docs/assets/`.
 | Lifecycle, configuration and packaging | `tests/core/` |
 | HTTP, security, sharing, listing, connections and demo access | `tests/web/` |
 | Catalog and MongoDB | `tests/storage/` |
-| Telegram clients, bot mode and Premium login | `tests/telegram/` |
+| Telegram clients, Main Bot, Bot Imports and Premium login | `tests/telegram/` |
 | Jobs, uploads, split files and URL imports | `tests/transfers/` |
 | Streaming, cache, previews and thumbnails | `tests/media/` |
 | Checkpoints and database recovery | `tests/recovery/` |

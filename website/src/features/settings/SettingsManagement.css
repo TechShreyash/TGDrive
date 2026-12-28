@@ -136,6 +136,21 @@
     background: var(--surface-subtle);
     border-radius: 12px;
 }
+.main-bot-switch {
+    padding: 0 14px 14px;
+}
+.main-bot-switch .mantine-Switch-body {
+    align-items: center;
+}
+.main-bot-switch label {
+    margin: 0;
+}
+.connection-management .main-bot-switch .management-caption {
+    margin: 0;
+}
+.main-bot-actions {
+    margin-top: 18px;
+}
 .managed-client-row {
     display: grid;
     grid-template-columns: 36px minmax(130px, 1fr) minmax(130px, 1fr) 96px;

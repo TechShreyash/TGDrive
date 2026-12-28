@@ -18,7 +18,7 @@ Open **⋯** next to a file or folder for actions like **Rename**, **Move**, or 
 
 | To… | Do this |
 | --- | --- |
-| Make a folder | **New → New Folder**. In **Move** or the **Bot Mode** folder picker, you can also create a subfolder inline with **New Folder** without leaving the picker. |
+| Make a folder | **New → New Folder**. In **Move** or the **Bot imports** folder picker, you can also create a subfolder inline with **New Folder** without leaving the picker. |
 | Move items | Choose **Move**, pick a destination, then choose **Move Here**. A long folder list has a filter above it. TGDrive asks first if a link to the destination folder, or a folder above it, would give people access they don't already have. |
 | Find something you just used | Open **Recent**. From the file menu, choose **Show in Folder** to see where it is. |
 | Keep something handy | Choose **Add to Starred**. Find it in **Starred** in the sidebar. |

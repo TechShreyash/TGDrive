@@ -28,7 +28,12 @@ from tgdrive.recovery.recovery_file import (
     sanitize_database,
 )
 from tgdrive.recovery.stopping import check_stop
-from tgdrive.replication.replica_settings import POLICIES, credentials_from_snapshot
+from tgdrive.replication.replica_settings import (
+    BOTS_ROW,
+    POLICIES,
+    bots_row,
+    credentials_from_snapshot,
+)
 from tgdrive.storage.capacity import (
     CapacityUnavailable,
     measure_capacity,
@@ -167,7 +172,10 @@ def _capture(backend, stream, settings, max_records, max_database_bytes):
                 if metadata is not None:
                     raise ValueError("Invalid recovery catalog metadata")
                 metadata = row
-            yield row
+            if row.get("_id") != BOTS_ROW:
+                yield row
+        if name == "settings":
+            yield bots_row(settings, credential_rows)
 
     stream.write(b'{"format":"tgdrive-backup","version":2,"created_at":')
     stream.json(datetime.now(UTC).isoformat(timespec="seconds"))
