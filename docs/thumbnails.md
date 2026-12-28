@@ -136,7 +136,7 @@ Encrypted uploads no longer fall back to Telegram's built-in message thumbnail,
 because encrypted bytes do not have a usable plaintext preview on Telegram.
 Files checked and found to have no artwork also show an icon without asking
 Telegram again.
-Bot-mode uploads with encryption off skip local staging and never download just
+Bot Imports with encryption off skip local staging and never download just
 for previews; they use Telegram's own thumbnail until you run manual
 regeneration.
 

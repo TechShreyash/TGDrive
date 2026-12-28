@@ -34,12 +34,14 @@ from tgdrive.replication.replica_activation import (
     effective_settings,
     prepare_activation,
 )
-from tgdrive.replication.replica_settings import POLICIES
+from tgdrive.replication.replica_settings import BOTS_ROW, POLICIES
 from tgdrive.replication.replica_state import read_private
 from tgdrive.settings.managed_settings import (
     ManagedClient,
     ManagedDocument,
+    ManagedMainBot,
     SettingsProblem,
+    apply_document,
     credential_id,
     read_document,
     save_document,
@@ -342,6 +344,68 @@ def test_changed_catalog_and_foreign_nonempty_drive_are_never_overwritten(settin
         _apply(settings)
     assert installed(settings)["storage_channel_id"] == OLD
     assert not (settings.resolved_data_dir / "recovery-archive").exists()
+
+
+def test_this_servers_main_bot_stays_off_after_a_restore(settings):
+    settings.main_bot_token = SecretStr("33333:" + "m" * 24)  # The original drive's.
+    prepare_activation(settings, candidate(settings, catalog(settings)))
+    _apply(settings)
+    restored = effective_settings(settings)
+    assert restored.main_bot_token_value == "33333:" + "m" * 24
+    assert restored.managed_main_bot_enabled is False  # Until the owner turns it on.
+    # Later starts no longer read the recovery record, so the choice is saved.
+    current = read_document(settings.resolved_data_dir)
+    assert current is not None and current.main_bot is not None
+    apply_document(settings, current)
+    assert settings.main_bot_token_value == "33333:" + "m" * 24
+    assert settings.managed_main_bot_enabled is False
+    token = "44444:" + "n" * 24
+    save_document(
+        settings.resolved_data_dir,
+        current.model_copy(
+            update={
+                "revision": current.revision + 1,
+                "main_bot": ManagedMainBot(credential=SecretStr(token)),
+            }
+        ),
+        current.revision,
+    )
+    restored = effective_settings(settings)
+    assert restored.main_bot_token_value == token
+    assert restored.managed_main_bot_enabled is True
+
+
+def test_a_restored_main_bot_stays_off_until_the_owner_turns_it_on(settings):
+    token = "55555:" + "r" * 24
+    settings.main_bot_token = SecretStr("33333:" + "m" * 24)
+    catalog(settings)
+    backend = for_settings(settings)
+    backend.db.settings.insert_one(
+        {
+            "_id": BOTS_ROW,
+            "document": {
+                "avoid_temporary_copies": True,
+                "main_bot": {"credential": token, "enabled": True},
+                "allowed_users": [{"id": 42, "name": "Ann"}],
+            },
+        }
+    )
+    value = candidate(settings)
+    backend.db.settings.delete_one({"_id": BOTS_ROW})
+    prepare_activation(settings, value)
+    _apply(settings)
+    restored = effective_settings(settings)
+    assert restored.main_bot_token_value == token
+    assert restored.managed_main_bot_enabled is False
+    saved = backend.db.settings.find_one({"_id": "bot-preferences"})
+    assert saved is not None
+    assert saved["allowed_users"] == [{"id": 42, "name": "Ann"}]
+    assert saved["avoid_temporary_copies"] is True
+    assert backend.db.settings.find_one({"_id": BOTS_ROW}) is None
+    # An earlier version still opens the restored drive.
+    assert set(saved["document"]) == {"folder_path", "site_url", "encrypt"}
+    connections = backend.db.settings.find_one({"_id": "telegram"})
+    assert connections is not None and "main_bot" not in connections["document"]
 
 
 def test_applied_settings_keep_newer_connections_and_never_reinstall_catalog(settings):

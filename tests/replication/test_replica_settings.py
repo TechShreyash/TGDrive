@@ -20,15 +20,18 @@ from tgdrive.replication.replica_activation import (
     _restored_settings,
 )
 from tgdrive.replication.replica_settings import (
+    bots_row,
     collect_credentials,
     credentials_from_snapshot,
     validate_recovery_settings,
 )
 from tgdrive.settings.managed_settings import (
     ManagedDocument,
+    ManagedMainBot,
     apply_document,
     initial_clients,
     save_document,
+    settings_row,
 )
 from tgdrive.settings.performance_preferences import (
     PerformancePreferences,
@@ -123,6 +126,46 @@ def test_saved_authentication_changes_credentials_and_old_capsules_remain_valid(
     assert current["bot_tokens"] == ["765432:" + "z" * 24]
     row = {"_id": "telegram", "document": json.loads(document.private_bytes())}
     assert credentials_from_snapshot(configured, {"settings": [row]}) == current
+
+
+def test_backups_carry_the_environment_main_bot_and_allowed_users(tmp_path):
+    configured = settings(tmp_path)
+    token = "765432:" + "m" * 30
+    configured.main_bot_token = SecretStr(token)
+    configured.telegram_admin_ids_csv = "42,43"
+    assert bots_row(configured, [])["document"] == {
+        "avoid_temporary_copies": False,
+        "main_bot": {"credential": token, "enabled": True},
+        "allowed_users": [{"id": 42, "name": None}, {"id": 43, "name": None}],
+    }
+
+    # Saved values win, also when the owner removed everyone.
+    main_bot = {"credential": "876543:" + "s" * 30, "enabled": False}
+    document = json.loads(
+        ManagedDocument(
+            revision=3,
+            api_id=configured.api_id,
+            api_hash=configured.api_hash,
+            clients=initial_clients(configured),
+            main_bot=ManagedMainBot.model_validate(main_bot),
+        ).private_bytes()
+    )
+    preferences = {"allowed_users": [], "avoid_temporary_copies": True}
+    rows = [
+        settings_row("telegram", document),
+        settings_row("bot-preferences", preferences),
+    ]
+    assert bots_row(configured, rows)["document"] == preferences | {
+        "main_bot": main_bot
+    }
+    # Version 2.3 refuses these fields in the credentials.
+    credentials = credentials_from_snapshot(configured, {"settings": rows})
+    assert "main_bot" not in credentials["managed_document"]
+    assert set(credentials["preferences"]["bot-preferences.json"]) == {
+        "folder_path",
+        "site_url",
+        "encrypt",
+    }
 
 
 def test_captured_recovery_policies_ignore_later_live_policy_changes(
@@ -253,6 +296,23 @@ def test_settings_snapshot_keeps_labels_and_preferences_without_account_sessions
         credentials["preferences"]["performance-preferences.json"]["timezone"] == "UTC"
     )
     assert credentials["preferences"]["bot-preferences.json"]["encrypt"] is False
+    # A list that was never saved must not become a saved empty list on restore.
+    rows = list(mongo_backend.db.settings.find({}))
+    assert "allowed_users" not in bots_row(configured, rows)["document"]
+    earlier = copy.deepcopy(credentials)
+    earlier["preferences"]["bot-preferences.json"] = {
+        "folder_path": None,
+        "site_url": None,
+        "encrypt": True,
+    }
+    validate_recovery_settings(earlier)
+    users = [{"id": 7, "name": "Asha"}]
+    mongo_backend.db.settings.replace_one(
+        {"_id": "bot-preferences"},
+        {"_id": "bot-preferences", "document": {"allowed_users": users}},
+    )
+    rows = list(mongo_backend.db.settings.find({}))
+    assert bots_row(configured, rows)["document"]["allowed_users"] == users
     assert "mongodb_backup_key" not in credentials
     assert "mongodb_uri" not in credentials and "DATA_DIR" not in credentials
 
@@ -290,6 +350,7 @@ def test_credentials_collector_validates_private_policy_files(
         "invalid-value",
         "coerced-api",
         "coerced-enabled",
+        "coerced-main-bot",
     ],
 )
 def test_imported_settings_are_complete_allowlisted_and_strongly_typed(
@@ -309,6 +370,11 @@ def test_imported_settings_are_complete_allowlisted_and_strongly_typed(
         value["preferences"]["bot-preferences.json"] = {"encrypt": "yes"}
     elif damage == "coerced-api":
         value["managed_document"]["api_id"] = True
+    elif damage == "coerced-main-bot":
+        value["managed_document"]["main_bot"] = {
+            "credential": "765432:" + "m" * 30,
+            "enabled": 1,
+        }
     else:
         value["managed_document"]["clients"][0]["enabled"] = "yes"
     with pytest.raises(ValueError):

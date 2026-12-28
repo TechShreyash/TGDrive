@@ -28,6 +28,7 @@ from pymongo.errors import PyMongoError
 from tgdrive.core.config import Settings
 from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
 from tgdrive.recovery.stopping import check_stop, file_sha256
+from tgdrive.replication.replica_settings import BOTS_ROW
 from tgdrive.replication.replica_state import (
     PrivateRecoveryFileTooLarge,
     atomic_private,
@@ -42,12 +43,17 @@ from tgdrive.replication.restore_switch import (
     load_rows,
     pending_restore,
 )
+from tgdrive.settings.bot_settings import BotUploadPreferences
 from tgdrive.settings.managed_settings import (
+    SETTINGS_BESIDE,
     ManagedClient,
     ManagedDocument,
+    ManagedMainBot,
     SettingsProblem,
     credential_id,
     read_document,
+    saved_value,
+    settings_row,
 )
 from tgdrive.storage.capacity import (
     measure_capacity,
@@ -203,6 +209,19 @@ def _document(credentials, revision):
     )
 
 
+def _restored_main_bot(settings, bots):
+    """The restored Main Bot, or this server's own, turned off.
+
+    The original drive may still run with the same bot. Only one of them should
+    import its files, so the owner decides when to turn it on here.
+    """
+    if saved := bots.get("main_bot"):
+        return ManagedMainBot(credential=saved["credential"], enabled=False)
+    if settings.main_bot_token_value:
+        return ManagedMainBot(credential=settings.main_bot_token, enabled=False)
+    return None
+
+
 def _checked_settings(settings, catalog, credentials, document=None, *, revision=1):
     restoring = document is None
     if document is None:
@@ -225,19 +244,23 @@ def _checked_settings(settings, catalog, credentials, document=None, *, revision
             "STRING_SESSIONS": ",".join(
                 row.credential.get_secret_value() for row in rows if row.kind == "user"
             ),
-            "managed_revision": document.revision if document is not None else 0,
+            "managed_revision": document.revision,
             "managed_client_ids": tuple(row.id for row in rows),
             "managed_client_labels": tuple(row.label for row in rows),
         }
     )
+    main_bot = document.main_bot
     if restoring:
-        value.update(
-            SESSION_SECRET=credentials["session_secret"],
-            MAIN_BOT_TOKEN=None,  # nosec B106 # None clears the credential.
-        )
+        value["SESSION_SECRET"] = credentials["session_secret"]
+        main_bot = _restored_main_bot(settings, {})
         for filename, policy in credentials["preferences"].items():
             if filename == "performance-preferences.json":
                 value.update({name.upper(): item for name, item in policy.items()})
+    if main_bot is not None:
+        value.update(
+            MAIN_BOT_TOKEN=main_bot.credential,
+            managed_main_bot_enabled=main_bot.enabled,
+        )
     # Init values outrank managed/environment sources. This applies every Settings
     # validator and prevents model_copy from smuggling unvalidated credentials.
     return Settings(_env_file=None, **value)
@@ -874,7 +897,7 @@ def _check_unchanged(backend, value, before, session):
         )
     digest = (
         hashlib.sha256(
-            ManagedDocument.model_validate(saved["document"]).private_bytes()
+            ManagedDocument.model_validate(saved_value(saved)).private_bytes()
         ).hexdigest()
         if saved
         else None
@@ -890,18 +913,20 @@ def _restored_settings(settings, value, rows):
     credentials = value["candidate"]["credentials"]
     desired = _document(credentials, value["settings_revision"] + 1)
     result = {row["_id"]: row for row in rows}
-    result["telegram"] = {
-        "_id": "telegram",
-        "revision": desired.revision,
-        "document": json.loads(desired.private_bytes()),
-    }
+    bots = result.pop(BOTS_ROW, {}).get("document", {})
+    # Saved, so MAIN_BOT_TOKEN cannot start the bot at a later restart either.
+    desired.main_bot = _restored_main_bot(settings, bots)
+    result["telegram"] = settings_row(
+        "telegram", json.loads(desired.private_bytes()), revision=desired.revision
+    )
     for filename, policy in credentials["preferences"].items():
         identity = filename.removesuffix(".json")
+        if identity == "bot-preferences":
+            beside = {key: bots[key] for key in SETTINGS_BESIDE if key in bots}
+            beside.pop("main_bot", None)
+            policy = BotUploadPreferences.model_validate(policy | beside).model_dump()
         # Keep the other fields of the row, such as the real number of transfers.
-        result[identity] = result.get(identity, {}) | {
-            "_id": identity,
-            "document": policy,
-        }
+        result[identity] = result.get(identity, {}) | settings_row(identity, policy)
     document = dict(result.get("bootstrap", {}).get("document", {}))
     document.update(
         {

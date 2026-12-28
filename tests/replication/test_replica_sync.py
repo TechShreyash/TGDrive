@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from pydantic import SecretStr
 
 from tests.replication._replica_helpers import (
     BACKUP,
@@ -933,6 +934,22 @@ async def test_configure_refuses_destination_with_foreign_pinned_checkpoint(tmp_
         assert replica.journal.get("config") == before
         assert remote.pins[BACKUP] == 700
         assert not [call for call in remote.calls if call[0] in {"copy", "publish"}]
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_the_main_bot_is_refused_as_the_backup_bot(tmp_path):
+    from tgdrive.settings.managed_settings import SettingsProblem
+
+    settings, store, remote, replica, _config = setup(tmp_path)
+    try:
+        settings.main_bot_token = SecretStr(TOKEN)
+        remote.calls.clear()
+        with pytest.raises(SettingsProblem, match="Main Bot") as refused:
+            await replica.configure(BACKUP, TOKEN.split(":")[0] + ":" + "n" * 30, True)
+        assert refused.value.code == "REPLICA_SAME_BOT"
+        assert remote.calls == []
     finally:
         await dispose(replica, store)
 
