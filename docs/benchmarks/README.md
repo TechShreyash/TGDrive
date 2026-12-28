@@ -26,132 +26,132 @@ This part is written by `python -m scripts.benchmark report` from the files in
 
 | Run | Date | Revision | Hardware | Cores | Memory MiB | Accounts | Files in the drive | Load from |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| App limited to 1 CPU, 1 GB, restart | 2026-12-28 | dev 3eba6c37 | App limited to 1 CPU, 1 GB, MongoDB on the same server | 1 | 1024 | 11 | 50 | the same server |
-| App limited to 1 CPU, 1 GB | 2026-12-28 | dev 3eba6c37 | App limited to 1 CPU, 1 GB, MongoDB on the same server | 1 | 1024 | 11 | 50 | the same server |
-| App limited to 1 CPU, 512 MB, restart | 2026-12-28 | dev 3eba6c37 | App limited to 1 CPU, 512 MB, MongoDB on the same server | 1 | 512 | 11 | 50 | the same server |
-| App limited to 1 CPU, 512 MB | 2026-12-28 | dev 3eba6c37 | App limited to 1 CPU, 512 MB, MongoDB on the same server | 1 | 512 | 11 | 50 | the same server |
-| 2 vCPU, 4 GB, restart | 2026-12-28 | dev 3eba6c37 | 2 vCPU, 4 GB, MongoDB on the same server | 2 | 2048 | 11 | 50 | the same server |
-| 2 vCPU, 4 GB | 2026-12-28 | dev 3eba6c37 | 2 vCPU, 4 GB, MongoDB on the same server | 2 | 2048 | 11 | 50 | the same server |
+| App limited to 1 CPU, 1 GB, restart | 2026-12-28 | dev 15bd0a4c | App limited to 1 CPU, 1 GB, MongoDB on the same server | 1 | 1024 | 11 | 95 | the same server |
+| App limited to 1 CPU, 1 GB | 2026-12-28 | dev 15bd0a4c | App limited to 1 CPU, 1 GB, MongoDB on the same server | 1 | 1024 | 11 | 95 | the same server |
+| App limited to 1 CPU, 512 MB, restart | 2026-12-28 | dev 15bd0a4c | App limited to 1 CPU, 512 MB, MongoDB on the same server | 1 | 512 | 11 | 95 | the same server |
+| App limited to 1 CPU, 512 MB | 2026-12-28 | dev 15bd0a4c | App limited to 1 CPU, 512 MB, MongoDB on the same server | 1 | 512 | 11 | 95 | the same server |
+| 2 vCPU, 4 GB, restart | 2026-12-28 | dev 15bd0a4c | 2 vCPU, 4 GB, MongoDB on the same server | 2 | 2048 | 11 | 95 | the same server |
+| 2 vCPU, 4 GB | 2026-12-28 | dev 15bd0a4c | 2 vCPU, 4 GB, MongoDB on the same server | 2 | 2048 | 11 | 95 | the same server |
 
 ### People browsing
 
 | Run | Load | Requests | p50 ms | p95 ms | p99 ms | Requests/s | Errors | CPU % | Memory MiB | Ping p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| App limited to 1 CPU, 1 GB | 25 people | 608 | 2.5 | 8.9 | 12.6 | 38.7 | 0 | 19.3 | 131 | 1.7 |
-| App limited to 1 CPU, 1 GB | 100 people | 2492 | 2.9 | 11.8 | 19.1 | 155.8 | 0 | 33 | 132 | 2.9 |
-| App limited to 1 CPU, 1 GB | 300 people | 6707 | 45.4 | 167.9 | 235.8 | 418.8 | 0 | 95.2 | 139 | 62.3 |
-| App limited to 1 CPU, 512 MB | 25 people | 601 | 2.5 | 11.6 | 15.4 | 38.2 | 0 | 20.2 | 133 | 1.2 |
-| App limited to 1 CPU, 512 MB | 100 people | 2428 | 3.2 | 18.6 | 30.6 | 152.4 | 0 | 36.8 | 134 | 8.8 |
-| App limited to 1 CPU, 512 MB | 300 people | 6381 | 75.6 | 276.1 | 363 | 397.4 | 0 | 95.3 | 143 | 88.3 |
-| 2 vCPU, 4 GB | 25 people | 586 | 2.5 | 7.8 | 28.4 | 36.9 | 0 | 9.5 | 125 | 1.4 |
-| 2 vCPU, 4 GB | 100 people | 2436 | 2.9 | 10.3 | 16.7 | 152.9 | 0 | 16 | 127 | 2.7 |
-| 2 vCPU, 4 GB | 300 people | 6683 | 41 | 180.6 | 264.2 | 418 | 0 | 46.4 | 138 | 64.1 |
+| App limited to 1 CPU, 1 GB | 25 people | 598 | 2.4 | 5.8 | 9.1 | 37.7 | 0 | 17.8 | 129 | 1.6 |
+| App limited to 1 CPU, 1 GB | 100 people | 2452 | 2.8 | 9.3 | 16.3 | 154.5 | 0 | 29.8 | 130 | 2.1 |
+| App limited to 1 CPU, 1 GB | 300 people | 6822 | 35.5 | 189.6 | 288.1 | 425.8 | 0 | 92.1 | 139 | 42.6 |
+| App limited to 1 CPU, 512 MB | 25 people | 611 | 2.5 | 8.2 | 11.4 | 38.4 | 0 | 19.5 | 130 | 1.4 |
+| App limited to 1 CPU, 512 MB | 100 people | 2481 | 3 | 14 | 31.4 | 155.7 | 0 | 32.5 | 131 | 4 |
+| App limited to 1 CPU, 512 MB | 300 people | 6544 | 57.3 | 226.7 | 356.4 | 408.2 | 0 | 94.1 | 139 | 70.7 |
+| 2 vCPU, 4 GB | 25 people | 620 | 2.4 | 4.9 | 7.1 | 39.1 | 0 | 7.9 | 157 | 1.2 |
+| 2 vCPU, 4 GB | 100 people | 2439 | 2.8 | 7.3 | 11.9 | 152.9 | 0 | 13.6 | 158 | 2 |
+| 2 vCPU, 4 GB | 300 people | 7044 | 16.8 | 101.6 | 171.5 | 442.1 | 0 | 43 | 165 | 31.4 |
 
 ### Drive pages
 
 | Run | Load | Requests | p50 ms | p95 ms | p99 ms | Errors |
 | --- | --- | --- | --- | --- | --- | --- |
-| App limited to 1 CPU, 1 GB | first page of the top folder | 20 | 2.3 | 2.3 | 2.5 | 0 |
-| App limited to 1 CPU, 1 GB | first page of a folder with 12 items | 20 | 2.4 | 3.1 | 4.2 | 0 |
-| App limited to 1 CPU, 1 GB | same folder by size | 20 | 2.4 | 2.4 | 2.4 | 0 |
+| App limited to 1 CPU, 1 GB | first page of the top folder | 20 | 2.4 | 2.5 | 2.5 | 0 |
+| App limited to 1 CPU, 1 GB | first page of a folder with 12 items | 20 | 2.4 | 2.4 | 2.6 | 0 |
+| App limited to 1 CPU, 1 GB | same folder by size | 20 | 2.4 | 2.5 | 2.5 | 0 |
 | App limited to 1 CPU, 1 GB | search for a common word | 20 | 1.5 | 1.6 | 1.6 | 0 |
-| App limited to 1 CPU, 1 GB | search for a rare word | 20 | 1.5 | 1.5 | 1.5 | 0 |
-| App limited to 1 CPU, 1 GB | recent files | 20 | 4.1 | 7.6 | 7.6 | 0 |
-| App limited to 1 CPU, 1 GB | status | 20 | 1.1 | 1.1 | 1.4 | 0 |
-| App limited to 1 CPU, 512 MB | first page of the top folder | 20 | 2.3 | 2.4 | 2.4 | 0 |
-| App limited to 1 CPU, 512 MB | first page of a folder with 12 items | 20 | 2.4 | 2.4 | 2.5 | 0 |
+| App limited to 1 CPU, 1 GB | search for a rare word | 20 | 1.5 | 1.5 | 1.6 | 0 |
+| App limited to 1 CPU, 1 GB | recent files | 20 | 4.1 | 4.3 | 4.7 | 0 |
+| App limited to 1 CPU, 1 GB | status | 20 | 1.1 | 1.2 | 1.3 | 0 |
+| App limited to 1 CPU, 512 MB | first page of the top folder | 20 | 2.4 | 2.4 | 2.4 | 0 |
+| App limited to 1 CPU, 512 MB | first page of a folder with 12 items | 20 | 2.4 | 2.9 | 3 | 0 |
 | App limited to 1 CPU, 512 MB | same folder by size | 20 | 2.4 | 2.4 | 2.5 | 0 |
 | App limited to 1 CPU, 512 MB | search for a common word | 20 | 1.5 | 1.5 | 1.6 | 0 |
-| App limited to 1 CPU, 512 MB | search for a rare word | 20 | 1.5 | 1.5 | 1.5 | 0 |
-| App limited to 1 CPU, 512 MB | recent files | 20 | 3.3 | 4.2 | 4.5 | 0 |
-| App limited to 1 CPU, 512 MB | status | 20 | 1.1 | 1.1 | 1.2 | 0 |
-| 2 vCPU, 4 GB | first page of the top folder | 20 | 2.3 | 2.3 | 2.4 | 0 |
-| 2 vCPU, 4 GB | first page of a folder with 12 items | 20 | 2.4 | 2.4 | 2.4 | 0 |
-| 2 vCPU, 4 GB | same folder by size | 20 | 2.4 | 2.4 | 2.5 | 0 |
+| App limited to 1 CPU, 512 MB | search for a rare word | 20 | 1.5 | 1.5 | 1.6 | 0 |
+| App limited to 1 CPU, 512 MB | recent files | 20 | 4.1 | 4.3 | 4.6 | 0 |
+| App limited to 1 CPU, 512 MB | status | 20 | 1.1 | 1.2 | 1.2 | 0 |
+| 2 vCPU, 4 GB | first page of the top folder | 20 | 2.5 | 2.5 | 2.5 | 0 |
+| 2 vCPU, 4 GB | first page of a folder with 12 items | 20 | 2.4 | 2.5 | 2.5 | 0 |
+| 2 vCPU, 4 GB | same folder by size | 20 | 2.4 | 2.7 | 3.4 | 0 |
 | 2 vCPU, 4 GB | search for a common word | 20 | 1.5 | 1.6 | 1.7 | 0 |
-| 2 vCPU, 4 GB | search for a rare word | 20 | 1.5 | 1.5 | 1.5 | 0 |
-| 2 vCPU, 4 GB | recent files | 20 | 3.3 | 3.8 | 5.1 | 0 |
-| 2 vCPU, 4 GB | status | 20 | 1.1 | 1.2 | 1.2 | 0 |
+| 2 vCPU, 4 GB | search for a rare word | 20 | 1.5 | 1.6 | 1.6 | 0 |
+| 2 vCPU, 4 GB | recent files | 20 | 4.2 | 4.5 | 4.6 | 0 |
+| 2 vCPU, 4 GB | status | 20 | 1.2 | 1.2 | 1.3 | 0 |
 
 ### Changes
 
 | Run | Load | Requests | p50 ms | p95 ms | p99 ms | Errors |
 | --- | --- | --- | --- | --- | --- | --- |
-| App limited to 1 CPU, 1 GB | create a folder | 20 | 5.6 | 8.5 | 13.2 | 0 |
-| App limited to 1 CPU, 1 GB | rename a folder | 20 | 6.3 | 7.3 | 9.8 | 0 |
-| App limited to 1 CPU, 1 GB | trash a folder | 20 | 7.9 | 11.6 | 12.8 | 0 |
-| App limited to 1 CPU, 1 GB | restore a folder | 20 | 9.1 | 11.6 | 11.7 | 0 |
-| App limited to 1 CPU, 512 MB | create a folder | 20 | 5.8 | 7 | 7.2 | 0 |
-| App limited to 1 CPU, 512 MB | rename a folder | 20 | 6.3 | 7.6 | 7.7 | 0 |
-| App limited to 1 CPU, 512 MB | trash a folder | 20 | 7.9 | 9.6 | 10.5 | 0 |
-| App limited to 1 CPU, 512 MB | restore a folder | 20 | 9.2 | 10.5 | 10.6 | 0 |
-| 2 vCPU, 4 GB | create a folder | 20 | 5.3 | 7.8 | 7.8 | 0 |
-| 2 vCPU, 4 GB | rename a folder | 20 | 5.8 | 9.5 | 10.8 | 0 |
-| 2 vCPU, 4 GB | trash a folder | 20 | 7.6 | 10.2 | 11.7 | 0 |
-| 2 vCPU, 4 GB | restore a folder | 20 | 8.7 | 11.9 | 12.9 | 0 |
+| App limited to 1 CPU, 1 GB | create a folder | 20 | 5.8 | 7.1 | 8 | 0 |
+| App limited to 1 CPU, 1 GB | rename a folder | 20 | 6.3 | 8.2 | 11.3 | 0 |
+| App limited to 1 CPU, 1 GB | trash a folder | 20 | 8 | 9.4 | 9.9 | 0 |
+| App limited to 1 CPU, 1 GB | restore a folder | 20 | 9.1 | 11.1 | 13.9 | 0 |
+| App limited to 1 CPU, 512 MB | create a folder | 20 | 6 | 7.7 | 8.4 | 0 |
+| App limited to 1 CPU, 512 MB | rename a folder | 20 | 6.3 | 7.6 | 8.1 | 0 |
+| App limited to 1 CPU, 512 MB | trash a folder | 20 | 7.9 | 9.2 | 9.3 | 0 |
+| App limited to 1 CPU, 512 MB | restore a folder | 20 | 9.2 | 14 | 14.6 | 0 |
+| 2 vCPU, 4 GB | create a folder | 20 | 5.8 | 9 | 9.4 | 0 |
+| 2 vCPU, 4 GB | rename a folder | 20 | 6.4 | 7.9 | 8.8 | 0 |
+| 2 vCPU, 4 GB | trash a folder | 20 | 8 | 9.4 | 10.8 | 0 |
+| 2 vCPU, 4 GB | restore a folder | 20 | 9.2 | 12.4 | 15.9 | 0 |
 
 ### Small uploads
 
 | Run | Load | Accepted s | Saved s | Files/min | Lost | Twice | Wrong checksums | Errors | CPU % | Memory MiB | Ping p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| App limited to 1 CPU, 1 GB | 100 files of 100 KiB | 4.5 | 47.9 | 125 | 0 | 0 | 0 | 0 | 94.4 | 148 | 4.3 |
-| App limited to 1 CPU, 512 MB | 100 files of 100 KiB | 5.9 | 48 | 125 | 0 | 0 | 0 | 0 | 97.9 | 152 | 9.5 |
-| 2 vCPU, 4 GB | 100 files of 100 KiB | 3.1 | 47.8 | 126 | 0 | 0 | 0 | 0 | 45.1 | 148 | 2.1 |
+| App limited to 1 CPU, 1 GB | 100 files of 100 KiB | 3.2 | 47.6 | 126 | 0 | 0 | 0 | 0 | 84.8 | 148 | 2.5 |
+| App limited to 1 CPU, 512 MB | 100 files of 100 KiB | 4.6 | 48 | 125 | 0 | 0 | 0 | 0 | 92.4 | 149 | 5.5 |
+| 2 vCPU, 4 GB | 100 files of 100 KiB | 1.8 | 47.5 | 126 | 0 | 0 | 0 | 0 | 38 | 180 | 1.3 |
 
 ### Large upload
 
 | Run | Load | To the server Mbps | Then to Telegram s | Whole way Mbps | CPU % | Memory MiB | Ping p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| App limited to 1 CPU, 1 GB | 1024 MiB | 403.9 | 67.3 | 97 | 27.9 | 603 | 2.2 |
-| App limited to 1 CPU, 512 MB | 1024 MiB | 394.6 | 67.6 | 96.1 | 29.1 | 375 | 2.1 |
-| 2 vCPU, 4 GB | 1024 MiB | 452.4 | 66.3 | 100.7 | 12.6 | 691 | 2 |
+| App limited to 1 CPU, 1 GB | 1024 MiB | 418.2 | 24 | 192.8 | 70.5 | 549 | 3.2 |
+| App limited to 1 CPU, 512 MB | 1024 MiB | 401.1 | 22.5 | 195.5 | 73.4 | 347 | 3.4 |
+| 2 vCPU, 4 GB | 1024 MiB | 407.7 | 22.5 | 197.2 | 36.8 | 594 | 3.1 |
 
 ### Large download
 
 | Run | Load | First byte ms | Mbps | Checksum | CPU % | Memory MiB | Ping p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| App limited to 1 CPU, 1 GB | 1024 MiB, cold | 135.3 | 700.8 | equal | 99.3 | 805 | 32.9 |
-| App limited to 1 CPU, 1 GB | 1024 MiB, warm | 33.6 | 1224.4 | equal | 99.3 | 977 | 44.9 |
-| App limited to 1 CPU, 512 MB | 1024 MiB, cold | 125.2 | 652.1 | equal | 95.9 | 512 | 15 |
-| App limited to 1 CPU, 512 MB | 1024 MiB, warm | 17.6 | 866.5 | equal | 91.5 | 512 | 20.1 |
-| 2 vCPU, 4 GB | 1024 MiB, cold | 98.7 | 769.8 | equal | 56.2 | 900 | 13.6 |
-| 2 vCPU, 4 GB | 1024 MiB, warm | 171.7 | 1492.7 | equal | 55.9 | 1406 | 8.7 |
+| App limited to 1 CPU, 1 GB | 1024 MiB, cold | 398 | 879.2 | equal | 99.4 | 879 | 33 |
+| App limited to 1 CPU, 1 GB | 1024 MiB, warm | 31 | 1273.8 | equal | 97.5 | 993 | 42 |
+| App limited to 1 CPU, 512 MB | 1024 MiB, cold | 377.2 | 685.7 | equal | 82.9 | 511 | 12.4 |
+| App limited to 1 CPU, 512 MB | 1024 MiB, warm | 21.2 | 963.6 | equal | 90.8 | 512 | 20.6 |
+| 2 vCPU, 4 GB | 1024 MiB, cold | 331 | 933.8 | equal | 58.5 | 981 | 17.5 |
+| 2 vCPU, 4 GB | 1024 MiB, warm | 59.5 | 1625.6 | equal | 59.5 | 1251 | 7.5 |
 
 ### Seeking, first byte
 
 | Run | Load | Requests | p50 ms | p95 ms | p99 ms | Errors |
 | --- | --- | --- | --- | --- | --- | --- |
-| App limited to 1 CPU, 1 GB | cold cache | 20 | 5.2 | 53.2 | 212.4 | 0 |
-| App limited to 1 CPU, 1 GB | warm cache | 20 | 1.7 | 6.6 | 11.7 | 0 |
-| App limited to 1 CPU, 512 MB | cold cache | 20 | 5.2 | 52.3 | 63.5 | 0 |
-| App limited to 1 CPU, 512 MB | warm cache | 20 | 3.1 | 13.2 | 15.5 | 0 |
-| 2 vCPU, 4 GB | cold cache | 20 | 5.8 | 84.4 | 96.3 | 0 |
-| 2 vCPU, 4 GB | warm cache | 20 | 1.9 | 4.1 | 5.1 | 0 |
+| App limited to 1 CPU, 1 GB | cold cache | 20 | 55.6 | 65.8 | 87.4 | 0 |
+| App limited to 1 CPU, 1 GB | warm cache | 20 | 1.8 | 4.1 | 5.2 | 0 |
+| App limited to 1 CPU, 512 MB | cold cache | 20 | 57.1 | 66.3 | 67.9 | 0 |
+| App limited to 1 CPU, 512 MB | warm cache | 20 | 3.3 | 4.5 | 21.1 | 0 |
+| 2 vCPU, 4 GB | cold cache | 20 | 54.3 | 61.8 | 61.9 | 0 |
+| 2 vCPU, 4 GB | warm cache | 20 | 1.9 | 5 | 59.5 | 0 |
 
 ### Viewers
 
 | Run | Load | Requests | p50 ms | p95 ms | p99 ms | Stalls | Stalled s | Total Mbps | Errors | CPU % | Memory MiB | Ping p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| App limited to 1 CPU, 1 GB | 10 at 6 Mbps | 40 | 4.5 | 49.2 | 58.3 | 0 | 0 | 87.4 | 0 | 98.1 | 1024 | 1.9 |
-| App limited to 1 CPU, 1 GB | 40 at 6 Mbps | 160 | 48.2 | 234.4 | 326.8 | 0 | 0 | 340.2 | 0 | 40 | 1023 | 5.4 |
-| App limited to 1 CPU, 1 GB | 120 at 6 Mbps | 480 | 201.5 | 405.1 | 468.1 | 0 | 0 | 974.1 | 0 | 93.2 | 1024 | 14.9 |
-| App limited to 1 CPU, 1 GB | 200 at 6 Mbps | 605 | 603.5 | 757.5 | 779.2 | 200 | 411.4 | 1177.5 | 0 | 99.2 | 1023 | 11.8 |
-| App limited to 1 CPU, 512 MB | 10 at 6 Mbps | 40 | 4.8 | 73.6 | 105.9 | 0 | 0 | 89 | 0 | 76 | 511 | 1.1 |
-| App limited to 1 CPU, 512 MB | 40 at 6 Mbps | 160 | 24.9 | 95.2 | 127 | 0 | 0 | 350.7 | 0 | 43.4 | 512 | 2.6 |
-| App limited to 1 CPU, 512 MB | 120 at 6 Mbps | 410 | 354 | 1005.2 | 1068 | 120 | 110.4 | 853 | 0 | 85.2 | 512 | 6.2 |
-| App limited to 1 CPU, 512 MB | 200 at 6 Mbps | 433 | 1292.9 | 1484 | 1497.3 | 201 | 1443.2 | 810.5 | 0 | 68 | 512 | 4.9 |
-| 2 vCPU, 4 GB | 10 at 6 Mbps | 40 | 2.2 | 75.7 | 146.4 | 0 | 0 | 88.6 | 0 | 57.3 | 1516 | 1.4 |
-| 2 vCPU, 4 GB | 40 at 6 Mbps | 160 | 4.6 | 27.5 | 66.4 | 0 | 0 | 354.8 | 0 | 12.7 | 1561 | 2.2 |
-| 2 vCPU, 4 GB | 120 at 6 Mbps | 480 | 73.2 | 186.5 | 204.5 | 0 | 0 | 1027.8 | 0 | 30.7 | 1561 | 5.3 |
-| 2 vCPU, 4 GB | 200 at 6 Mbps | 647 | 189.7 | 814.3 | 1000.2 | 182 | 280.5 | 1353.4 | 0 | 48.2 | 1398 | 7.4 |
+| App limited to 1 CPU, 1 GB | 10 at 6 Mbps | 40 | 5.3 | 142.8 | 248.9 | 0 | 0 | 88.2 | 0 | 98.8 | 584 | 1.9 |
+| App limited to 1 CPU, 1 GB | 40 at 6 Mbps | 160 | 86.2 | 463.2 | 527.3 | 0 | 0 | 343.6 | 0 | 68.5 | 816 | 20.2 |
+| App limited to 1 CPU, 1 GB | 120 at 6 Mbps | 482 | 356.4 | 742.3 | 827.4 | 75 | 20.9 | 967.3 | 0 | 92.7 | 945 | 25 |
+| App limited to 1 CPU, 1 GB | 200 at 6 Mbps | 601 | 597.3 | 1259.9 | 1399.1 | 306 | 569.4 | 1084.4 | 0 | 81.6 | 919 | 13 |
+| App limited to 1 CPU, 512 MB | 10 at 6 Mbps | 40 | 4.8 | 62.3 | 68.2 | 0 | 0 | 88.5 | 0 | 79.5 | 445 | 2 |
+| App limited to 1 CPU, 512 MB | 40 at 6 Mbps | 160 | 75.8 | 225.9 | 274.6 | 0 | 0 | 345.1 | 0 | 72.4 | 511 | 7.4 |
+| App limited to 1 CPU, 512 MB | 120 at 6 Mbps | 360 | 623.3 | 1172.1 | 1320.2 | 120 | 420.6 | 673.5 | 0 | 92.7 | 512 | 12.3 |
+| App limited to 1 CPU, 512 MB | 200 at 6 Mbps | 408 | 1302.5 | 1767 | 1832.4 | 206 | 1819 | 718 | 0 | 68.4 | 512 | 3.7 |
+| 2 vCPU, 4 GB | 10 at 6 Mbps | 40 | 2.4 | 54.3 | 59.3 | 0 | 0 | 88.6 | 0 | 51.8 | 746 | 1.9 |
+| 2 vCPU, 4 GB | 40 at 6 Mbps | 161 | 14.9 | 346.9 | 395.7 | 0 | 0 | 350.7 | 0 | 28.7 | 1061 | 7.8 |
+| 2 vCPU, 4 GB | 120 at 6 Mbps | 480 | 215 | 411.6 | 498.7 | 0 | 0 | 965.6 | 0 | 54.7 | 1121 | 13.6 |
+| 2 vCPU, 4 GB | 200 at 6 Mbps | 667 | 446.7 | 961.7 | 1012.9 | 249 | 200.5 | 1332.1 | 0 | 44.2 | 1198 | 10.5 |
 
 ### Restart during uploads
 
 | Run | Load | Ready again s | Lost | Twice | Wrong checksums | Errors |
 | --- | --- | --- | --- | --- | --- | --- |
-| App limited to 1 CPU, 1 GB, restart | 100 accepted files, 5 saved before | 6.6 | 0 | 0 | 0 | 0 |
-| App limited to 1 CPU, 512 MB, restart | 100 accepted files, 9 saved before | 6.5 | 0 | 0 | 0 | 0 |
-| 2 vCPU, 4 GB, restart | 100 accepted files, 9 saved before | 6.4 | 0 | 0 | 0 | 0 |
+| App limited to 1 CPU, 1 GB, restart | 100 accepted files, 8 saved before | 6 | 0 | 0 | 0 | 0 |
+| App limited to 1 CPU, 512 MB, restart | 100 accepted files, 5 saved before | 6.5 | 0 | 0 | 0 | 0 |
+| 2 vCPU, 4 GB, restart | 100 accepted files, 6 saved before | 5.9 | 0 | 0 | 0 | 0 |
 
 <!-- results:end -->
 
@@ -310,15 +310,15 @@ Cells with “not measured” are open.
 
 | Bots | Whole upload Mbps | Cold download Mbps | Cold seek p95 ms | Stalls with 40 viewers |
 | --- | --- | --- | --- | --- |
-| 1 | not measured | not measured | not measured | not measured |
-| 2 | not measured | not measured | not measured | not measured |
-| 10 | not measured | not measured | not measured | not measured |
+| 1 | 97.0 | 145.5 | 81.6 | 49 |
+| 2 | 143.5 | 261.6 | 64.7 | 31 |
+| 10 | 183.0 | 686.1 | 73.2 | 0 |
 
 **MongoDB on the same server or in another region.** Run `people,catalog,changes` twice.
 
 | MongoDB | Listing p95 ms | Search p95 ms | Change p95 ms | 100 people p95 ms |
 | --- | --- | --- | --- | --- |
-| Same server | not measured | not measured | not measured | not measured |
+| Same server | 2.5 | 1.6 | 12.4 | 7.3 |
 | Atlas, other region | not measured | not measured | not measured | not measured |
 
 **Version 2.2 and 2.3.** The suite uses the API of version 2.3. For 2.2, measure the same

@@ -105,7 +105,8 @@ folder**, 70 ms to moving a file and 110 ms to storing a small one.
 [How to check it](performance-tuning.md#database-distance).
 
 Any other MongoDB must be a **[replica set](reference.md#terms-used-here)**, not a
-standalone container.
+standalone container. Start its container with `--ulimit nofile=64000:64000`: Docker often
+allows only 1,024 open files, and MongoDB stops when it needs more.
 
 ### MongoDB on the same server
 

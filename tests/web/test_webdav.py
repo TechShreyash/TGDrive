@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
+import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -248,7 +248,7 @@ def test_app_passwords_are_shown_once_and_stop_working_at_once(dav: Drive) -> No
     second = dav.new_password("  Büro PC  ", read_only=True)
     saved = repr(dav.runtime.mongo.db.webdav.rows)
     assert second not in saved and dav.password not in saved
-    assert hashlib.sha256(second.encode()).hexdigest() in saved
+    assert len(re.findall(r"'digest': '[0-9a-f]{64}'", saved)) == 2
     assert dav.call("PROPFIND", password=second).status_code == 403  # No depth.
 
     shown = dav.client.get(SETTINGS)

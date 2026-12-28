@@ -229,8 +229,9 @@ def assert_rendered_pdf_page(page: Any, filename: str, number: int):
 def assert_pdf_header_layout(page: Any, dialog: Any) -> None:
     expect(dialog.locator(".preview-header")).to_have_count(1)
     toolbar = dialog.locator(".pdf-toolbar")
-    expect(toolbar).to_have_count(1)
-    assert toolbar.evaluate("element=>Boolean(element.closest('.preview-header'))")
+    # Search with the outline, and zoom. Both belong to the one header.
+    expect(toolbar).to_have_count(2)
+    expect(dialog.locator(".preview-header .pdf-toolbar")).to_have_count(2)
     layout = dialog.evaluate("""element => {
       const header=element.querySelector('.preview-header').getBoundingClientRect();
       const scroll=element.querySelector('.pdf-scroll').getBoundingClientRect();
@@ -241,11 +242,11 @@ def assert_pdf_header_layout(page: Any, dialog: Any) -> None:
     max_height = 120 if page.viewport_size["width"] <= 720 else 72
     assert layout["headerHeight"] <= max_height, "Preview controls must stay compact"
     assert abs(layout["scrollTop"] - layout["headerBottom"]) <= 1, (
-        "PDF viewport must start below the one header, without a second toolbar"
+        "PDF viewport must start below the one header, without another bar"
     )
     if page.viewport_size["width"] > 720:
         header = dialog.locator(".preview-header").bounding_box()
-        for name in ("Zoom in", "Zoom Out", "PDF View Options"):
+        for name in ("Find in PDF", "Zoom in", "Zoom Out", "PDF View Options"):
             control = toolbar.get_by_role("button", name=name, exact=True)
             expect(control).to_be_visible()
             bounds = control.bounding_box()

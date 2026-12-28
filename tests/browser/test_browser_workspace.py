@@ -126,7 +126,7 @@ def test_admin_navigation_separates_categories_preserves_drafts_and_supports_key
         page.get_by_role("heading", name="Settings", exact=True, level=1)
     ).to_be_visible()
     expect(sections.get_by_role("link")).to_have_text(
-        ["Cache", "Transfer limits", "Bot imports", "Timezone"]
+        ["Cache", "Transfer limits", "Bot imports", "WebDAV", "Timezone"]
     )
     expect(
         page.get_by_role("heading", name="Cache and preloading", exact=True)

@@ -58,6 +58,10 @@ class AppPassword:
 
 
 def _digest(password: str) -> str:
+    """One fast hash is enough: these passwords are random and cannot be guessed.
+
+    A slow hash protects passwords that people choose, and would delay every request.
+    """
     return hashlib.sha256(password.encode("utf-8", "surrogatepass")).hexdigest()
 
 
