@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import pytest
 
@@ -127,6 +127,7 @@ def test_viewer_recovers_from_telegram_and_connection_failures(
         server.control("/telegram/" + outcome, method="POST")
 
     context = None
+    answers: list[str] = []
     url, _ = shared_folder(server, owner)
     # From here on nothing may reach the server's cache, or no read would fail.
     telegram("busy")
@@ -137,6 +138,12 @@ def test_viewer_recovers_from_telegram_and_connection_failures(
     else:
         page = owner
         page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    page.on(
+        "response",
+        lambda response: answers.append(
+            f"{response.status} {urlsplit(response.url).path}"
+        ),
+    )
     row = page.get_by_role("button", name=viewer.file, exact=True)
     expect(row).to_be_visible()
 
@@ -192,6 +199,11 @@ def test_viewer_recovers_from_telegram_and_connection_failures(
             expect(retry).to_have_count(0, timeout=PLAYER_WAIT_MS)
             dialog.get_by_role("button", name="Close Preview", exact=True).click()
             expect(page.locator("dialog.file-preview")).to_have_count(0)
+    except AssertionError as error:
+        # The trace covers only the owner's page.
+        page.screenshot(path=ARTIFACTS / f"viewer-failed-{kind}-{role}.png")
+        error.add_note("Last answers: " + ", ".join(answers[-20:]))
+        raise
     finally:
         telegram("ok")
         if context is not None:

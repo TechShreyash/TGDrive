@@ -161,6 +161,10 @@ def test_playback_report_from_a_share_link_leaves_out_private_details(
         page.get_by_role("button", name="multitrack.mkv", exact=True).dblclick()
         page.wait_for_function("()=>document.querySelector('movi-player')?.duration>4")
         player = page.locator("movi-player")
+        # A player that is still opening takes a failure back once it is ready.
+        expect(page.locator(".advanced-video")).to_have_attribute(
+            "data-phase", "ready", timeout=30000
+        )
         # The report also carries the last failure, so make the player report one.
         player.evaluate("el => el.dispatchEvent(new Event('error'))")
         expect(page.get_by_role("alert")).to_contain_text("The video could not play")
@@ -394,7 +398,9 @@ def test_unsupported_original_has_a_report_and_original_download(server, desktop
     assert "codec is unsupported" in report and name not in report
     page.keyboard.press("Escape")
     with page.expect_download() as result:
-        page.get_by_role("link", name="Download Original", exact=True).click()
+        page.locator(".advanced-state").get_by_role(
+            "link", name="Download Original", exact=True
+        ).click()
     assert (
         Path(result.value.path()).read_bytes()
         == (ROOT / "tests/fixtures" / name).read_bytes()

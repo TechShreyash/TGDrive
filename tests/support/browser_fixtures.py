@@ -160,7 +160,9 @@ def preview_dialog(page: Any):
     expect(
         dialog.get_by_role("button", name="Close Preview", exact=True)
     ).to_be_visible()
-    download = dialog.get_by_role("link", name="Download Original", exact=True)
+    # A message about a video can offer the same download a second time.
+    download = dialog.locator(".preview-download")
+    expect(download).to_have_accessible_name("Download Original")
     expect(download).to_be_visible()
     # The entrance transform temporarily shrinks the full-window dialog.
     expect(dialog).to_have_css("transform", "none")
