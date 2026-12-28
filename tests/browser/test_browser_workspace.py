@@ -133,7 +133,7 @@ def test_admin_navigation_separates_categories_preserves_drafts_and_supports_key
     ).to_be_visible()
     preload = page.get_by_role("switch", name=PRELOAD)
     expect(preload).to_be_checked()
-    preload.click()
+    preload.locator("xpath=ancestor::label").click()
     expect(preload).not_to_be_checked()
     expect(page.get_by_label("Timezone", exact=True)).not_to_be_visible()
     navigate("Timezone")

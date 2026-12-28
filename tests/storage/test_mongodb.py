@@ -2543,6 +2543,37 @@ def test_large_folder_totals_follow_while_other_changes_go_on(
     assert store.statistics()["trashed_files"] == 40 + 10
 
 
+def test_copies_share_messages_and_live_on_without_their_original(store, backend):
+    from tgdrive.storage.catalog_schema import recount_totals
+
+    large = path(store.create_folder("/", "Large"))
+    with store.metadata_batch():
+        for number in range(600):
+            store.add_file(large, f"{number:03}.txt", number + 1, 3)
+        for number in range(200):
+            store.create_folder(large, f"Folder {number}")
+    root = large[1:]
+    [first] = store.add_copies("first-copy-job-1", [root], "root", limit=1000)
+    assert store.add_copies("other-copy-job-1", [root], "root", limit=800) is None
+    [second] = store.add_copies("second-copy-job", [root], "root")
+    after = None
+    for _ in range(2):  # Repeated, as after a restart.
+        while (
+            page := store.add_copied_page("second-copy-job", root, after, [root])
+        ).after is not None:
+            after = page.after
+        after = None
+    store.set_trashed(large, True)
+    intent = store.begin_deletion(large)
+    store.finish_deletion(intent["id"])
+    for copied in (first, second):
+        shown = store.list_page(path(copied), limit=500)
+        assert shown["total"] == 800
+    assert backend.db.nodes.count_documents({"message_id": 600}) == 2
+    assert store.statistics()["files"] == 1200
+    assert store.statistics() == recount_totals(backend)
+
+
 def test_a_large_deletion_is_hidden_at_once_and_valid_at_every_step(
     store, backend, monkeypatch
 ):

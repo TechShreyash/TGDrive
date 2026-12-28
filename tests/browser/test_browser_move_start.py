@@ -49,6 +49,51 @@ def test_move_waits_for_a_typed_folder_name_to_be_created_or_cancelled(server, d
     expect(move).to_be_enabled()
 
 
+def test_copy_beside_the_original_and_into_another_folder(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="資料", exact=True).dblclick()
+    page.get_by_label("Actions for résumé #1.txt", exact=True).click()
+    page.screenshot(path=ARTIFACTS / "copy-menu.png")
+    page.get_by_role("button", name="Copy", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Copy “résumé #1.txt”")
+    expect(dialog.get_by_label("If a name already exists")).to_have_count(0)
+    expect(dialog.get_by_text("already here")).to_have_count(0)
+    copy = dialog.get_by_role("button", name="Copy Here", exact=True)
+    expect(copy).to_be_enabled()
+    page.screenshot(path=ARTIFACTS / "copy-dialog.png")
+    copy.click()
+    expect(dialog).to_have_count(0)
+    expect(
+        page.get_by_text("Copied “résumé #1.txt” to “資料”.", exact=True)
+    ).to_be_visible()
+    for name in ("résumé #1.txt", "résumé #1 (1).txt"):
+        expect(page.get_by_role("button", name=name, exact=True)).to_be_visible()
+
+    page.get_by_role("button", name="Select", exact=True).click()
+    for name in ("résumé #1.txt", "résumé #1 (1).txt"):
+        page.get_by_role("checkbox", name=f"Select {name}", exact=True).check()
+    page.set_viewport_size({"width": 360, "height": 740})
+    trash = page.get_by_role("button", name="Trash", exact=True)
+    expect(trash).to_be_in_viewport(ratio=1)
+    expect(page.get_by_role("button", name="Copy", exact=True)).to_be_in_viewport(
+        ratio=1
+    )
+    page.screenshot(path=ARTIFACTS / "copy-selection-phone.png")
+    page.set_viewport_size({"width": 1440, "height": 960})
+    page.get_by_role("button", name="Copy", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Copy 2 items")
+    dialog.get_by_role("button", name="Up to My Files").click()
+    dialog.get_by_role("button", name="Copy Here", exact=True).click()
+    expect(
+        page.get_by_text("Copied 2 items to “My Files”.", exact=True)
+    ).to_be_visible()
+    page.goto(server.url)
+    expect(
+        page.get_by_role("button", name="résumé #1 (1).txt", exact=True)
+    ).to_be_visible()
+
+
 def test_move_shows_canonical_path_from_all_views(server, desktop):
     _, page = desktop
     login(page, server.url)

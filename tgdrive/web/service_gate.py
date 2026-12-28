@@ -14,6 +14,7 @@ from contextlib import (
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from tgdrive.core import heap
 from tgdrive.observability.traffic import FILE_STREAM_ROUTES
 from tgdrive.webdav.paths import is_webdav
 
@@ -88,6 +89,7 @@ class ServiceGate:
 
         async def run() -> None:
             async with services:
+                heap.settle()
                 self.starting = False
                 await closing.wait()
 

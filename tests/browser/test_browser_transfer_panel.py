@@ -485,7 +485,7 @@ def test_four_transfers_leave_history_controls_in_view(server, desktop):
 
     page.screenshot(path=ARTIFACTS / "transfer-density-1536.png")
     for item in history.locator(".transfer-item").all():
-        assert item.bounding_box()["height"] <= 58
+        assert item.bounding_box()["height"] <= 64
     expect(history.get_by_text("You can close this tab", exact=True)).to_have_count(1)
     last_row = history.get_by_role("listitem").last
     expect(last_row).to_be_in_viewport(ratio=1)

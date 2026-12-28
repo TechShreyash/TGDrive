@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { Button, Paper, TextInput } from "@mantine/core";
+import { Button, TextInput } from "@mantine/core";
 import { Pencil, UserRound, Users, X } from "lucide-react";
 import {
     api,
@@ -9,6 +9,7 @@ import {
 } from "../../shared/api";
 import { ErrorNotice, Modal } from "../../shared/components";
 import { parseUserId, userLabel } from "./allowedUsers";
+import { SettingRow, SettingsCard } from "./SettingsCard";
 
 export default function AllowedUsers({
     settings,
@@ -80,35 +81,26 @@ export default function AllowedUsers({
         if (done) identityField.current?.focus();
     };
     return (
-        <Paper
-            component="section"
+        <SettingsCard
             id="allowed-users"
-            className="settings-section preference-section"
-            aria-labelledby="allowed-users-heading"
+            region
+            title="Allowed users"
+            icon={Users}
+            description="Only these people can send files to your bot."
         >
-            <div className="preference-heading" data-hue="teal">
-                <Users size={18} aria-hidden="true" />
-                <div>
-                    <h2 id="allowed-users-heading">Allowed users</h2>
-                    <p className="settings-help">
-                        Only these people can send files to your bot. Changes
-                        apply to their next message.
-                    </p>
-                </div>
-            </div>
             {users === null ? (
-                <p className="settings-help">
+                <p className="settings-empty">
                     Telegram user IDs and nicknames are hidden in the public
                     demo.
                 </p>
             ) : (
                 <>
                     {users.length > 0 ? (
-                        <ul className="allowed-user-list">
+                        <ul className="settings-list">
                             {users.map((user) => (
                                 <li key={user.id}>
                                     <UserRound size={18} aria-hidden="true" />
-                                    <span className="allowed-user-name">
+                                    <span className="settings-list-text">
                                         <strong>{userLabel(user)}</strong>
                                         {user.name && <span>{user.id}</span>}
                                     </span>
@@ -145,90 +137,98 @@ export default function AllowedUsers({
                             ))}
                         </ul>
                     ) : (
-                        <p className="allowed-user-empty">
+                        <p className="settings-empty">
                             <strong>No one can send files yet.</strong> Send
-                            your bot any message. It replies with your Telegram
-                            user ID, which you can add here.
+                            your bot a message to get your own user ID, then add
+                            it here.
                         </p>
                     )}
                     {!settings.allowed_users_saved && users.length > 0 && (
-                        <p className="settings-help">
+                        <p>
                             This list comes from <code>TELEGRAM_ADMIN_IDS</code>
                             . After your first change here, TGDrive uses the
                             list on this page instead.
                         </p>
                     )}
-                    <form
-                        className="allowed-user-form"
-                        aria-label={
-                            editing ? "Edit nickname" : "Add an allowed user"
-                        }
-                        noValidate
-                        onSubmit={(event) => void submit(event)}
-                    >
-                        <TextInput
-                            ref={identityField}
-                            label="Telegram user ID"
-                            inputMode="numeric"
-                            autoComplete="off"
-                            value={identity}
-                            // Disabling a focused field would drop its focus.
-                            readOnly={busy || editing !== null}
-                            disabled={demoMode}
-                            error={
-                                identityError && (
-                                    <span role="alert">{identityError}</span>
-                                )
-                            }
-                            onChange={(event) => {
-                                setIdentity(event.currentTarget.value);
-                                setIdentityError("");
-                                setNotice("");
-                            }}
-                        />
-                        <TextInput
-                            ref={nameField}
-                            label="Nickname (optional)"
-                            autoComplete="off"
-                            maxLength={64}
-                            value={name}
-                            readOnly={busy}
-                            disabled={demoMode}
-                            onChange={(event) => {
-                                setName(event.currentTarget.value);
-                                setNotice("");
-                            }}
-                        />
-                        <div className="upload-settings-actions">
-                            <Button
-                                type="submit"
-                                className="secondary-button"
-                                disabled={demoMode || busy}
-                            >
-                                {editing ? "Save nickname" : "Add user"}
-                            </Button>
-                            {editing && (
-                                <Button
-                                    variant="subtle"
-                                    className="text-button"
-                                    disabled={busy}
-                                    onClick={reset}
-                                >
-                                    Cancel
-                                </Button>
-                            )}
-                        </div>
-                    </form>
-                    {users.length > 0 && (
-                        <p className="settings-help">
-                            To find someone’s ID, ask them to send the bot a
-                            message. It replies with their ID.
-                        </p>
-                    )}
                 </>
             )}
+            <form
+                className="settings-form"
+                aria-label={editing ? "Edit nickname" : "Add an allowed user"}
+                noValidate
+                onSubmit={(event) => void submit(event)}
+            >
+                <SettingRow
+                    label="Telegram user ID"
+                    labelFor="allowed-user-id"
+                    description="The bot replies with this number when they send it a message."
+                >
+                    <TextInput
+                        ref={identityField}
+                        id="allowed-user-id"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        value={identity}
+                        // Disabling a focused field would drop its focus.
+                        readOnly={busy || editing !== null}
+                        disabled={demoMode}
+                        error={
+                            identityError && (
+                                <span role="alert">{identityError}</span>
+                            )
+                        }
+                        onChange={(event) => {
+                            setIdentity(event.currentTarget.value);
+                            setIdentityError("");
+                            setNotice("");
+                        }}
+                    />
+                </SettingRow>
+                <SettingRow
+                    label="Nickname (optional)"
+                    labelFor="allowed-user-name"
+                >
+                    <TextInput
+                        ref={nameField}
+                        id="allowed-user-name"
+                        autoComplete="off"
+                        maxLength={64}
+                        value={name}
+                        readOnly={busy}
+                        disabled={demoMode}
+                        onChange={(event) => {
+                            setName(event.currentTarget.value);
+                            setNotice("");
+                        }}
+                    />
+                </SettingRow>
+                <div className="settings-form-actions">
+                    {editing && (
+                        <Button
+                            variant="subtle"
+                            className="text-button"
+                            disabled={busy}
+                            onClick={reset}
+                        >
+                            Cancel
+                        </Button>
+                    )}
+                    <Button
+                        type="submit"
+                        variant="default"
+                        className="secondary-button"
+                        disabled={demoMode || busy}
+                    >
+                        {editing ? "Save nickname" : "Add user"}
+                    </Button>
+                </div>
+            </form>
             {!removing && <ErrorNotice message={error} />}
-            {notice && <p role="status">{notice}</p>}
+            {notice && (
+                <p className="settings-saved" role="status">
+                    {notice}
+                </p>
+            )}
             {removing && (
                 <Modal
                     title={`Remove ${userLabel(removing)}?`}
@@ -274,6 +274,6 @@ export default function AllowedUsers({
                     </div>
                 </Modal>
             )}
-        </Paper>
+        </SettingsCard>
     );
 }

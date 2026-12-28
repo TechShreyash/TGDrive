@@ -15,6 +15,7 @@ type Creation = {
     folder_upload?: FolderUploadMetadata;
     client_request_id: string;
     replaces_upload_id?: string;
+    modified_at?: string;
 };
 
 /** A server that stops, and then continues its receipts or has lost them. */
@@ -254,6 +255,17 @@ afterEach(async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+});
+
+describe("the date of a file", () => {
+    it.each([
+        [Date.UTC(2020, 2, 13, 12), "2020-03-13T12:00:00.000Z"],
+        [Number.MAX_SAFE_INTEGER, undefined],
+    ])("goes to the server with the upload: %s", async (lastModified, sent) => {
+        const file = new File(["abcdefgh"], "sample.bin", { lastModified });
+        const { server } = await interruptedUpload(file);
+        expect(server.created[0]?.modified_at).toBe(sent);
+    });
 });
 
 describe("a server restart that keeps the received bytes", () => {

@@ -92,7 +92,9 @@ _PUBLISHED = re.compile(
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _LINK = re.compile(r"\]\(\s*<?([^\s)>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 _REFERENCE = re.compile(r"^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?")
-_HEADING = re.compile(r"^ {0,3}#{1,6}\s+(.*?)\s*#*\s*$")
+_HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
+_INDEX = "**On this page"
+_INDEX_LINK = re.compile(r"\[([^\]]+)\]\(#([^)]+)\)")
 
 
 class _GuideHTML(HTMLParser):
@@ -141,16 +143,22 @@ def _retrieve_html(path: Path) -> _GuideHTML:
 
 
 @cache
-def _anchors(path: Path) -> set[str]:
+def _headings(path: Path) -> list[tuple[int, str, str]]:
+    """Level, text and GitHub anchor of each heading."""
     slugs = Counter()
-    anchors = _retrieve_html(path).anchors.copy()
+    headings = []
     for line in _guide_lines(path):
         if heading := _HEADING.match(line):
-            slug = re.sub(r"[^\w -]", "", heading[1].lower()).replace(" ", "-")
+            slug = re.sub(r"[^\w -]", "", heading[2].lower()).replace(" ", "-")
             suffix = f"-{slugs[slug]}" if slugs[slug] else ""
-            anchors.add(slug + suffix)
+            headings.append((len(heading[1]), heading[2], slug + suffix))
             slugs[slug] += 1
-    return anchors
+    return headings
+
+
+@cache
+def _anchors(path: Path) -> set[str]:
+    return _retrieve_html(path).anchors | {anchor for _, _, anchor in _headings(path)}
 
 
 def _links(guide: Path) -> Iterator[str]:
@@ -193,6 +201,72 @@ def test_shipped_guide_links_resolve(guide: Path) -> None:
 @pytest.mark.parametrize("link", _RETAINED_LINKS)
 def test_retained_guide_links_resolve(link: str) -> None:
     assert not _broken_links(_ROOT / "README.md", (link,)), link
+
+
+_PAGES = [
+    path
+    for path in _GUIDES
+    if path == _ROOT / "docs/benchmarks/README.md"
+    or path.parent in (_ROOT / "docs", _ROOT / "docs/guides")
+    or path == _ROOT / "README.md"
+]
+
+
+def _index_problems(page: Path) -> list[str]:
+    """What is wrong with the list of sections at the top of a page."""
+    headings = _headings(page)
+    sections = [heading for heading in headings if heading[0] == 2]
+    lines = page.read_text(encoding="utf-8").splitlines()
+    if len(sections) <= 3 and (len(lines) <= 80 or not sections):
+        return []
+    top = "\n".join(lines).split("\n## ", 1)[0]
+    _, found, rest = top.partition("\n" + _INDEX)
+    if not found:
+        return ["it has no index"]
+    # The index ends at the first paragraph after its links.
+    links: list[tuple[str, str]] = []
+    for block in rest.split("\n\n"):
+        if links or (block.strip(":* \n") and not _INDEX_LINK.search(block)):
+            break
+        links = _INDEX_LINK.findall(block)
+    known = [(text, anchor) for _, text, anchor in headings]
+    problems = [f"no section is called {link}" for link in links if link not in known]
+    problems += [
+        f"{text!r} is missing"
+        for _, text, anchor in sections
+        if (text, anchor) not in links
+    ]
+    if not problems and links != [heading for heading in known if heading in links]:
+        problems.append("its order differs from the page")
+    return problems
+
+
+@pytest.mark.parametrize("page", _PAGES, ids=lambda path: str(path.relative_to(_ROOT)))
+def test_long_page_lists_its_sections_at_the_top(page: Path) -> None:
+    problems = _index_problems(page)
+    assert not problems, f"Index of {page.relative_to(_ROOT)}: {problems}"
+
+
+def test_index_check_finds_missing_and_renamed_sections(tmp_path: Path) -> None:
+    body = "".join(f"\n## Part {number}\n\nText\n" for number in range(1, 5))
+    links = [f"[Part {number}](#part-{number})" for number in range(1, 5)]
+
+    def problems(name: str, index: str) -> list[str]:
+        page = tmp_path / f"{name}.md"
+        page.write_text(f"# Title\n\nText\n\n{index}{body}", encoding="utf-8")
+        return _index_problems(page)
+
+    assert problems("none", "") == ["it has no index"]
+    assert problems("line", f"**On this page:** {' · '.join(links)}\n") == []
+    assert problems("list", "**On this page**\n\n- " + "\n- ".join(links) + "\n") == []
+    assert problems("short", f"**On this page:** {' · '.join(links[:3])}\n") == [
+        "'Part 4' is missing"
+    ]
+    renamed = [*links[:3], "[Old name](#part-4)"]
+    assert len(problems("renamed", f"**On this page:** {' · '.join(renamed)}\n")) == 2
+    assert problems("order", f"**On this page:** {' · '.join(links[::-1])}\n") == [
+        "its order differs from the page"
+    ]
 
 
 def _published_links() -> set[str]:

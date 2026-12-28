@@ -132,7 +132,7 @@ def measure_processor(halt: threading.Event) -> list[Report]:
             combined,
             f"One core can handle {format_value(combined, 'MiB/s')} of uploads. "
             + (
-                f"TGDrive may use {cores:g} cores."
+                f"TGDrive may use {cores:g} {'core' if cores == 1 else 'cores'}."
                 if cores
                 else "The number of usable cores is unknown."
             ),

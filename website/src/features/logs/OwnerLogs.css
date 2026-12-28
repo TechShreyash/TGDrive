@@ -1,18 +1,30 @@
-/* One framed list per day. Status, event and time keep their own columns. */
+/* One line per event on the full page. Title, area and time keep their columns. */
 .owner-logs {
-    max-width: 1080px;
     min-width: 0;
+    --logs-control: 40px;
 }
 
 .owner-logs-toolbar {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 170px 160px auto auto;
-    align-items: end;
+    grid-template-columns: minmax(200px, 1fr) auto 164px 164px var(
+            --logs-control
+        );
+    align-items: center;
     gap: 12px;
-    padding: 14px 16px 16px;
-    background: var(--surface-subtle);
-    border: 1px solid var(--line);
-    border-radius: 14px;
+}
+
+.owner-logs .owner-logs-toolbar :is(input, select) {
+    height: var(--logs-control);
+    min-height: var(--logs-control);
+    padding-block: 0;
+    border-color: transparent;
+    border-radius: 12px;
+    background: var(--search);
+    font-size: 14px;
+}
+
+.owner-logs .owner-logs-toolbar :is(input, select):hover:not(:focus) {
+    border-color: var(--line);
 }
 
 /* Preserve the leading icon space even under the shared input padding rule. */
@@ -21,201 +33,211 @@
 }
 
 .owner-logs-refresh {
-    min-height: 42px;
+    width: var(--logs-control);
+    height: var(--logs-control);
+    color: var(--muted);
 }
 
-.owner-logs-problems {
-    display: flex;
-    align-items: center;
-    min-height: 42px;
-    padding-inline: 4px;
-}
-
-.owner-logs-problems .mantine-Checkbox-label {
+.owner-logs-refresh:hover:not(:disabled) {
+    background: var(--hover);
     color: var(--ink);
-    font-weight: 500;
 }
 
-.owner-logs-summary,
-.owner-logs-summary > div {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 2px 12px;
+.owner-logs-toolbar + .error-notice {
+    margin-top: 16px;
+}
+
+/* The count shares the line of the first day. */
+.owner-logs-body {
+    position: relative;
+    margin-top: 16px;
 }
 
 .owner-logs-summary {
-    justify-content: space-between;
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
     min-height: 32px;
-    margin-top: 12px;
-    padding-inline: 2px;
     color: var(--muted);
     font-size: 13px;
+    font-variant-numeric: tabular-nums;
 }
 
-.owner-logs-summary [role="status"] {
-    color: var(--ink);
-    font-weight: 600;
-}
-
-.owner-logs-timeline {
-    list-style: none;
+.owner-logs-timeline,
+.owner-logs-repeats {
+    margin: 0;
     padding: 0;
-    margin: 0 0 16px;
+    list-style: none;
 }
 
 .owner-logs-day {
-    margin: 14px 2px 8px;
+    display: flex;
+    align-items: center;
+    min-height: 32px;
+    margin: 0 12px 4px;
     font-size: 14px;
-    font-weight: 650;
-    color: var(--ink);
+    font-weight: 600;
 }
 
+.owner-logs-timeline > li + li > .owner-logs-day {
+    margin-top: 20px;
+}
+
+/* An event */
 .owner-logs-row {
+    border-radius: 12px;
+}
+
+.owner-logs-head {
+    position: relative;
     display: grid;
-    grid-template-columns: 104px minmax(0, 1fr) auto auto;
+    grid-template-columns: 16px minmax(0, 1fr) 120px minmax(92px, auto) 16px;
     align-items: start;
-    gap: 0 14px;
-    padding: 12px 12px 12px 16px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-top-width: 0;
+    gap: 0 12px;
+    padding: 9px 12px;
+    border-radius: 12px;
+    font-size: 13px;
+    line-height: 22px;
 }
 
-.owner-logs-day + .owner-logs-row {
-    border-top-width: 1px;
-    border-start-start-radius: 14px;
-    border-start-end-radius: 14px;
+.owner-logs-toggle {
+    position: absolute;
+    inset: 0;
+    padding: 0;
+    border-radius: inherit;
 }
 
-.owner-logs-timeline > li:last-child .owner-logs-row,
-.owner-logs-timeline > li:has(+ li .owner-logs-day) .owner-logs-row {
-    border-end-start-radius: 14px;
-    border-end-end-radius: 14px;
+.owner-logs-toggle:focus-visible {
+    outline-offset: -2px;
 }
 
 @media (hover: hover) {
-    .owner-logs-row:hover {
+    .owner-logs-head:hover {
         background: var(--surface-subtle);
     }
 }
 
-.owner-logs-outcome {
-    --tone: var(--muted);
-    --tone-soft: var(--hover);
-    display: inline-flex;
-    align-items: center;
-    justify-self: start;
-    gap: 5px;
-    padding: 2px 9px 2px 7px;
-    color: var(--tone);
-    background: var(--tone-soft);
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 650;
-    line-height: 18px;
-    white-space: nowrap;
+.owner-logs-row:has(> .owner-logs-head > [aria-expanded="true"]) {
+    margin-block: 8px;
+    background: var(--surface-subtle);
+}
+
+.owner-logs-outcome,
+.owner-logs-chevron {
+    height: 22px;
+    color: var(--icon);
 }
 
 .owner-logs-row[data-outcome="Failed"] .owner-logs-outcome {
-    --tone: var(--danger-soft-ink);
-    --tone-soft: var(--danger-soft);
+    color: var(--danger);
 }
 
 .owner-logs-row[data-outcome="Warning"] .owner-logs-outcome {
-    --tone: var(--warning);
-    --tone-soft: var(--warning-soft);
+    color: var(--warning);
 }
 
-.owner-logs-row[data-outcome="Completed"] .owner-logs-outcome {
-    --tone: var(--success);
-    --tone-soft: var(--success-soft);
+.owner-logs-chevron {
+    grid-area: 1 / -2;
+    opacity: 0.6;
+    transition: transform 140ms ease;
 }
 
-.owner-logs-title {
-    display: block;
-    color: var(--ink);
-    font-size: 15px;
-    font-weight: 600;
-    line-height: 22px;
-    overflow-wrap: anywhere;
+.owner-logs-head:has(> [aria-expanded="true"]) > .owner-logs-chevron {
+    transform: rotate(180deg);
 }
 
-.owner-logs-event p {
-    max-width: 72ch;
-    margin: 2px 0 0;
-    overflow-wrap: anywhere;
-}
-
-.owner-logs-next-step {
-    color: var(--muted);
-}
-
+.owner-logs-main,
 .owner-logs-facts {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 2px 0;
-    margin: 4px 0 0;
+    min-width: 0;
+}
+
+.owner-logs-main {
+    gap: 0 12px;
+}
+
+.owner-logs-title {
+    min-width: 0;
+    font-size: 14px;
+    font-weight: 550;
+    overflow-wrap: anywhere;
+}
+
+.owner-logs-count {
+    align-self: center;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--hover);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+}
+
+.owner-logs-facts {
+    margin: 0;
     padding: 0;
     color: var(--muted);
-    font-size: 13px;
     list-style: none;
 }
 
 .owner-logs-facts li {
+    min-width: 0;
     overflow-wrap: anywhere;
 }
 
-.owner-logs-facts li + li:not(.owner-logs-area + li)::before {
+.owner-logs-facts li + li::before {
     margin-inline: 7px;
     content: "·" / "";
 }
 
-.owner-logs-area {
-    margin-inline-end: 8px;
-    padding: 0 7px;
-    color: var(--ink);
-    background: var(--hover);
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 20px;
+.owner-logs-area,
+.owner-logs-head time {
+    color: var(--muted);
 }
 
-.owner-logs-row time {
-    color: var(--muted);
-    font-size: 13px;
+.owner-logs-head time {
     font-variant-numeric: tabular-nums;
-    line-height: 22px;
     white-space: nowrap;
 }
 
-.owner-logs-toggle svg {
-    transition: transform 0.15s ease;
+.owner-logs-time {
+    text-align: end;
 }
 
-.owner-logs-toggle[aria-expanded="true"] svg {
-    transform: rotate(180deg);
+.owner-logs-problem {
+    grid-column: 2;
+    max-width: 90ch;
+    margin: 0;
+    color: var(--muted);
+    line-height: 20px;
+    overflow-wrap: anywhere;
 }
 
+/* What a row opens */
 .owner-logs-details {
-    grid-column: 2 / -1;
-    margin-top: 10px;
-    padding: 12px 14px;
-    background: var(--surface-subtle);
-    border: 1px solid var(--line-subtle);
-    border-radius: 10px;
+    padding: 2px 12px 14px 40px;
 }
 
-.owner-logs-row:hover .owner-logs-details {
-    background: var(--surface);
+.owner-logs-event-details {
+    display: grid;
+    gap: 14px;
+}
+
+.owner-logs-event-details p {
+    max-width: 90ch;
+    margin: 0;
+    font-size: 13px;
 }
 
 .owner-logs-details dl {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: 10px 16px;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 12px 24px;
     margin: 0;
 }
 
@@ -225,10 +247,15 @@
 }
 
 .owner-logs-details dd {
-    margin: 0;
-    color: var(--ink);
+    margin: 1px 0 0;
     font-size: 13px;
     overflow-wrap: anywhere;
+}
+
+.owner-logs-details dd[data-code] {
+    font-family: ui-monospace, monospace;
+    font-size: 12px;
+    line-height: 20px;
 }
 
 .owner-logs-support {
@@ -236,24 +263,65 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px 12px;
-    margin-top: 12px;
-    padding-top: 12px;
-    border-top: 1px solid var(--line-subtle);
     color: var(--muted);
-    font-size: 13px;
+    font-size: 12px;
+}
+
+.owner-logs-support .mantine-Button-root {
+    padding-inline: 12px;
+}
+
+/* Only a phone leaves facts out of a row. */
+.owner-logs-event-details > .owner-logs-facts {
+    display: none;
+}
+
+/* The single times of equal events */
+.owner-logs-details:has(> .owner-logs-repeats) {
+    padding: 0 0 8px 28px;
+}
+
+.owner-logs-repeats .owner-logs-head {
+    grid-template-columns: minmax(0, 1fr) 16px;
+    padding-block: 6px;
+}
+
+.owner-logs-repeats .owner-logs-head:hover {
+    background: var(--hover);
+}
+
+.owner-logs-repeats .owner-logs-head time {
+    min-width: 92px;
+    color: var(--ink);
+}
+
+.owner-logs-repeats .owner-logs-details {
+    padding: 4px 12px 12px;
+}
+
+/* The end of the list, and a list without events */
+.owner-logs-more {
+    display: block;
+    margin: 16px auto 0;
+}
+
+.owner-logs-oldest {
+    margin: 16px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+    text-align: center;
 }
 
 .owner-logs-empty {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 6px;
-    margin: 12px 0;
-    padding: 40px 20px;
+    gap: 8px;
+    margin: 16px 0;
+    padding: 56px 20px;
+    border-radius: 16px;
+    background: var(--surface-subtle);
     color: var(--muted);
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 14px;
     text-align: center;
 }
 
@@ -263,7 +331,9 @@
 
 @media (max-width: 960px) {
     .owner-logs-toolbar {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) var(
+                --logs-control
+            );
     }
 
     .owner-logs-search {
@@ -272,60 +342,141 @@
 }
 
 @media (max-width: 960px), (pointer: coarse) {
-    .owner-logs
-        .owner-logs-toolbar
-        :is(input.owner-logs-search-input, select.mantine-NativeSelect-input),
-    .owner-logs .mantine-Button-root,
-    .owner-logs-problems .mantine-Checkbox-label {
+    .owner-logs {
+        --logs-control: 44px;
+    }
+
+    .owner-logs-scope.transfer-filters button {
+        min-height: 38px;
+    }
+
+    .owner-logs .mantine-Button-root {
         min-height: 44px;
     }
 
-    .owner-logs-problems .mantine-Checkbox-body,
-    .owner-logs-problems .mantine-Checkbox-label {
-        display: flex;
-        align-items: center;
+    .owner-logs-summary,
+    .owner-logs-day {
+        min-height: 44px;
+    }
+
+    .owner-logs-repeats .owner-logs-head {
+        padding-block: 11px;
     }
 }
 
+/* A phone shows the title first, then area, time and facts. */
 @media (max-width: 720px) {
     .owner-logs-toolbar {
-        gap: 10px;
-        padding: 12px;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--logs-control);
+        gap: 8px;
     }
 
-    .owner-logs-row {
-        grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-areas: "outcome time" "event event" "toggle toggle" "details details";
-        gap: 4px 12px;
-        padding: 12px 12px 4px;
+    .owner-logs-scope {
+        grid-column: 1 / -1;
     }
 
-    .owner-logs-outcome {
-        grid-area: outcome;
+    .owner-logs-day {
+        margin-inline: 4px;
     }
 
-    .owner-logs-event {
-        grid-area: event;
+    .owner-logs-summary {
+        inset-inline-end: 4px;
     }
 
-    .owner-logs-row time {
-        grid-area: time;
+    .owner-logs-row > .owner-logs-head {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 10px;
+        padding: 9px 30px 9px 30px;
     }
 
-    .owner-logs-toggle {
-        grid-area: toggle;
-        justify-self: start;
-        margin-inline-start: -8px;
+    .owner-logs-row > .owner-logs-head :is(.owner-logs-main, ul) {
+        display: contents;
+    }
+
+    .owner-logs-outcome,
+    .owner-logs-row > .owner-logs-head > .owner-logs-chevron {
+        position: absolute;
+        inset-block-start: 9px;
+        inset-inline-start: 4px;
+    }
+
+    .owner-logs-row > .owner-logs-head > .owner-logs-chevron {
+        inset-inline: auto 4px;
+    }
+
+    .owner-logs-title {
+        max-width: 100%;
+    }
+
+    .owner-logs-title:has(+ .owner-logs-count) {
+        max-width: calc(100% - 44px);
+    }
+
+    /* The rest waits in the details, so that a row keeps two lines. */
+    .owner-logs-row > .owner-logs-head .owner-logs-facts li:nth-child(n + 3) {
+        display: none;
+    }
+
+    .owner-logs-event-details > .owner-logs-facts:has(> li:nth-child(3)) {
+        display: flex;
+    }
+
+    /* Starts the second line. */
+    .owner-logs-row > .owner-logs-head::before {
+        order: 1;
+        flex-basis: 100%;
+        content: "";
+    }
+
+    .owner-logs-area {
+        order: 2;
+    }
+
+    .owner-logs-area:empty {
+        display: none;
+    }
+
+    .owner-logs-time {
+        order: 3;
+    }
+
+    .owner-logs-row > .owner-logs-head .owner-logs-facts li {
+        order: 4;
+        color: var(--muted);
+    }
+
+    .owner-logs-row > .owner-logs-head .owner-logs-facts li::before {
+        content: none;
+    }
+
+    .owner-logs-problem {
+        order: 5;
+        flex-basis: 100%;
     }
 
     .owner-logs-details {
-        grid-area: details;
-        margin: 0 0 8px;
+        padding-inline: 30px 12px;
+    }
+
+    .owner-logs-details:has(> .owner-logs-repeats) {
+        padding-inline-start: 18px;
+    }
+
+    .owner-logs-details dl {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+    }
+}
+
+@media (max-width: 380px) {
+    .owner-logs-summary {
+        position: static;
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .owner-logs-toggle svg {
+    .owner-logs-chevron {
         transition: none;
     }
 }

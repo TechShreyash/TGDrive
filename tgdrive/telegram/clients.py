@@ -89,6 +89,8 @@ log = logging.getLogger(__name__)
 
 _DOWNLOAD_REQUEST = 512 * 1024
 _DOWNLOAD_PREFETCH = 4
+# One part never waits longer than this, even while others of its account arrive.
+_DOWNLOAD_PART_SECONDS = 60.0
 STARTUP_TIMEOUT_SECONDS = 45.0
 DISCONNECT_TIMEOUT_SECONDS = 10.0
 # A part may wait this long with no part of the same file being confirmed.
@@ -198,6 +200,7 @@ class Client:
     _download_timeout_floor = 5.0
     _download_reassignment_interval = 1.0
     _download_part_timeout = 0.0
+    _download_part_arrived_at = -math.inf
 
     def __init__(
         self,
@@ -978,6 +981,27 @@ class Client:
                 )
         return message
 
+    async def send_unpublished(
+        self,
+        path: Path,
+        *,
+        size: int,
+        nonce: str,
+        progress: ProgressCallback | None = None,
+    ) -> None:
+        """Upload the start of a file like ``send_staged``, but make no message of it.
+
+        Telegram forgets parts that no message uses, so nothing has to be removed.
+        """
+        with FileWindow(path, 0, size, name="unpublished.bin") as window:
+            await self._upload_parts(
+                window,
+                length=size,
+                file_name="unpublished.bin",
+                progress=progress,
+                nonce=nonce,
+            )
+
     def _unsent_files(self) -> OrderedDict[int, _UnsentFile]:
         return self.__dict__.setdefault("_unsent", OrderedDict())
 
@@ -1451,6 +1475,9 @@ class Client:
         # and the HTTP consumer may legitimately wait much longer.
         timeout = max(self._download_timeout_floor, self._download_part_timeout)
         started = time.monotonic()
+        # Telegram answers the parts of one account in turn, and after about 1 GB it
+        # answers slowly. An account whose other parts arrive is slow, not dead.
+        expires = started + timeout
         deadline = asyncio.timeout(timeout)
         alternative = read_alternative.get()
         interval = self._download_reassignment_interval
@@ -1459,22 +1486,31 @@ class Client:
         reassign = False
 
         def check_progress():
-            nonlocal timer, reassign
-            elapsed = time.monotonic() - started
-            if deadline.expired() or alternative is None:
+            nonlocal timer, reassign, expires
+            now = time.monotonic()
+            if deadline.expired():
                 return
-            if effective_priority(media_priority.get()) in (
-                "demand",
-                "playback",
-            ) and alternative(self, elapsed):
+            if (
+                alternative is not None
+                and effective_priority(media_priority.get()) in ("demand", "playback")
+                and alternative(self, now - started)
+            ):
                 reassign = True
                 deadline.reschedule(loop.time())
-            elif elapsed + interval < timeout:
+                return
+            arrived = min(
+                self._download_part_arrived_at + timeout,
+                started + _DOWNLOAD_PART_SECONDS,
+            )
+            if arrived > expires:
+                expires = arrived
+                deadline.reschedule(loop.time() + expires - now)
+            if now + interval < expires:
                 timer = loop.call_later(interval, check_progress)
 
         try:
             async with deadline:
-                if alternative is not None and interval < timeout:
+                if interval < timeout:
                     timer = loop.call_later(interval, check_progress)
                 part = await anext(iterator, None)
         except TimeoutError:
@@ -1490,7 +1526,7 @@ class Client:
             if timer is not None:
                 timer.cancel()
         if part is not None:
-            now = time.monotonic()
+            now = self._download_part_arrived_at = time.monotonic()
             elapsed = now - started
             if len(part) == _DOWNLOAD_REQUEST:
                 previous = self.download_part_sample

@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 
 SIGNED_IN = "tgdrive.webdav_signed_in"
 _READS = ("OPTIONS", "GET", "HEAD", "PROPFIND")
-_WRITES = ("PUT", "DELETE", "MKCOL", "MOVE", "PROPPATCH", "LOCK", "UNLOCK")
+_WRITES = ("PUT", "DELETE", "MKCOL", "MOVE", "COPY", "PROPPATCH", "LOCK", "UNLOCK")
 # Connections that used a password lately stay usable while the limit on failed
 # sign-ins blocks others at the same address, such as a forgotten old mount.
 _KNOWN_CLIENTS = 1024
@@ -242,9 +242,7 @@ class WebDav:
         if self._writer is None or self._writer.store is not store:
             view = DriveView(store, PendingFiles(manager.registry), empty)
             runtime = self.context.runtime(request)
-            self._writer = DriveWriter(
-                view, manager.uploads, lambda: self._receivers(runtime)
-            )
+            self._writer = DriveWriter(view, manager, lambda: self._receivers(runtime))
         return self._writer.view
 
     def _receivers(self, runtime: Any) -> ResizableSemaphore:
@@ -270,10 +268,6 @@ class WebDav:
                     "MS-Author-Via": "DAV",
                     "Accept-Ranges": "bytes",
                 }
-            )
-        if method == "COPY":
-            raise Refused(
-                501, "TGDrive cannot copy on the server. Download and upload the file."
             )
         if method not in {*_READS, *_WRITES}:
             raise Refused(
@@ -301,6 +295,7 @@ class WebDav:
             "DELETE": self._writer.delete,
             "MKCOL": self._writer.mkcol,
             "MOVE": self._writer.move,
+            "COPY": self._writer.copy,
             "PROPPATCH": self._writer.proppatch,
             "LOCK": self._writer.lock,
             "UNLOCK": self._writer.unlock,

@@ -71,6 +71,18 @@ def geometry(page, name):
     }""")
 
 
+def scroll_to_top(page):
+    """A closing preview may still restore the old position, so check that it stays."""
+    page.locator(".workspace").evaluate("""async element => {
+      const frame = () => new Promise(requestAnimationFrame);
+      for (let still = 0; still < 5; still++) {
+        if (element.scrollTop) still = 0;
+        element.scrollTop = 0;
+        await frame();
+      }
+    }""")
+
+
 def assert_stable(before, after, dimensions=("x", "y", "height")):
     for dimension in dimensions:
         assert abs(before[dimension] - after[dimension]) <= 1, (before, after)
@@ -157,7 +169,7 @@ def test_single_tap_and_selection_keep_file_positions_stable(
                 preview.get_by_role("button", name="Close Preview", exact=True).click()
             # Browsing has no empty checkbox slot. Explicit selection adds its
             # checkbox alongside the icon while preserving all row heights.
-            page.locator(".workspace").evaluate("e => e.scrollTop = 0")
+            scroll_to_top(page)
             before = geometry(page, "sample.json")
             row = page.locator(".file-row").filter(has=target)
             expect(row.locator(".file-icon")).to_be_visible()
@@ -188,7 +200,7 @@ def test_single_tap_and_selection_keep_file_positions_stable(
             expect(page.get_by_text("1 selected", exact=True)).to_be_visible()
             assert_stable(selecting, geometry(page, "sample.json"))
             if layout == "List view":
-                page.locator(".workspace").evaluate("e => e.scrollTop = 0")
+                scroll_to_top(page)
                 page.screenshot(
                     path=ARTIFACTS / f"phone-list-selected-{width}x{height}.png"
                 )

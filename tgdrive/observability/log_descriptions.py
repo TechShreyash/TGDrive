@@ -189,9 +189,9 @@ SYSTEM_OPERATIONS: dict[str, OperationDetails] = {
     SystemOperation.AUTOMATIC_TUNING: OperationDetails(
         "System",
         "Automatic tuning chose the limits for this server.",
-        "See how they change in Performance → Tuning.",
+        "See how they change in Performance → Server.",
         "Automatic tuning could not measure this server.",
-        "TGDrive keeps the last limits. Check Performance → Tuning.",
+        "TGDrive keeps the last limits. Check Performance → Server.",
     ),
     SystemOperation.WORK_CONTINUED: OperationDetails(
         "System",

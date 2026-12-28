@@ -11,7 +11,7 @@ from typing import Any
 
 from tgdrive.core.errors import NotFoundError
 from tgdrive.storage.catalog_common import (
-    LIGHT_NODE_PROJECTION,
+    CHECKSUM_PROJECTION,
     CatalogGraph,
     Chain,
     is_hidden,
@@ -69,14 +69,14 @@ class CatalogNames:
             return NamedPlace(folder)
         if row["name"] != name:
             return NamedPlace(folder, other_spelling=row["name"])
-        return NamedPlace(folder, node_record(row, ""))
+        return NamedPlace(folder, node_record(row, "", checksums=True))
 
     def _child(self, folder: str, name: str) -> dict[str, Any] | None:
         # The database refuses a second item with the name. Very old drives can still
         # have one: then the folder counts, and among files always the same one.
         return self._session.db.nodes.find_one(
             {"parent_id": folder, "name_key": _name_key(name), "trashed": False},
-            LIGHT_NODE_PROJECTION,
+            CHECKSUM_PROJECTION,
             sort=[("kind", -1), ("_id", 1)],
             session=self._session.session,
         )

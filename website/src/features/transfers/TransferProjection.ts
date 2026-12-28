@@ -131,8 +131,8 @@ export function normalizeStage(item: Transfer): NormalizedStage {
             : deriveWorkspaceKind(item);
     const kind: StageKind =
         item.stageKind ??
-        (item.kind === "delete"
-            ? "delete"
+        (item.kind === "delete" || item.kind === "copy"
+            ? item.kind
             : item.kind === "telegram"
               ? "bot_intake"
               : item.kind === "remote"
@@ -1027,6 +1027,14 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
             phase = "Reading PDF from your drive";
         else if (job.phase === "rewriting_pdf" && state === "uploading")
             phase = "Saving PDF password changes";
+    } else if (job.kind === "copy") {
+        if (state === "error") phase = "Copy stopped";
+        else if (state === "completed") phase = "Copied";
+        else if (state === "uploading") {
+            phase = job.status === "queued" ? "Copy is queued" : "Copying";
+            if (job.total)
+                phase += ` · ${job.current.toLocaleString()} of ${job.total.toLocaleString()} files`;
+        }
     } else if (isArchiveTransfer(job)) {
         if (state === "error")
             phase =
@@ -1129,7 +1137,7 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
         previousKind === "torrent" ||
         isArchiveTransfer(job)
             ? {
-                  size: job.total,
+                  size: job.kind === "copy" ? 0 : job.total,
                   ...(job.name ? { name: job.name, batchName: job.name } : {}),
                   ...(job.destination ? { destination: job.destination } : {}),
               }
@@ -1154,8 +1162,9 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
             : job.kind
               ? { kind: job.kind }
               : {}),
-        current: job.current ?? 0,
-        total: job.total ?? 0,
+        // A copy counts files, and these fields are shown as bytes.
+        current: job.kind === "copy" ? 0 : (job.current ?? 0),
+        total: job.kind === "copy" ? 0 : (job.total ?? 0),
         reportedPercentage: job.percentage,
         error: job.error || undefined,
         stage: job.phase,

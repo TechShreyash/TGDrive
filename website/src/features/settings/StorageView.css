@@ -1,101 +1,91 @@
 .storage-page {
-    max-width: 1024px;
-}
-.storage-overview {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "heading actions" "facts facts";
-    align-items: center;
-    gap: 16px 20px;
-    margin-bottom: 12px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+}
+.storage-page > .demo-mode-notice {
+    margin: 0;
 }
 .storage-protection-heading {
-    grid-area: heading;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 14px;
+    min-width: 0;
 }
 .storage-protection-heading h2 {
-    margin: 0 0 4px;
-    font-size: 17px;
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
 }
 .storage-protection-icon {
     display: grid;
     place-items: center;
-    width: 48px;
-    height: 48px;
-    flex: 0 0 48px;
-    color: var(--muted);
-    background: var(--surface-subtle);
+    flex: none;
+    width: 44px;
+    height: 44px;
     border-radius: 12px;
+    background: var(--hover);
+    color: var(--muted);
 }
 .storage-protection-icon[data-state="protected"] {
-    color: var(--success);
     background: var(--success-soft);
+    color: var(--success);
 }
 .storage-protection-icon[data-state="attention"] {
-    color: var(--danger);
     background: var(--danger-soft);
+    color: var(--danger);
 }
-.storage-protection .drive-backup-state {
+.drive-backup-state {
     display: flex;
     align-items: center;
-    gap: 6px;
-    width: fit-content;
-    max-width: 100%;
+    gap: 8px;
     margin: 0;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: var(--surface-subtle);
-    font-size: 12px;
+    color: var(--ink);
+    font-size: 19px;
     font-weight: 600;
-    line-height: 20px;
+    letter-spacing: -0.015em;
+    line-height: 26px;
 }
-.storage-protection .drive-backup-state.connection-ready {
-    background: var(--success-soft);
+.drive-backup-state.connection-ready {
+    color: var(--success);
 }
-.storage-protection .drive-backup-state.danger-text {
-    background: var(--danger-soft);
+.storage-overview-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
 }
+
+/* When: one column for each date or state, without boxes inside the card */
 .storage-overview-facts {
-    grid-area: facts;
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    border: 1px solid var(--line-subtle);
-    border-radius: 12px;
-    background: var(--surface-subtle);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    gap: 14px 24px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line-subtle);
 }
-.storage-overview-facts:has(
-    .storage-independent-state,
-    .storage-backup-schedule
-) {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-}
-.storage-protection .storage-overview-facts > p {
+.storage-overview-facts > p {
     display: grid;
     align-content: start;
-    gap: 3px;
+    gap: 2px;
     min-width: 0;
     margin: 0;
-    padding: 12px 14px;
-}
-.storage-overview-facts > p + p {
-    border-inline-start: 1px solid var(--line-subtle);
 }
 .storage-overview-facts span {
     color: var(--muted);
-    font-size: 12px;
+    font-size: 12.5px;
     line-height: 1.4;
 }
 .storage-overview-facts strong {
     color: var(--ink);
     font-size: 16px;
-    font-weight: 650;
-    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: 1.4;
     overflow-wrap: anywhere;
 }
 .backup-confirmation-date strong {
-    font-variant-numeric: tabular-nums;
     user-select: text;
 }
 .storage-independent-state strong[data-state="protected"] {
@@ -104,84 +94,39 @@
 .storage-independent-state strong[data-state="attention"] {
     color: var(--danger);
 }
-.storage-overview-actions {
-    grid-area: actions;
+.backup-card-footer {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 24px;
 }
-.storage-overview-actions > button {
-    justify-content: center;
-    min-height: 44px;
-    padding-inline: 12px;
-}
-.storage-protection .backup-safety-note {
-    font-size: 13px;
-    margin-bottom: 0;
-}
-.drive-recovery-help {
-    padding-block: 0 24px;
-}
-.drive-recovery-help summary {
-    display: list-item;
-    font-size: 14px;
-    font-weight: 500;
-    padding-block: 8px;
-    cursor: pointer;
-}
-.drive-recovery-help > p {
-    color: var(--muted);
-    max-width: 70ch;
-    font-size: 14px;
-    line-height: 1.65;
-}
-.drive-recovery-help > .inline-link {
+.backup-guide-link {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     padding-inline: 0;
+    font-size: 13px;
 }
-@media (max-width: 620px) {
-    .storage-overview {
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-areas: "heading" "facts" "actions";
-        gap: 12px;
-    }
-    .storage-overview-facts:has(
-        .storage-independent-state,
-        .storage-backup-schedule
-    ) {
-        grid-template-columns: minmax(0, 1fr);
-    }
-    .storage-overview-facts > p + p {
-        border-inline-start: 0;
-        border-block-start: 1px solid var(--line-subtle);
-    }
+.backup-history-note summary {
+    min-height: 32px;
+    align-content: center;
+    cursor: pointer;
+}
+@media (max-width: 720px) {
     .storage-overview-actions {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .storage-overview-actions > button {
         gap: 6px;
+        min-height: 44px;
         padding-inline: 8px;
         font-size: 13px;
         white-space: normal;
     }
-}
-
-.backup-guide-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 44px;
-    margin-inline-end: 20px;
-}
-
-.backup-history-note {
-    margin-block: 16px;
-}
-.backup-history-note summary {
-    cursor: pointer;
-    min-height: 44px;
-    align-content: center;
+    .backup-guide-link,
+    .backup-history-note summary {
+        min-height: 44px;
+    }
 }

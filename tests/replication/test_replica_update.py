@@ -218,7 +218,15 @@ async def test_restore_keeps_every_stored_field(tmp_path):
     configured, store, remote, replica, config = setup(tmp_path, multipart=True)
     channel = configured.storage_channel
     db = replica.runtime.mongo.db
-    added = store.add_file("/", "movie.mkv", 300, 3, sha256="d" * 64)
+    added = store.add_file(
+        "/",
+        "movie.mkv",
+        300,
+        3,
+        sha256="d" * 64,
+        modified_at="2020-03-13T12:00:00Z",
+        checksums={"md5": "a" * 32, "sha1": "b" * 40},
+    )
     remote.messages[channel, 300] = b"abc"
     for offset, kind in enumerate(("poster", "thumbnail"), 301):
         remote.messages[channel, offset] = b"jpeg"

@@ -46,13 +46,6 @@
 .file-table tr.selected td {
     background: var(--selected);
 }
-.checkbox-cell {
-    width: 40px;
-    text-align: center !important;
-}
-.checkbox-cell input {
-    vertical-align: middle;
-}
 .name-cell {
     position: relative;
     padding: 0 12px 0 0;
@@ -193,11 +186,6 @@
     justify-content: center;
     cursor: pointer;
 }
-
-.file-star-indicator {
-    flex: 0 0 auto;
-    color: var(--action);
-}
 .file-tile-format {
     color: var(--muted);
     font-size: 12px;
@@ -231,9 +219,6 @@
     }
     .file-table .size-cell {
         font-size: 11px;
-    }
-    .checkbox-cell {
-        width: 30px;
     }
     .file-table th {
         font-size: 10px;
@@ -967,6 +952,23 @@
     .file-toolbar .grid-select-all {
         padding: 0;
         flex-shrink: 0;
+    }
+    /* On the smallest phones all actions fit only with a short count. */
+    @media (max-width: 374px) {
+        .file-selection-bar {
+            gap: 0;
+            padding-inline: 8px 2px;
+        }
+        .file-toolbar .file-bulk-action {
+            min-width: 40px;
+        }
+        .grid-select-all + .selection-count > span {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+        }
     }
     .file-list-scroll .file-name {
         min-height: 44px;

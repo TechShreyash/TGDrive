@@ -12,6 +12,7 @@ from telethon.errors import FloodPremiumWaitError, FloodWaitError
 
 from tests.media.test_streaming import make_request, response_body
 from tests.media.test_telegram_cache import MIB, Native, message, transport
+from tgdrive.media import stream_pipeline
 from tgdrive.media.media_cache import DiskMediaCache
 from tgdrive.media.media_reader import (
     MediaReadCache,
@@ -386,6 +387,67 @@ async def test_metadata_timeout_releases_bot_before_retrying():
         )
         assert await response_body(response) == payload
         assert slow_metadata.await_count == ready_metadata.await_count == 1
+        assert all(row.active_leases == 0 for row in await pool.status())
+    finally:
+        await pool.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "failures", "delivered"),
+    [
+        (TimeoutError, 5, True),
+        (ConnectionResetError, 5, True),
+        (OSError, 5, False),  # Wrong contents stay wrong.
+        (TimeoutError, 10_000, False),
+    ],
+)
+async def test_a_temporary_problem_does_not_break_off_a_download(
+    monkeypatch, error, failures, delivered
+):
+    from tests.media.test_telegram_cache import Iterator
+
+    payload = b"".join(bytes([i]) * MIB for i in range(3))
+    accounts = [account(str(i), payload) for i in range(3)]
+    original, failed = Iterator.__anext__, 0
+
+    async def unlucky_block(iterator):
+        nonlocal failed
+        if iterator.offset == MIB and failed < failures:
+            failed += 1
+            raise error("no answer")
+        return await original(iterator)
+
+    async def no_pause(_seconds):
+        await sleep(0.001)
+
+    async def no_break(*_args, **_options):
+        return None
+
+    sleep = asyncio.sleep
+    monkeypatch.setattr(Iterator, "__anext__", unlucky_block)
+    monkeypatch.setattr(stream_pipeline.asyncio, "sleep", no_pause)
+    monkeypatch.setattr(stream_pipeline, "READ_RETRY_SECONDS", 0.5)
+    pool = ClientPool(accounts)
+    monkeypatch.setattr(pool, "defer_client", no_break)
+    await pool.start()
+    try:
+        response = await stream_telegram_file(
+            pool=pool,
+            channel_id=-100123,
+            message_id=77,
+            file_name="download.bin",
+            expected_size=len(payload),
+            request=make_request(),
+            download=True,
+        )
+        if delivered:
+            assert await response_body(response) == payload
+            assert failed == 5
+        else:
+            with pytest.raises(error):
+                await response_body(response)
+            assert failed == 3 if error is OSError else failed > 3
         assert all(row.active_leases == 0 for row in await pool.status())
     finally:
         await pool.stop()

@@ -996,6 +996,10 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
         folder = context.get("destination_id")
         if folder is not None:
             destination = "/" if folder == ROOT_ID else "/" + folder
+        # Read last: a WebDAV client may set the date while the file is on its way.
+        facts = {
+            key: context[key] for key in ("modified_at", "checksums") if key in context
+        }
         webdav_fields: dict[str, Any] = {}
         if (webdav := context.get("webdav")) is not None:
             # Its client can rename, replace or delete a file that is on its way.
@@ -1024,6 +1028,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                 parts=manifest,
                 sha256=context["sha256"],
                 **sidecar_fields,
+                **facts,
                 **webdav_fields,
             )
         except _DESTINATION_ERRORS:

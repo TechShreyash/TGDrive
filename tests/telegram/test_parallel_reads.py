@@ -15,6 +15,7 @@ from tests.media.test_telegram_cache import (
     transport,
     wait_for,
 )
+from tgdrive.telegram import clients
 
 HALF = MIB // 2
 
@@ -110,3 +111,50 @@ async def test_both_halves_share_one_reference_refresh():
     assert await read(client, source) == payload
     assert stale == 2 and native.active == 0
     client.get_messages.assert_awaited_once()
+
+
+class SlowPart:
+    def __init__(self, seconds):
+        self.seconds = seconds
+
+    async def __anext__(self):
+        await asyncio.sleep(self.seconds)
+        return b"part"
+
+
+async def test_a_part_may_wait_while_the_account_still_delivers(monkeypatch):
+    """Telegram answers the parts of one account in turn, and sometimes slowly."""
+    _, _, client, _ = fixture(MIB)
+    monkeypatch.setattr(client, "_download_timeout_floor", 0.1)
+    monkeypatch.setattr(client, "_download_reassignment_interval", 0.02)
+    client._download_part_timeout = 0.0
+    last = asyncio.create_task(client._next_download_part(SlowPart(0.35)))
+    for _ in range(5):
+        client._download_part_timeout = 0.0
+        await client._next_download_part(SlowPart(0.06))
+    assert await last == b"part"
+
+
+async def test_a_silent_account_fails_after_the_normal_wait(monkeypatch):
+    _, _, client, _ = fixture(MIB)
+    monkeypatch.setattr(client, "_download_timeout_floor", 0.1)
+    monkeypatch.setattr(client, "_download_reassignment_interval", 0.02)
+    await client._next_download_part(SlowPart(0))
+    client._download_part_timeout = 0.0
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(TimeoutError):
+        await client._next_download_part(SlowPart(5))
+    assert asyncio.get_running_loop().time() - started < 1
+
+
+async def test_one_part_never_waits_without_end(monkeypatch):
+    _, _, client, _ = fixture(MIB)
+    monkeypatch.setattr(client, "_download_timeout_floor", 0.1)
+    monkeypatch.setattr(client, "_download_reassignment_interval", 0.02)
+    monkeypatch.setattr(clients, "_DOWNLOAD_PART_SECONDS", 0.3)
+    stuck = asyncio.create_task(client._next_download_part(SlowPart(5)))
+    while not stuck.done():
+        client._download_part_timeout = 0.0
+        await client._next_download_part(SlowPart(0.05))
+    with pytest.raises(TimeoutError):
+        await stuck

@@ -33,6 +33,11 @@ const TERMINAL_STATES = new Set<TransferState>([
 ]);
 const scheduleGroup = (item: Transfer) =>
     item.folderUpload?.id || item.scheduleGroupId || transferTaskId(item);
+/** The file's own date. The upload goes on without one that makes no sense. */
+function fileDate(file: File): string | undefined {
+    const date = new Date(file.lastModified);
+    return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
 const isSmallFile = (item: Transfer) => item.size < SMALL_FILE_BYTES;
 
 interface ChunkRequest {
@@ -619,6 +624,7 @@ export class DeviceReceiptRunner {
                 item.folderUpload,
                 this.creationIds.get(item.key) ?? item.key,
                 item.replacesUploadId,
+                fileDate(file),
             );
             this.connection.reached();
             // Cancellation can remove the row before creation returns. Retain the id

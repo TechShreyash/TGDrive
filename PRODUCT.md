@@ -12,6 +12,8 @@ web
 - **Share viewers** open a file, folder, or embed from a link. They should be
   able to identify the content and find the available view or download action
   without knowing how TGDrive works.
+- **Demo visitors** try a shared public drive. They can change files, except in the demo
+  folder, and they can look at every setting without changing it.
 
 ## Product Purpose
 
@@ -61,8 +63,8 @@ needs it.
 
 ## Evidence on Hand
 
-- Inspect the current local demo. The [showcase](docs/showcase.md) provides
-  older reference images that may differ from the current checkout.
+- Look at the app with [sample content](docs/development.md#preview-with-sample-content).
+  The pictures in the [showcase](docs/showcase.md) can be older than your checkout.
 - For substantial UI changes, compare before and after with the same data and
   theme. Include the reported viewport when available. Use 1536×695 for the
   laptop baseline and 390×844 for a phone baseline, then exercise the affected

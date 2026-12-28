@@ -5,6 +5,7 @@ import {
     Check,
     Clock3,
     CloudUpload,
+    Copy,
     Download,
     FileUp,
     Folder,
@@ -94,11 +95,14 @@ export function TransferPanelProgress({
                         ? FileUp
                         : stageKindOf(first) === "delete"
                           ? Trash2
-                          : stagePhaseOf(first) === "downloading"
-                            ? Download
-                            : workspace === "archive" || workspace === "extract"
-                              ? Archive
-                              : CloudUpload;
+                          : stageKindOf(first) === "copy"
+                            ? Copy
+                            : stagePhaseOf(first) === "downloading"
+                              ? Download
+                              : workspace === "archive" ||
+                                  workspace === "extract"
+                                ? Archive
+                                : CloudUpload;
                 return (
                     <span
                         className="transfer-panel-progress"

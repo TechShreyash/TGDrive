@@ -5,6 +5,8 @@ export interface DriveItem {
     type: "file" | "folder";
     size?: number;
     upload_date?: string;
+    /** The file's own date, if the program that uploaded it sent one, UTC. */
+    modified_at?: string;
     parent_names?: string[];
     starred?: boolean;
     /** Recent only: the latest open or upload, UTC. */
@@ -82,7 +84,7 @@ export interface FolderUploadMetadata {
 export type PdfPasswordOperation = "add" | "change" | "remove";
 
 export type StageKind =
-    "upload" | "workspace" | "url_import" | "bot_intake" | "delete";
+    "upload" | "workspace" | "url_import" | "bot_intake" | "delete" | "copy";
 
 export type StageState =
     | "queued"

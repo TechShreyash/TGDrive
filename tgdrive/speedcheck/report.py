@@ -10,6 +10,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from tgdrive.speedcheck.answers import answers
+
 type Verdict = Literal["good", "slow", "problem", "skipped"]
 type Report = dict[str, Any]
 
@@ -188,6 +190,14 @@ RULES: dict[str, Rule] = {
         "Compare one account with all accounts, then check the server's connection.",
         _TELEGRAM,
     ),
+    "telegram_first_block": Rule(
+        "Start of a file from Telegram",
+        "ms",
+        1000,
+        3000,
+        "The server is far away from Telegram, or its connection is busy.",
+        _TELEGRAM,
+    ),
     "browser_answer": Rule(
         "Your browser to the server and back",
         "ms",
@@ -223,6 +233,8 @@ def rounded(value: float) -> float:
 
 
 def format_value(value: float, unit: str) -> str:
+    if 0 < value < 0.1:
+        return f"less than 0.1 {unit}"
     return f"{rounded(value):,g} {unit}" if value < 1e6 else f"{value:,.0f} {unit}"
 
 
@@ -233,9 +245,15 @@ def measured(
     *,
     advice: str | None = None,
     verdict: Verdict | None = None,
+    speeds: list[Report] | None = None,
+    accounts: list[Report] | None = None,
     **readings: Any,
 ) -> Report:
-    """One finished part. ``readings`` are further numbers for the exported file."""
+    """One finished part.
+
+    ``speeds`` compares one account with several, ``accounts`` has the speed of each.
+    ``readings`` are further numbers for the exported file.
+    """
     rule = RULES[part]
     found = verdict or rule.verdict(value)
     return {
@@ -250,6 +268,8 @@ def measured(
         "advice": "" if found == "good" else advice or rule.advice,
         "link": DOCS + rule.link,
         "readings": readings,
+        **({"speeds": speeds} if speeds else {}),
+        **({"accounts": accounts} if accounts else {}),
     }
 
 
@@ -322,14 +342,148 @@ def build_report(
         "busy": busy,
         "summary": summary,
         "slowest": slowest,
+        "answers": answers(ordered),
         "stages": ordered,
         "environment": dict(environment),
         "notes": list(notes),
     }
 
 
+# What a visitor of a public demo may know about the server. A new reading stays
+# hidden until it is added here. Exact versions would help an attacker.
+PUBLIC_ENVIRONMENT = frozenset(
+    {
+        "CPU cores for TGDrive",
+        "Memory for TGDrive (MiB)",
+        "Processor type",
+        "Files",
+        "Folders",
+        "Bots",
+        "Premium accounts",
+    }
+)
+# The same for one part. What changed since the last check is only for the owner, and
+# an account is a number with a speed.
+PUBLIC_STAGE = frozenset(
+    {
+        "id",
+        "label",
+        "value",
+        "unit",
+        "result",
+        "verdict",
+        "target",
+        "detail",
+        "advice",
+        "link",
+        "speeds",
+        "accounts",
+    }
+)
+PUBLIC_ACCOUNT = frozenset({"label", "value", "result"})
+BROWSER_PARTS = ("browser_answer", "browser_download", "browser_upload")
+NOT_SAVED = "Your own connection is not saved. Check again to measure it."
+
+
+def _with_stages(report: Mapping[str, Any], stages: Iterable[Report]) -> Report:
+    """The report with other parts, and with everything that follows from them."""
+    ordered = sorted(stages, key=severity, reverse=True)
+    slowest, summary = summarize(ordered)
+    return {
+        **report,
+        "slowest": slowest,
+        "summary": summary,
+        "answers": answers(ordered),
+        "stages": ordered,
+    }
+
+
+def without_browser(report: Mapping[str, Any]) -> Report:
+    """What may be saved: nothing about the connection of a person."""
+    left = [stage for stage in report["stages"] if stage["id"] not in BROWSER_PARTS]
+    found = _with_stages(report, left)
+    if len(left) < len(report["stages"]):
+        found["notes"] = [*report["notes"], NOT_SAVED]
+    return found
+
+
+def _public(stage: Mapping[str, Any]) -> Report:
+    found = {name: value for name, value in stage.items() if name in PUBLIC_STAGE}
+    if "accounts" in found:
+        found["accounts"] = [
+            {name: value for name, value in row.items() if name in PUBLIC_ACCOUNT}
+            for row in found["accounts"]
+        ]
+    return found | {"readings": {}}
+
+
+def connection_report(
+    browser: Iterable[tuple[str, float]], *, version: str, finished_at: str
+) -> Report:
+    """A visitor's own connection, when there is no result of the server."""
+    report = build_report(
+        [measured(part, value) for part, value in browser],
+        version=version,
+        finished_at=finished_at,
+        seconds=0,
+        small=True,
+        busy=False,
+        environment={},
+        notes=["Only your own connection was measured."],
+    )
+    return visitor_report(report, browser)
+
+
+def visitor_report(
+    report: Mapping[str, Any], browser: Iterable[tuple[str, float]] = ()
+) -> Report:
+    """The shared result with this visitor's own connection, for this visitor only.
+
+    The connection of whoever started the check is left out.
+    """
+    own = dict(browser)
+    # The browser comes first, like in a check of the owner.
+    stages = [
+        measured(part, own[part])
+        if part in own
+        else unmeasured(part, "It could not be measured now. Start another check.")
+        for part in (BROWSER_PARTS if own else ())
+    ]
+    stages += [stage for stage in report["stages"] if stage["id"] not in BROWSER_PARTS]
+    found = _with_stages(report, stages)
+    return {
+        **found,
+        "stages": [_public(stage) for stage in found["stages"]],
+        "notes": [note for note in report["notes"] if note != NOT_SAVED],
+        "environment": {
+            name: value
+            for name, value in report["environment"].items()
+            if name in PUBLIC_ENVIRONMENT
+        },
+    }
+
+
 def _cell(text: object) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _result(stage: Mapping[str, Any]) -> str:
+    """The value of a part, with the earlier one if it changed clearly."""
+    before = stage.get("previous")
+    return stage["result"] + (f" (was {before['result']})" if before else "")
+
+
+def _details(stage: Mapping[str, Any]) -> list[str]:
+    """Everything about a part that is not its value, in short sentences."""
+    speeds = [
+        f"{speed['label']}: {speed['result']}." for speed in stage.get("speeds") or ()
+    ]
+    return [*speeds, *filter(None, (stage["detail"],))]
+
+
+def _account(row: Mapping[str, Any]) -> str:
+    problem = row.get("problem")
+    return f"{row['label']}: {row['result']}" + (f" ({problem})" if problem else "")
 
 
 def to_markdown(report: Mapping[str, Any]) -> str:
@@ -342,22 +496,32 @@ def to_markdown(report: Mapping[str, Any]) -> str:
         f"TGDrive {report['tgdrive']}, {report['finished_at']}, "
         f"{report['seconds']:g} seconds.",
         "",
+    ]
+    if report["answers"]:
+        lines += ["## What this means for you", ""]
+        lines += [
+            f"- **{found['label']}:** {found['result']}. {found['reason']}."
+            for found in report["answers"]
+        ]
+        lines += ["", "## Results", ""]
+    lines += [
         "| Part | Result | Verdict | Good is |",
         "| --- | ---: | --- | --- |",
     ]
     lines += [
-        f"| {_cell(stage['label'])} | {_cell(stage['result'])} | "
+        f"| {_cell(stage['label'])} | {_cell(_result(stage))} | "
         f"{VERDICT_WORDS[stage['verdict']]} | {_cell(stage['target'])} |"
         for stage in report["stages"]
     ]
-    details = [stage for stage in report["stages"] if stage["detail"]]
+    details = [stage for stage in report["stages"] if _details(stage)]
     if details:
         lines += ["", "## Details", ""]
         for stage in details:
-            text = f"- **{stage['label']}:** {stage['detail']}"
+            text = f"- **{stage['label']}:** {' '.join(_details(stage))}"
             if stage["advice"]:
                 text += f" {stage['advice']} [How to improve it]({stage['link']})"
             lines.append(text)
+            lines += [f"  - {_account(row)}" for row in stage.get("accounts") or ()]
     if report["notes"]:
         lines += ["", "## Notes", "", *(f"- {note}" for note in report["notes"])]
     lines += ["", "## Server", "", "| Reading | Value |", "| --- | --- |"]
@@ -373,13 +537,24 @@ def to_text(report: Mapping[str, Any]) -> str:
     """The same result for a terminal."""
     stages = report["stages"]
     label = max((len(stage["label"]) for stage in stages), default=0)
-    result = max((len(stage["result"]) for stage in stages), default=0)
+    result = max((len(_result(stage)) for stage in stages), default=0)
     lines = [str(report["summary"]), ""]
-    lines += [
-        f"{stage['label']:<{label}}  {stage['result']:>{result}}  "
-        f"{VERDICT_WORDS[stage['verdict']]:<12}  good: {stage['target']}"
-        for stage in stages
-    ]
+    if report["answers"]:
+        lines += ["What this means for you:"]
+        lines += [
+            f"- {found['label']}: {found['result']}. {found['reason']}."
+            for found in report["answers"]
+        ]
+        lines += [""]
+    for stage in stages:
+        lines.append(
+            f"{stage['label']:<{label}}  {_result(stage):>{result}}  "
+            f"{VERDICT_WORDS[stage['verdict']]:<12}  good: {stage['target']}"
+        )
+        lines += [
+            f"{'  ' + speed['label']:<{label}}  {speed['result']:>{result}}"
+            for speed in stage.get("speeds") or ()
+        ]
     weak = [stage for stage in stages if stage["verdict"] in {"slow", "problem"}]
     if weak:
         lines += ["", "What to do:"]

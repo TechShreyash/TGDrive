@@ -1,0 +1,721 @@
+/* The building blocks of the Performance page. Every block sits on one grid
+   with one gap, so nothing on the page sets its own outer margin. */
+.pf {
+    --pf-gap: 16px;
+    --pf-sent: light-dark(#1763c6, #5b9cf5);
+    --pf-received: light-dark(#0f8f7a, #2aa88f);
+    --pf-cpu: light-dark(#7a55c2, #9a7fe6);
+    --pf-memory: light-dark(#c2562d, #d9774f);
+    --pf-track: light-dark(#e6ecf4, #2a3442);
+    --pf-card: light-dark(#ffffff, #161c25);
+    font-variant-numeric: tabular-nums;
+}
+.pf-stack {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--pf-gap);
+}
+.pf-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: var(--pf-gap);
+}
+.pf-grid > * {
+    grid-column: span var(--pf-span, 12);
+}
+.pf-tiles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--pf-gap);
+}
+
+/* Cards */
+.pf-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+    padding: 18px 20px;
+    border: 1px solid var(--line-subtle);
+    border-radius: 16px;
+    background: var(--pf-card);
+}
+.pf-card-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    min-height: 28px;
+}
+.pf-card-head h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+    line-height: 1.35;
+}
+.pf-card-head h3 > svg {
+    flex: none;
+    color: var(--icon);
+}
+.pf-card-aside {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-inline-start: auto;
+    color: var(--muted);
+    font-size: 13px;
+}
+.pf-link {
+    color: var(--action);
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+}
+.pf-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.pf-note {
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.45;
+}
+
+/* Headline numbers */
+.pf-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    min-width: 0;
+    min-height: 132px;
+    padding: 16px 18px 0;
+    border: 1px solid var(--line-subtle);
+    border-radius: 16px;
+    background: var(--pf-card);
+    color: var(--ink);
+    overflow: hidden;
+    text-align: start;
+}
+button.pf-tile {
+    cursor: pointer;
+    transition: border-color 140ms ease;
+}
+button.pf-tile:hover {
+    border-color: var(--input-line);
+}
+button.pf-tile[aria-pressed="true"] {
+    border-color: var(--pf-color, var(--action));
+    box-shadow: inset 0 0 0 1px var(--pf-color, var(--action));
+}
+.pf-tile-label {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+}
+.pf-tile-label > svg {
+    flex: none;
+    color: var(--pf-color, var(--icon));
+}
+.pf-value {
+    font-size: 26px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    line-height: 1.25;
+}
+/* The unit moves to its own line before it leaves a narrow card. */
+.pf-value small {
+    display: inline-block;
+    margin-inline-start: 4px;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 500;
+    letter-spacing: 0;
+}
+.pf-value[data-empty] {
+    color: var(--muted);
+    font-size: 16px;
+    letter-spacing: 0;
+    line-height: 2.03;
+}
+.pf-tile-detail {
+    color: var(--muted);
+    font-size: 12.5px;
+    line-height: 1.4;
+}
+.pf-tile > .pf-meter {
+    margin-block: auto 18px;
+}
+.pf-spark {
+    display: block;
+    width: calc(100% + 36px);
+    height: 40px;
+    margin: auto -18px 0;
+    color: var(--pf-color, var(--action));
+}
+.pf-spark polyline {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75;
+    vector-effect: non-scaling-stroke;
+}
+
+/* Meters: a filled share of a track, with a key when it has several parts */
+.pf-meter {
+    display: flex;
+    gap: 2px;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--pf-track);
+    overflow: hidden;
+}
+.pf-meter > span {
+    min-width: 3px;
+    background: var(--pf-color, var(--action));
+}
+.pf-meter > span[data-tone="warn"] {
+    background: var(--warning);
+}
+.pf-key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin: 0;
+    padding: 0;
+    color: var(--muted);
+    font-size: 12.5px;
+    list-style: none;
+}
+.pf-key li {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+.pf-key strong {
+    color: var(--ink);
+    font-weight: 600;
+}
+.pf-dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 3px;
+    background: var(--pf-color, var(--pf-track));
+}
+
+/* A short row of choices */
+.pf-segments {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--hover);
+}
+.pf-segments button {
+    min-height: 28px;
+    padding: 3px 11px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+.pf-segments button:hover {
+    color: var(--ink);
+}
+.pf-segments button[aria-pressed="true"] {
+    background: var(--action-soft);
+    color: var(--on-action-soft);
+}
+
+/* Label and value pairs */
+.pf-facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 14px 24px;
+    margin: 0;
+}
+.pf-facts > div {
+    min-width: 0;
+}
+.pf-facts dt {
+    color: var(--muted);
+    font-size: 12.5px;
+}
+.pf-facts dd {
+    margin: 1px 0 0;
+    font-size: 15px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.pf-facts dd.pf-fact-detail {
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 400;
+    line-height: 1.4;
+}
+
+/* State: always an icon or a dot with words, never a colour alone */
+.pf-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--hover);
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+.pf-pill::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--icon);
+}
+.pf-pill[data-tone="ok"] {
+    background: var(--success-soft);
+    color: var(--success);
+}
+.pf-pill[data-tone="busy"] {
+    background: var(--action-soft);
+    color: var(--on-action-soft);
+}
+.pf-pill[data-tone="warn"] {
+    background: var(--warning-soft);
+    color: var(--warning);
+}
+.pf-pill:is([data-tone="ok"], [data-tone="busy"], [data-tone="warn"])::before {
+    background: currentColor;
+}
+.pf-card.pf-status {
+    display: grid;
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+}
+.pf-status-row {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 20px;
+}
+.pf-status-row + .pf-status-row {
+    border-top: 1px solid var(--line-subtle);
+}
+.pf-status-icon {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--hover);
+    color: var(--icon);
+}
+.pf-status-row[data-tone="ok"] .pf-status-icon {
+    background: var(--success-soft);
+    color: var(--success);
+}
+.pf-status-row[data-tone="busy"] .pf-status-icon {
+    background: var(--action-soft);
+    color: var(--action);
+}
+.pf-status-row[data-tone="warn"] .pf-status-icon {
+    background: var(--warning-soft);
+    color: var(--warning);
+}
+.pf-status-row :is(h3, h4) {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+.pf-status-row p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+/* Everything an owner rarely needs */
+.pf-more {
+    border: 1px solid var(--line-subtle);
+    border-radius: 16px;
+    background: var(--pf-card);
+}
+.pf-more > summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 52px;
+    padding: 10px 20px;
+    border-radius: 16px;
+    font-size: 14px;
+    font-weight: 600;
+    list-style: none;
+    cursor: pointer;
+}
+.pf-more > summary::-webkit-details-marker {
+    display: none;
+}
+.pf-more > summary > svg {
+    flex: none;
+    color: var(--icon);
+    transition: transform 140ms ease;
+}
+.pf-more[open] > summary > svg {
+    transform: rotate(90deg);
+}
+.pf-more > summary span {
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 400;
+}
+.pf-more-body {
+    display: grid;
+    gap: 22px;
+    padding: 6px 20px 20px;
+}
+.pf-more-body h4 {
+    margin: 0 0 10px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+/* Charts over time */
+.pf-chart {
+    position: relative;
+    height: var(--pf-chart-height, 240px);
+}
+.pf-chart-plot {
+    position: absolute;
+    inset: 8px 0 24px 0;
+}
+.pf-chart-plot svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+}
+.pf-chart-grid {
+    position: absolute;
+    inset-inline: 0;
+    border-top: 1px solid var(--line-subtle);
+}
+.pf-chart-grid span {
+    position: absolute;
+    inset-inline-start: 0;
+    bottom: 2px;
+    color: var(--muted);
+    font-size: 11.5px;
+    line-height: 1.3;
+}
+.pf-chart-line {
+    fill: none;
+    stroke: var(--pf-color);
+    stroke-width: 2;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+}
+.pf-chart-area {
+    fill: var(--pf-color);
+    opacity: 0.13;
+}
+.pf-chart-single {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    margin: -3.5px;
+    border-radius: 50%;
+    background: var(--pf-color);
+}
+.pf-chart-cursor {
+    position: absolute;
+    inset-block: 0;
+    width: 1px;
+    background: var(--input-line);
+    pointer-events: none;
+}
+.pf-chart-mark {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    margin: -4.5px;
+    border-radius: 50%;
+    background: var(--pf-color);
+    box-shadow: 0 0 0 2px var(--pf-card);
+    pointer-events: none;
+}
+.pf-chart-tip {
+    position: absolute;
+    top: 0;
+    z-index: 2;
+    display: grid;
+    gap: 4px;
+    min-width: 150px;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface-raised);
+    box-shadow: var(--menu-shadow);
+    font-size: 12.5px;
+    pointer-events: none;
+}
+.pf-chart-tip > span {
+    color: var(--muted);
+}
+.pf-chart-tip > div {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+.pf-chart-tip strong {
+    margin-inline-start: auto;
+    padding-inline-start: 14px;
+    font-weight: 600;
+}
+.pf-chart-inspect {
+    position: absolute;
+    inset: 0;
+    border-radius: 6px;
+    cursor: crosshair;
+}
+.pf-chart-inspect:focus-visible {
+    outline: 2px solid var(--action);
+    outline-offset: 4px;
+}
+.pf-chart-times {
+    position: absolute;
+    inset: auto 0 0;
+    display: flex;
+    justify-content: space-between;
+    color: var(--muted);
+    font-size: 11.5px;
+}
+.pf-chart-empty {
+    display: grid;
+    place-content: center;
+    height: 100%;
+    margin: 0;
+    border-radius: 12px;
+    background: var(--surface-subtle);
+    color: var(--muted);
+    font-size: 13px;
+    text-align: center;
+}
+
+@media (max-width: 1100px) {
+    .pf-grid > * {
+        --pf-span: 6 !important;
+    }
+    .pf-grid > [data-wide] {
+        --pf-span: 12 !important;
+    }
+}
+@media (max-width: 760px) {
+    .pf {
+        --pf-gap: 12px;
+    }
+    .pf-tiles {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .pf-grid > * {
+        --pf-span: 12 !important;
+    }
+    .pf-card {
+        padding: 16px;
+    }
+    .pf-history .pf-card-aside {
+        flex: 1 1 100%;
+        margin: 0;
+    }
+    .pf-history .setting-help-button {
+        order: 1;
+    }
+    .pf-segments {
+        flex: 1;
+    }
+    .pf-segments button {
+        flex: 1;
+        min-height: 36px;
+        padding-inline: 4px;
+    }
+    .pf-tile {
+        min-height: 118px;
+        padding: 14px 14px 0;
+    }
+    .pf-value {
+        font-size: 22px;
+    }
+    .pf-value small {
+        font-size: 12.5px;
+    }
+    .pf-spark {
+        width: calc(100% + 28px);
+        height: 32px;
+        margin-inline: -14px;
+    }
+    .pf-status-row {
+        grid-template-columns: 36px minmax(0, 1fr);
+        padding: 14px 16px;
+    }
+    .pf-status-row > :is(a, button) {
+        grid-column: 1 / -1;
+    }
+    .pf-facts {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    button.pf-tile,
+    .pf-more > summary > svg {
+        transition: none;
+    }
+}
+
+/* Overview */
+.pf-grid .pf-facts {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+}
+.pf-stack + .pf-stack {
+    margin-top: var(--pf-gap);
+}
+.pf-history .pf-card-head {
+    flex-wrap: wrap;
+}
+.pf-range {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 12px;
+}
+.pf-range label {
+    display: grid;
+    gap: 4px;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+.pf-range input {
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 1px solid var(--input-line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--ink);
+}
+.pf-range > :is(.pf-note, .notice) {
+    flex-basis: 100%;
+}
+.pf-totals {
+    display: grid;
+    gap: 14px;
+}
+.pf-totals > div {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+}
+.pf-totals strong {
+    font-size: 13px;
+    font-weight: 500;
+}
+.pf-total {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 84px;
+    align-items: center;
+    gap: 12px;
+    color: var(--ink);
+    font-size: 12.5px;
+}
+.pf-total > span {
+    text-align: end;
+    white-space: nowrap;
+}
+.pf-total .pf-meter {
+    background: none;
+}
+.pf-total .pf-meter > span {
+    border-radius: 0 4px 4px 0;
+}
+
+/* Page frame */
+.pf-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: var(--pf-gap);
+    border-bottom: 1px solid var(--line-subtle);
+}
+.pf-tabs {
+    display: flex;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+.pf-tabs [role="tab"] {
+    min-height: 44px;
+    padding: 8px 14px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+.pf-tabs [role="tab"]:hover {
+    color: var(--ink);
+}
+.pf-tabs [role="tab"][aria-selected="true"] {
+    border-bottom-color: var(--action);
+    color: var(--action);
+}
+.pf-loading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+}
+@media (max-width: 760px) {
+    .pf-toolbar {
+        gap: 8px;
+    }
+    /* The tabs need the width; an old reading still says so. */
+    .pf-toolbar .pf-pill[data-tone="ok"] {
+        display: none;
+    }
+    .pf-tabs [role="tab"] {
+        padding-inline: 10px;
+        font-size: 13.5px;
+    }
+}
+@media (max-width: 380px) {
+    .pf-tabs {
+        flex: 1;
+        justify-content: space-between;
+    }
+    .pf-tabs [role="tab"] {
+        padding-inline: 5px;
+        font-size: 13px;
+    }
+}

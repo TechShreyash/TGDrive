@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import {
     Archive,
     ChevronRight,
+    Copy,
     Download,
     Eye,
     FolderArchive,
@@ -337,6 +338,16 @@ export default function FileRowActions({
                                 }
                             >
                                 <Move size={16} /> Move
+                            </button>
+                            <button
+                                onClick={() =>
+                                    showDialog({
+                                        type: "copy",
+                                        items: [item],
+                                    })
+                                }
+                            >
+                                <Copy size={16} aria-hidden="true" /> Copy
                             </button>
                             <button
                                 onClick={() =>

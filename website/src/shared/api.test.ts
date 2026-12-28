@@ -38,6 +38,22 @@ it("requests one marked page at a time with the same sort and filters", async ()
     });
 });
 
+it("copies a large selection in parts and tells if one goes on", async () => {
+    const fetcher = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ items: [], job: null }))
+        .mockResolvedValueOnce(Response.json({ items: [], job: { id: "j" } }))
+        .mockResolvedValueOnce(Response.json({ items: [], job: null }));
+    vi.stubGlobal("fetch", fetcher);
+    const paths = Array.from({ length: 1001 }, (_, index) => "/" + index);
+    expect(await api.copy(paths, "/folder")).toEqual({ continues: true });
+    const sizes = fetcher.mock.calls.map(
+        ([, options]) => JSON.parse(options.body).paths.length,
+    );
+    expect(sizes).toEqual([1000, 1]);
+    expect(await api.copy(["/a"], "/", true)).toEqual({ continues: false });
+});
+
 describe("request transport failures", () => {
     it.each(["headers", "body"])(
         "still times out stalled %s when a caller supplies a lifecycle signal",

@@ -136,6 +136,15 @@ class PendingFiles:
         await self._registry.persist(record)
         return True
 
+    async def set_modified(self, identity: str, modified_at: str) -> bool:
+        """Store the file with this date. False: it is stored already."""
+        record = await self._changeable(identity)
+        if record is None:
+            return False
+        record.context["modified_at"] = modified_at
+        await self._registry.persist(record)
+        return True
+
     async def move(
         self, identity: str, folder: str, name: str, replaces: Iterable[str]
     ) -> bool:

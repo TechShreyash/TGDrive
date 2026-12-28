@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -161,6 +162,162 @@ def test_a_browser_without_cookies_gets_the_form_instead_of_endless_visits(
     page.goto(open_demo_server.url)
     expect(page.locator("#login-dialog")).to_be_visible()
     assert len(visits) == 1
+
+
+@pytest.mark.parametrize(("width", "theme"), [(1536, "light"), (390, "dark")])
+def test_visitors_share_a_speed_check_and_keep_their_own_connection(
+    open_demo_server, browser, width, theme
+):
+    url = open_demo_server.url
+    mobile = width < 721
+    stage = {
+        "detail": "",
+        "advice": "",
+        "verdict": "good",
+        "link": "https://example.invalid/docs",
+    }
+    report = {
+        "summary": "Every measured part is fast enough.",
+        "finished_at": "2026-12-28 10:00 UTC",
+        "seconds": 60,
+        "notes": ["A visitor started this small check. Its speeds are less exact."],
+        "stages": [
+            stage | {"id": part, "label": label, "value": value} | words
+            for part, label, value, words in (
+                (
+                    "database_answer",
+                    "MongoDB answer",
+                    1.2,
+                    {"result": "1.2 ms", "target": "5 ms or less"},
+                ),
+                (
+                    "telegram_upload",
+                    "Server to Telegram",
+                    88,
+                    {
+                        "result": "88 Mbps",
+                        "target": "40 Mbps or more",
+                        "speeds": [
+                            {"label": "One account", "value": 45, "result": "45 Mbps"},
+                            {
+                                "label": "Both accounts",
+                                "value": 88,
+                                "result": "88 Mbps",
+                            },
+                        ],
+                        "accounts": [
+                            {"label": "Account 1 (bot)", "result": "46 Mbps"},
+                            {"label": "Account 2 (bot)", "result": "42 Mbps"},
+                        ],
+                    },
+                ),
+                (
+                    "memory",
+                    "Free memory for TGDrive",
+                    900,
+                    {"result": "900 MiB", "target": "128 MiB or more"},
+                ),
+            )
+        ],
+    }
+    connection = stage | {
+        "id": "browser_download",
+        "label": "Server to your browser",
+        "value": 94,
+        "result": "94 Mbps",
+        "target": "25 Mbps or more",
+    }
+    state = {
+        "phase": "idle",
+        "step": "",
+        "detail": "",
+        "steps_done": 0,
+        "steps": 0,
+        "report": None,
+        "report_age_seconds": None,
+    }
+    started, tests = [], []
+
+    def check(route):
+        request = route.request
+        if request.method == "POST":
+            started.append(request.post_data_json)
+            if state["phase"] == "idle":
+                state.update(phase="running", step="Writing to the disk", steps=9)
+        answer = dict(state)
+        if state["report"] and "download_mbps=" in request.url:
+            stages = [*state["report"]["stages"], connection]
+            answer["report"] = state["report"] | {"stages": stages}
+        route.fulfill(json=answer)
+
+    contexts = []
+
+    def speed_check_tab():
+        context = browser.new_context(
+            viewport={"width": width, "height": 844 if mobile else 695},
+            color_scheme=theme,
+            has_touch=mobile,
+            is_mobile=mobile,
+        )
+        contexts.append(context)
+        page = context.new_page()
+        # The bytes between browser and server use the real routes.
+        page.route(re.compile(r"/api/v1/speedcheck(\?|$)"), check)
+        page.on(
+            "response",
+            lambda response: (
+                tests.append((response.request.method, response.status))
+                if "/speedcheck/browser" in response.url
+                else None
+            ),
+        )
+        page.goto(url + "/?view=performance")
+        page.get_by_role("tab", name="Speed check", exact=True).click()
+        return page, page.get_by_role("region", name="Speed check", exact=True)
+
+    try:
+        page, section = speed_check_tab()
+        start = section.get_by_role("button", name="Start check", exact=True)
+        expect(start).to_be_enabled()
+        expect(section.get_by_role("checkbox")).to_have_count(0)
+        page.screenshot(path=ARTIFACTS / f"demo-speed-idle-{width}-{theme}.png")
+        start.click()
+        status = section.get_by_role("status")
+        expect(status).to_contain_text("Writing to the disk")
+        stop = section.get_by_role("button", name="Stop check", exact=True)
+        expect(stop).to_have_count(0)
+        assert tests == [("GET", 200), ("POST", 200), ("POST", 200)]
+        assert started[0]["browser"]["download_mbps"] > 0
+        page.screenshot(path=ARTIFACTS / f"demo-speed-running-{width}-{theme}.png")
+
+        # Somebody who comes later sees the same check.
+        _, watching = speed_check_tab()
+        expect(watching.get_by_role("status")).to_contain_text("Writing to the disk")
+
+        state.update(phase="finished", report=report, report_age_seconds=125)
+        for region, connections in ((section, 1), (watching, 0)):
+            expect(region).to_contain_text("Server measured 2 minutes ago")
+            results = region.get_by_role("group", name="Speed check results")
+            expect(
+                results.get_by_text("Server to Telegram", exact=True)
+            ).to_be_visible()
+            expect(results).to_contain_text("Both accounts88 Mbps")
+            expect(results.get_by_role("list", name="Your connection")).to_have_count(
+                connections
+            )
+        saved = section.get_by_role("link", name="Save as Markdown")
+        expect(saved).to_have_attribute("href", re.compile("download_mbps="))
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=ARTIFACTS / f"demo-speed-result-{width}-{theme}.png")
+
+        # Another start is always possible and joins the shared result.
+        section.get_by_role("button", name="Check again", exact=True).click()
+        expect(status).to_be_visible()
+        expect(section).to_contain_text("Server measured 2 minutes ago")
+        assert len(started) == 2
+    finally:
+        for context in contexts:
+            context.close()
 
 
 @pytest.mark.parametrize("width", [1440, 390])

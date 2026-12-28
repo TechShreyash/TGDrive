@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { SettingRow } from "../settings/SettingsCard";
 
 export default function TimezonePreview({ zone }: { zone: string }) {
     const [now, setNow] = useState(() => new Date());
@@ -31,20 +32,15 @@ export default function TimezonePreview({ zone }: { zone: string }) {
         time = "";
     }
     return (
-        <div className="timezone-preview" data-invalid={!time || undefined}>
-            <span className="timezone-preview-label">Current time</span>
-            {time ? (
-                <>
-                    <strong className="timezone-preview-time">{time}</strong>
-                    <span className="timezone-preview-date">
-                        {date} · {offset}
-                    </span>
-                </>
-            ) : (
-                <span className="timezone-preview-date">
-                    Enter a valid IANA timezone, such as UTC or Asia/Kolkata.
-                </span>
-            )}
-        </div>
+        <SettingRow
+            label="Current time"
+            description={
+                time
+                    ? `${date} · ${offset}`
+                    : "Shown once the timezone above is valid."
+            }
+        >
+            <strong className="timezone-preview-time">{time || "–"}</strong>
+        </SettingRow>
     );
 }

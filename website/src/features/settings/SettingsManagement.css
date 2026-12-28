@@ -1,19 +1,9 @@
 .page-body {
     max-width: 1024px;
 }
-.settings-section {
-    padding-block: 4px 28px;
-    margin-bottom: 28px;
-    border-bottom: 1px solid var(--line-subtle);
-}
-.settings-section:last-child {
-    border-bottom: 0;
-}
 .settings-section h2 {
-    margin: 0 0 7px;
-    font-size: 16px;
+    margin: 0 0 4px;
     line-height: 24px;
-    font-weight: 600;
 }
 .settings-section p {
     max-width: 70ch;
@@ -96,12 +86,10 @@
     margin: 4px 0 8px;
 }
 .management-pending details,
-.management-running,
 .connection-advanced {
     font-size: 12px;
 }
 .management-pending summary,
-.management-running summary,
 .connection-advanced summary {
     cursor: pointer;
     color: var(--muted);
@@ -112,7 +100,6 @@
     width: max-content;
 }
 .management-pending summary:hover,
-.management-running summary:hover,
 .connection-advanced summary:hover {
     color: var(--ink);
 }
@@ -211,16 +198,6 @@
     line-height: 1.65;
     margin: 8px 0 0;
 }
-.connection-readiness {
-    padding-block: 10px;
-}
-.inline-link {
-    color: var(--action);
-    padding: 0 3px;
-    font-size: inherit;
-    text-decoration: underline;
-    text-underline-offset: 3px;
-}
 .connection-editor {
     padding: 24px;
     margin: 0;
@@ -288,25 +265,6 @@
 }
 .client-removal p {
     margin: 0;
-}
-.management-running {
-    margin-top: 18px;
-}
-.management-running ul {
-    list-style: none;
-    padding: 10px 0;
-    margin: 0;
-}
-.management-running li {
-    display: flex;
-    justify-content: space-between;
-    gap: 16px;
-    padding-block: 8px;
-    color: var(--muted);
-}
-.management-running li > span {
-    min-width: 0;
-    overflow-wrap: anywhere;
 }
 .connection-api-summary {
     display: flex;
@@ -391,7 +349,6 @@
 }
 @media (max-width: 620px) {
     .management-pending summary,
-    .management-running summary,
     .connection-advanced summary {
         min-height: 44px;
         max-width: 100%;
@@ -404,18 +361,6 @@
     }
     .settings-section-title > .management-actions {
         width: 100%;
-    }
-    .connection-management .settings-section-title > .management-actions {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr);
-        gap: 10px;
-    }
-    .connection-management .settings-section-title .primary-button {
-        grid-column: 1 / -1;
-        grid-row: 1;
-    }
-    .connection-management .settings-section-title .secondary-button {
-        justify-self: end;
     }
     .settings-section-title .primary-button,
     .settings-section-title .secondary-button {

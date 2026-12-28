@@ -2,21 +2,44 @@ import { request, sessionExpiryHandler, type Fetcher } from "../../shared/api";
 
 export type SpeedVerdict = "good" | "slow" | "problem" | "skipped";
 
+/** What one account, or several together, reached. */
+export interface AccountSpeed {
+    label: string;
+    value: number;
+    result: string;
+}
+
+/** What a reading means for the owner, and the readings it follows from. */
+export interface SpeedAnswer {
+    id: string;
+    label: string;
+    result: string;
+    reason: string;
+}
+
 export interface SpeedStage {
     id: string;
     label: string;
+    /** The number inside `result`, or null when nothing was measured. */
+    value?: number | null;
     result: string;
     verdict: SpeedVerdict;
     target: string;
     detail: string;
     advice: string;
     link: string;
+    /** Telegram only: one account, then several together. */
+    speeds?: AccountSpeed[];
+    accounts?: { label: string; result: string; problem?: string }[];
+    /** The last comparable check, when this part changed clearly. */
+    previous?: { result: string; better: boolean };
 }
 
 export interface SpeedReport {
     summary: string;
     finished_at: string;
     seconds: number;
+    answers?: SpeedAnswer[];
     stages: SpeedStage[];
     notes: string[];
 }
@@ -28,6 +51,8 @@ export interface SpeedCheckState {
     steps_done: number;
     steps: number;
     report: SpeedReport | null;
+    /** How long ago the server finished measuring the report. */
+    report_age_seconds?: number | null;
 }
 
 export interface BrowserReadings {
@@ -38,24 +63,36 @@ export interface BrowserReadings {
 
 const endpoint = "/api/v1/speedcheck";
 const KIB = 1024;
-const DOWNLOAD_BYTES = 16 * KIB * KIB;
+/** The server accepts smaller tests from the visitors of a public demo. */
+const DOWNLOAD_BYTES = { owner: 16 * KIB * KIB, visitor: 8 * KIB * KIB };
+const LARGEST_UPLOAD_BYTES = { owner: 4 * KIB * KIB, visitor: 2 * KIB * KIB };
 const FIRST_UPLOAD_BYTES = 256 * KIB;
-const LARGEST_UPLOAD_BYTES = 4 * KIB * KIB;
 /** Slow connections end here with the bytes that arrived. */
 const PART_MS = 5000;
 const TIMEOUT_MS = 20000;
+/** How often a request asks for its turn while other visitors measure. */
+const TURNS = 8;
+const LONGEST_TURN_SECONDS = 2;
+
+/** The readings of this browser as parameters: they are never stored. */
+function parameters(own: BrowserReadings, first: Record<string, string> = {}) {
+    const query = new URLSearchParams(first);
+    for (const [part, value] of Object.entries(own))
+        if (value !== undefined) query.set(part, String(value));
+    return query.size ? "?" + query : "";
+}
 
 export const speedCheckApi = {
-    state: (signal: AbortSignal) =>
-        request<SpeedCheckState>(endpoint, undefined, {
+    state: (signal: AbortSignal, own: BrowserReadings = {}) =>
+        request<SpeedCheckState>(endpoint + parameters(own), undefined, {
             signal,
             timeoutMs: 15000,
         }),
     start: (telegram: boolean, browser: BrowserReadings) =>
         request<SpeedCheckState>(endpoint, { telegram, browser }),
     cancel: () => request<SpeedCheckState>(endpoint + "/cancel", {}),
-    reportUrl: (format: "markdown" | "json") =>
-        `${endpoint}/report?format=${format}`,
+    reportUrl: (format: "markdown" | "json", own: BrowserReadings = {}) =>
+        endpoint + "/report" + parameters(own, { format }),
 };
 
 export function median(values: number[]): number | undefined {
@@ -69,25 +106,53 @@ export function mbps(bytes: number, milliseconds: number): number {
 
 interface Tools {
     signal: AbortSignal;
+    /** A visitor of a public demo shares the server with others. */
+    visitor?: boolean;
     fetcher?: Fetcher;
     now?: () => number;
 }
 
+function pause(milliseconds: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const stop = () => {
+            clearTimeout(timer);
+            reject(signal.reason);
+        };
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", stop);
+            resolve();
+        }, milliseconds);
+        if (signal.aborted) stop();
+        else signal.addEventListener("abort", stop, { once: true });
+    });
+}
+
 async function send(
     url: string,
-    { signal, fetcher = fetch }: Tools,
+    { signal, fetcher = fetch, now = () => performance.now() }: Tools,
     options: RequestInit = {},
-): Promise<Response> {
-    const expireSession = sessionExpiryHandler();
-    const response = await fetcher(url, {
-        cache: "no-store",
-        credentials: "same-origin",
-        ...options,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
-    });
-    expireSession(response.status);
-    if (!response.ok) throw new Error("The server did not answer the test.");
-    return response;
+): Promise<{ response: Response; started: number }> {
+    for (let turn = 1; ; turn++) {
+        const expireSession = sessionExpiryHandler();
+        const started = now();
+        const response = await fetcher(url, {
+            cache: "no-store",
+            credentials: "same-origin",
+            ...options,
+            signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
+        });
+        expireSession(response.status);
+        if (response.ok) return { response, started };
+        const wait = Number(response.headers.get("Retry-After"));
+        if (
+            response.status !== 429 ||
+            !(wait > 0 && wait <= LONGEST_TURN_SECONDS) ||
+            turn === TURNS
+        )
+            throw new Error("The server did not answer the test.");
+        // Not everybody should come back at the same moment.
+        await pause(wait * 1000 * (0.5 + Math.random()), signal);
+    }
 }
 
 async function measureAnswer(tools: Tools): Promise<number | undefined> {
@@ -95,8 +160,8 @@ async function measureAnswer(tools: Tools): Promise<number | undefined> {
     const times: number[] = [];
     // The first request can open a connection, which later ones reuse.
     for (let attempt = 0; attempt < 6; attempt++) {
-        const started = now();
-        await (await send("/health/live", tools)).text();
+        const { response, started } = await send("/health/live", tools);
+        await response.text();
         if (attempt > 0) times.push(now() - started);
     }
     return median(times);
@@ -104,10 +169,8 @@ async function measureAnswer(tools: Tools): Promise<number | undefined> {
 
 async function measureDownload(tools: Tools): Promise<number | undefined> {
     const now = tools.now ?? (() => performance.now());
-    const response = await send(
-        `${endpoint}/browser?size=${DOWNLOAD_BYTES}`,
-        tools,
-    );
+    const size = DOWNLOAD_BYTES[tools.visitor ? "visitor" : "owner"];
+    const { response } = await send(`${endpoint}/browser?size=${size}`, tools);
     const reader = response.body?.getReader();
     if (!reader) return undefined;
     // Count from the first bytes on, so the waiting time is not included.
@@ -140,16 +203,17 @@ async function measureUpload(
     const now = tools.now ?? (() => performance.now());
     const upload = async (size: number) => {
         const body = randomBytes(size);
-        const started = now();
-        await (
-            await send(`${endpoint}/browser`, tools, { method: "POST", body })
-        ).text();
+        const { response, started } = await send(`${endpoint}/browser`, tools, {
+            method: "POST",
+            body,
+        });
+        await response.text();
         // The answer needs one more way back, which is not part of the upload.
         return Math.max(1, now() - started - answerMs);
     };
     const first = await upload(FIRST_UPLOAD_BYTES);
     const size = Math.min(
-        LARGEST_UPLOAD_BYTES,
+        LARGEST_UPLOAD_BYTES[tools.visitor ? "visitor" : "owner"],
         Math.floor((FIRST_UPLOAD_BYTES * PART_MS) / first),
     );
     return size > FIRST_UPLOAD_BYTES

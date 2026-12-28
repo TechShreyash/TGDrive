@@ -7,24 +7,16 @@
     --hue-down: light-dark(#0e7c76, #5cc8c0);
     --hue-up: light-dark(#a35a12, #f0b067);
 }
-.performance-page,
 .preloads-page {
     --monitor-card: var(--surface-raised);
     --monitor-track: light-dark(#e6eaef, #2f3337);
 }
-.performance-page
-    :is(
-        .performance-metric-chart.mantine-Paper-root,
-        .performance-live-traffic .performance-facts > div,
-        .performance-resource-summary .performance-usage
-    ),
 .preloads-page .preload-capacity {
     border: 1px solid var(--line);
     border-radius: 12px;
     background: var(--monitor-card);
     box-shadow: none;
 }
-.performance-stat-icon,
 .preload-capacity-icon {
     --tile: var(--action);
     display: inline-grid;
@@ -36,580 +28,31 @@
     background: color-mix(in srgb, var(--tile) 14%, transparent);
     color: var(--tile);
 }
-.performance-page .performance-chart-now {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    margin-inline-start: 10px;
-    padding: 2px 8px 2px 7px;
-    border-radius: 999px;
-    background: var(--success-soft);
-    color: var(--success);
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 16px;
-    vertical-align: middle;
-}
-.performance-page .performance-chart-now::before {
-    content: "";
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: currentColor;
-}
-.performance-page h3,
 .preloads-page h3 {
     color: var(--ink);
     font-size: 16px;
     font-weight: 650;
     letter-spacing: -0.01em;
 }
-.performance-page h3 {
+.preloads-page h3 {
     font-size: 15px;
     font-weight: 600;
-}
-.workspace:has(> .performance-page) > .page-heading h1 {
-    font-size: 23px;
-    line-height: 30px;
 }
 
 /* ---------- Performance: toolbar ---------- */
-.performance-page > .performance-toolbar {
-    padding-bottom: 0;
-    margin-block-end: 12px;
-    border-bottom: 0;
-}
-.performance-page .performance-history-controls select {
-    min-height: 40px;
-    border-radius: 12px;
-    font-weight: 550;
-}
-.performance-page .performance-history-controls > .secondary-button {
-    min-height: 40px;
-    border-radius: 12px;
-}
-.performance-page .performance-history-availability {
-    margin: 0 0 12px;
-    color: var(--muted);
-    font-size: 12px;
-}
 
 /* ---------- Performance: overview ---------- */
-.performance-page .performance-overview-grid:not([hidden]) {
-    display: grid;
-    grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr);
-    align-items: start;
-    gap: 40px;
-    padding-top: 20px;
-    border-top: 1px solid var(--line);
-}
-.performance-page
-    .performance-overview-grid
-    > :is(.performance-health, .performance-all-time) {
-    grid-column: 1 / -1;
-}
-.performance-page .performance-explanation-heading h3,
-.performance-page
-    .performance-overview-resources
-    .performance-section-title
-    h3 {
-    font-size: 20px;
-    letter-spacing: -0.02em;
-}
-.performance-page .performance-explanation > .performance-detail-note {
-    border-block: 1px solid var(--line);
-    padding-block: 8px;
-}
 /* Account status stays secondary to the measured activity and charts. */
-.performance-page .performance-health {
-    --state: var(--success);
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 12px;
-    padding: 0 2px;
-    font-size: 13px;
-}
-.performance-page .performance-health[data-health="degraded"] {
-    --state: var(--warning);
-}
-.performance-page .performance-health[data-health="failing"] {
-    --state: var(--danger);
-}
-.performance-page .performance-health strong {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--state);
-    font-size: 13px;
-    font-weight: 650;
-}
-.performance-page .performance-health strong::before {
-    content: "";
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: currentColor;
-}
-.performance-page .performance-health span {
-    color: var(--muted);
-}
-.performance-page .performance-live-traffic,
-.performance-page .performance-limits,
-.performance-page .tuning-section {
-    grid-column: auto;
-    margin: 0;
-    padding: 16px 20px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--monitor-card);
-}
-.performance-page .performance-live-traffic .performance-section-title {
-    align-items: center;
-    padding: 0;
-    border: 0;
-}
-.performance-page :is(.performance-live-traffic, .performance-limits) h3 {
-    margin: 0;
-}
-.performance-page
-    :is(.performance-live-traffic, .performance-limits)
-    > .settings-help {
-    margin: 2px 0 12px;
-    color: var(--muted);
-    font-size: 12.5px;
-}
-.performance-page .performance-live-strip {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
-    margin: 16px 0 0;
-}
-.performance-page .performance-live-strip > div {
-    min-width: 0;
-}
-.performance-page .performance-live-strip dt {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--muted);
-    font-size: 12px;
-}
-.performance-page .performance-live-strip [data-series="out"] dt svg {
-    color: var(--hue-down);
-}
-.performance-page .performance-live-strip [data-series="in"] dt svg {
-    color: var(--hue-up);
-}
-.performance-page .performance-live-strip dd {
-    margin: 2px 0 0;
-    color: var(--ink);
-    font-size: 20px;
-    font-weight: 650;
-    font-variant-numeric: tabular-nums;
-}
 
 /* Resource meters lead; account capacity stays available on demand. */
-.performance-page .performance-limit-list {
-    display: grid;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
-.performance-page .performance-limit-list > li {
-    display: grid;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 0.9fr);
-    align-items: center;
-    gap: 16px;
-    min-height: 52px;
-    border-top: 1px solid var(--line-subtle);
-}
-.performance-page .performance-limit-list :is(span) {
-    display: grid;
-    gap: 2px;
-    min-width: 0;
-}
-.performance-page .performance-limit-name strong {
-    overflow: hidden;
-    color: var(--ink);
-    font-size: 14px;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.performance-page .performance-limit-list small {
-    color: var(--muted);
-    font-size: 12px;
-}
-.performance-page .performance-limit-state {
-    color: var(--success);
-    font-size: 13px;
-    font-weight: 600;
-}
-.performance-page .performance-limit-state[data-state="wait"] {
-    color: var(--warning);
-}
-.performance-page .performance-resource-meters {
-    display: grid;
-    grid-template-columns: 1fr;
-    gap: 16px;
-    margin-block: 16px;
-}
-.performance-page .performance-resource-meters .performance-usage strong {
-    font-size: 14px;
-}
-.performance-page
-    :is(.performance-limit-meter, .performance-resource-meters)
-    progress {
-    width: 100%;
-    height: 6px;
-    border: 0;
-    border-radius: 999px;
-    background: var(--monitor-track);
-    accent-color: var(--hue-slate);
-}
-.performance-page
-    :is(.performance-limit-meter, .performance-resource-meters)
-    progress::-webkit-progress-bar {
-    border-radius: 999px;
-    background: var(--monitor-track);
-}
-.performance-page
-    :is(.performance-limit-meter, .performance-resource-meters)
-    progress::-webkit-progress-value {
-    border-radius: 999px;
-    background: var(--hue-slate);
-}
-.performance-page
-    :is(.performance-limit-meter, .performance-resource-meters)
-    progress::-moz-progress-bar {
-    border-radius: 999px;
-    background: var(--hue-slate);
-}
-.performance-page
-    .performance-resource-meters
-    .performance-usage:nth-child(2)
-    progress::-webkit-progress-value {
-    background: var(--violet);
-}
-.performance-page
-    .performance-resource-meters
-    .performance-usage:nth-child(2)
-    progress::-moz-progress-bar {
-    background: var(--violet);
-}
-.performance-page
-    .performance-resource-meters
-    .performance-usage:nth-child(3)
-    progress::-webkit-progress-value {
-    background: var(--hue-teal);
-}
-.performance-page
-    .performance-resource-meters
-    .performance-usage:nth-child(3)
-    progress::-moz-progress-bar {
-    background: var(--hue-teal);
-}
 
 /* Charts */
-.performance-page .performance-network-chart {
-    grid-column: auto;
-}
-.performance-page .performance-metric-chart.mantine-Paper-root {
-    padding: 16px 20px;
-}
-.performance-page .performance-chart-heading {
-    align-items: center;
-    padding-bottom: 14px;
-    margin-bottom: 14px;
-    border-bottom: 1px solid var(--line-subtle);
-}
-.performance-page .performance-chart-heading > strong {
-    font-size: 15px;
-    font-weight: 650;
-}
-.performance-page .chart-series-primary::before,
-.performance-page .chart-series-secondary::before {
-    width: 14px;
-    height: 4px;
-    border: 0;
-    border-radius: 999px;
-    background: var(--hue-down);
-}
-.performance-page .chart-series-secondary::before {
-    border: 0;
-    background: var(--hue-up);
-}
-.performance-page .performance-chart-plot polyline {
-    stroke-width: 2;
-}
-.performance-page .performance-chart-plot .performance-plot-active {
-    stroke: var(--hue-down);
-}
-.performance-page .performance-chart-plot .performance-plot-queued {
-    stroke: var(--hue-up);
-    stroke-dasharray: 6 4;
-}
-.performance-page .performance-chart-point {
-    r: 1.4px;
-    fill: var(--hue-down);
-}
-.performance-page .performance-chart-point-secondary {
-    r: 1.4px;
-    fill: var(--hue-up);
-}
-.performance-page .performance-chart-tooltip {
-    padding: 10px 12px;
-    border-color: var(--line-subtle);
-    border-radius: 12px;
-    background: var(--surface-raised);
-    box-shadow: var(--card-shadow, 0 8px 22px -10px #0006);
-}
-.performance-page .performance-chart-note {
-    margin-top: 12px;
-}
 
 /* All-time totals */
-.performance-page .performance-all-time {
-    margin: 0;
-    padding: 14px 16px;
-}
-.performance-page .performance-all-time h3 {
-    margin: 0 0 4px;
-}
-.performance-page .performance-totals-table {
-    margin-top: 12px;
-    border-collapse: separate;
-    border-spacing: 0;
-    font-size: 13px;
-}
-.performance-page .performance-totals-table thead th {
-    padding-block: 8px;
-    border-bottom: 1px solid var(--line-subtle);
-    font-weight: 550;
-}
-.performance-page .performance-totals-table tbody :is(th, td) {
-    padding-block: 10px;
-    border-bottom: 1px solid var(--line-subtle);
-}
-.performance-page .performance-totals-table tbody th {
-    color: var(--ink);
-    font-weight: 550;
-}
-.performance-page .performance-totals-table tbody tr:last-child > * {
-    border-bottom: 0;
-}
 
 /* ---------- Performance: accounts ---------- */
-.performance-page .performance-accounts-grid:not([hidden]) {
-    gap: 12px;
-}
-.performance-page .performance-account-section {
-    padding: 14px 16px;
-}
-.performance-page .performance-account-capacity {
-    grid-column: 1 / -1;
-}
-.performance-page .performance-account-capacity .performance-table {
-    min-width: 900px;
-}
-.performance-page
-    .performance-account-capacity
-    .performance-table
-    th:first-child {
-    min-width: 190px;
-    width: 20%;
-    overflow-wrap: normal;
-    word-break: normal;
-}
-.performance-page .performance-account-capacity .performance-table :is(td, th) {
-    vertical-align: top;
-    padding: 10px 12px;
-    line-height: 1.5;
-}
-.performance-page .performance-account-meter {
-    display: block;
-    width: 100%;
-    height: 6px;
-    margin-top: 8px;
-}
-.performance-page .performance-account-meter::-webkit-meter-bar {
-    border: 0;
-    border-radius: 999px;
-    background: var(--monitor-track);
-}
-.performance-page .performance-account-meter::-webkit-meter-optimum-value,
-.performance-page .performance-account-meter::-webkit-meter-suboptimum-value,
-.performance-page
-    .performance-account-meter::-webkit-meter-even-less-good-value {
-    border-radius: 999px;
-    background: var(--action);
-}
-.performance-page .performance-account-meter::-moz-meter-bar {
-    background: var(--action);
-}
-.performance-page .performance-account-heading h3,
-.performance-page .performance-account-section > h3 {
-    margin: 0;
-}
-.performance-page .performance-account-section .performance-overview-status {
-    gap: 8px;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    background: transparent;
-}
-.performance-page
-    .performance-account-section
-    .performance-overview-status
-    > span {
-    padding: 5px 11px;
-    border-radius: 999px;
-    background: var(--hover);
-    color: var(--muted);
-    font-size: 12px;
-}
-.performance-page
-    .performance-account-section
-    .performance-overview-status
-    > span:first-child {
-    color: var(--ink);
-}
-.performance-page
-    .performance-account-section
-    .performance-overview-status
-    > span:nth-child(2) {
-    color: var(--ink);
-}
-.performance-page
-    .performance-account-section
-    .performance-overview-status
-    strong {
-    color: inherit;
-    font-weight: 700;
-}
-.performance-page .performance-table-wrap {
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-}
-.performance-page .performance-table thead {
-    background: transparent;
-}
-.performance-page .performance-table {
-    border-collapse: separate;
-    border-spacing: 0;
-}
-.performance-page .performance-table thead th {
-    padding-block: 10px;
-    border-bottom: 1px solid var(--line-subtle);
-    background: transparent;
-    color: var(--muted);
-    font-size: 12px;
-    font-weight: 550;
-}
-.performance-page .performance-table tbody :is(td, th) {
-    border-bottom: 1px solid var(--line-subtle);
-}
-.performance-page .performance-table tbody tr:last-child > * {
-    border-bottom: 0;
-}
-.performance-page .performance-table tbody tr {
-    transition: background-color var(--dur-1);
-}
-.performance-page .performance-table tbody tr:hover {
-    background: var(--hover);
-}
-.performance-page .performance-table tbody tr > :first-child {
-    border-radius: 12px 0 0 12px;
-}
-.performance-page .performance-table tbody tr > :last-child {
-    border-radius: 0 12px 12px 0;
-}
-.performance-page .performance-table tbody th {
-    color: var(--ink);
-    font-weight: 600;
-}
-.performance-page .performance-empty {
-    padding: 18px;
-    margin-top: 6px;
-    border-radius: 14px;
-    background: var(--hover);
-    color: var(--muted);
-    font-size: 13px;
-    max-width: none;
-}
-.performance-page .performance-plot-legend {
-    margin-top: 10px;
-    font-size: 12px;
-}
-.performance-page .performance-plot-legend > span::before {
-    width: 14px;
-    height: 4px;
-    border: 0;
-    border-radius: 999px;
-    background: var(--hue-slate);
-}
-.performance-page .performance-plot-legend > span + span::before {
-    background: var(--warning);
-}
-.performance-page .performance-load-plot .performance-plot-active {
-    stroke: var(--hue-slate);
-}
-.performance-page .performance-load-plot .performance-plot-queued {
-    stroke: var(--warning);
-}
 
 /* ---------- Performance: resources ---------- */
-.performance-page .performance-resource-charts:not([hidden]) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 18px;
-}
-.performance-page .performance-resource-charts .performance-metric-chart {
-    padding-top: 20px;
-}
-.performance-page [role="tabpanel"] > .performance-section {
-    margin-top: 16px;
-}
-.performance-page .performance-overview-grid > .performance-section {
-    margin-top: 0;
-}
-.performance-page .performance-section-title {
-    align-items: center;
-}
-.performance-page .performance-section-title h3 {
-    margin: 0;
-}
-.performance-page .performance-resource-summary {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    margin-block: 14px 12px;
-}
-.performance-page .performance-resource-summary .performance-usage {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 12px 14px;
-    min-width: 0;
-}
-.performance-page .performance-usage > div {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-}
-.performance-page .performance-usage > div > span {
-    font-size: 13px;
-}
-.performance-page .performance-usage strong {
-    color: var(--ink);
-    font-size: 16px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-}
-.performance-page .performance-usage progress {
-    height: 6px;
-}
-.performance-page .performance-usage progress,
 .preloads-page .preload-capacity-tier progress,
 .preloads-page .preload-capacity-unavailable {
     margin: 0;
@@ -620,98 +63,37 @@
     :is(.preload-capacity-tier progress, .preload-capacity-unavailable) {
     height: 10px;
 }
-.performance-page .performance-usage progress::-webkit-progress-bar,
 .preloads-page .preload-capacity-tier progress::-webkit-progress-bar {
     border-radius: 999px;
     background: var(--monitor-track);
 }
-.performance-page .performance-usage progress::-webkit-progress-value,
 .preloads-page .preload-capacity-tier progress::-webkit-progress-value {
     border-radius: 999px;
     background: var(--hue-slate);
 }
-.performance-page .performance-usage progress::-moz-progress-bar {
-    background: var(--hue-slate);
-}
-.performance-page
-    .performance-usage:nth-child(2)
-    progress::-webkit-progress-value,
 .preloads-page
     .preload-capacity-tier:first-child
     progress::-webkit-progress-value {
     background: var(--violet);
 }
-.performance-page .performance-usage:nth-child(2) progress::-moz-progress-bar,
 .preloads-page .preload-capacity-tier:first-child progress::-moz-progress-bar {
     background: var(--violet);
 }
-.performance-page
-    .performance-usage:nth-child(3)
-    progress::-webkit-progress-value,
 .preloads-page
     .preload-capacity-tier:last-child
     progress::-webkit-progress-value {
     background: var(--hue-teal);
 }
-.performance-page .performance-usage:nth-child(3) progress::-moz-progress-bar,
 .preloads-page .preload-capacity-tier:last-child progress::-moz-progress-bar {
     background: var(--hue-teal);
-}
-.performance-page .performance-overview-meters .performance-usage progress {
-    height: 6px;
-}
-.performance-page
-    .performance-overview-meters
-    .performance-usage
-    progress::-webkit-progress-value {
-    background: var(--action);
-}
-.performance-page
-    .performance-overview-meters
-    .performance-usage
-    progress::-moz-progress-bar {
-    background: var(--action);
-}
-.performance-page .performance-cache-link {
-    align-items: center;
-    padding-bottom: 0;
-    margin-bottom: 18px;
-    border-bottom: 0;
-}
-.performance-page .performance-cache-link > span {
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: var(--hover);
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
-}
-.performance-page .performance-memory-details {
-    gap: 12px;
-    margin-block: 12px;
-    padding: 0;
-    border: 0;
-}
-.performance-page .performance-memory-details > div {
-    padding: 12px 14px;
-}
-.performance-page .performance-memory-details dd:first-of-type {
-    font-size: 16px;
-    font-weight: 600;
-}
-.performance-page .performance-memory-details dd + dd {
-    font-size: 13px;
-    font-weight: 400;
-}
-.performance-page .performance-detail-note > summary {
-    min-height: 44px;
-    align-content: center;
-    width: fit-content;
-    cursor: pointer;
 }
 
 /* ---------- Preloads ---------- */
 .preloads-page .preload-capacity {
-    padding: 14px 18px 16px;
+    padding: 18px 20px;
+    border-color: var(--line-subtle);
+    border-radius: 16px;
+    background: light-dark(var(--surface), var(--surface-subtle));
 }
 .preloads-page .preload-capacity-header {
     flex-wrap: wrap;
@@ -779,8 +161,7 @@
     margin-bottom: 8px;
 }
 .preloads-page .preload-inventory-toolbar {
-    padding-bottom: 8px;
-    margin-bottom: 0;
+    margin-bottom: 8px;
 }
 .preloads-page .preload-filters button[aria-pressed="true"] {
     background: var(--hover);
@@ -807,8 +188,9 @@
     align-items: center;
     gap: 2px 12px;
     min-height: 52px;
-    padding: 6px 4px 6px 8px;
-    border-bottom: 1px solid var(--line-subtle);
+    padding: 8px;
+    border-bottom: 0;
+    border-radius: 12px;
     transition: background-color var(--dur-1);
 }
 .preloads-page .cached-file:hover {
@@ -834,12 +216,16 @@
 }
 .preloads-page .cache-coverage {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto 96px;
+    grid-template-columns: minmax(0, 1fr) 150px 120px 36px;
     align-items: center;
-    gap: 12px;
+    gap: 16px;
 }
-.preloads-page .cache-coverage[data-complete="true"] {
-    grid-template-columns: minmax(0, 1fr) auto 96px;
+.preloads-page .cache-coverage-percent {
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: end;
 }
 .preloads-page .cached-file-heading {
     display: grid;
@@ -862,24 +248,17 @@
     font-size: 12px;
     line-height: 18px;
 }
-.preloads-page .cache-ready-state {
+.preloads-page .cache-ready-state,
+.preloads-page .cache-ready-state[data-complete="true"] {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    justify-self: end;
-    padding: 1px 8px;
-    border-radius: 999px;
-    background: var(--hover);
-    color: var(--ink);
-    font-size: 11.5px;
-    font-weight: 600;
+    gap: 7px;
+    padding: 0;
+    background: none;
+    color: var(--muted);
+    font-size: 12.5px;
     line-height: 18px;
     white-space: nowrap;
-}
-.preloads-page .cache-ready-state[data-complete="true"] {
-    padding: 1px 8px;
-    background: var(--success-soft);
-    color: var(--success);
 }
 .preloads-page .cache-ready-state::before {
     content: "";
@@ -889,10 +268,10 @@
     background: var(--warning);
 }
 .preloads-page .cache-ready-state[data-complete="true"]::before {
-    background: currentColor;
+    background: var(--success);
 }
 .preloads-page .cache-coverage svg {
-    width: 96px;
+    width: 120px;
     height: 6px;
     margin: 0;
     border-radius: 999px;
@@ -957,63 +336,7 @@
 }
 
 /* ---------- Phone ---------- */
-@media (max-width: 1100px) {
-    .performance-page .performance-overview-grid:not([hidden]) {
-        grid-template-columns: minmax(0, 1fr);
-    }
-}
-@media (max-width: 960px) {
-    .performance-page .performance-live-strip {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        row-gap: 10px;
-    }
-    .performance-page .performance-resource-summary {
-        grid-template-columns: minmax(0, 1fr);
-    }
-}
 @media (max-width: 720px) {
-    .performance-page .performance-overview-grid:not([hidden]) {
-        grid-template-columns: 1fr;
-        gap: 20px;
-    }
-    .performance-page .performance-metric-chart.mantine-Paper-root,
-    .performance-page .performance-all-time,
-    .performance-page .performance-account-section {
-        padding: 14px;
-    }
-    .performance-page .performance-limit-list > li {
-        grid-template-columns: minmax(0, 1fr) auto;
-        gap: 4px 12px;
-        padding-block: 8px;
-    }
-    .performance-page .performance-limit-meter {
-        grid-column: 1 / -1;
-        grid-row: 2;
-    }
-    .performance-page .performance-resource-charts:not([hidden]) {
-        grid-template-columns: minmax(0, 1fr);
-    }
-    .performance-page .performance-memory-details > div {
-        display: block;
-        padding: 12px 14px;
-    }
-    .performance-page .performance-memory-details > div + div {
-        border-top: 1px solid var(--line-subtle);
-    }
-    .performance-page .performance-memory-details dd {
-        margin-top: 4px;
-        text-align: start;
-    }
-    .performance-page .performance-memory-details small {
-        margin-top: 4px;
-    }
-    .performance-page .performance-chart-heading > strong {
-        font-size: 14px;
-    }
-    .performance-page .performance-history-controls select,
-    .performance-page .performance-history-controls > .secondary-button {
-        min-height: 44px;
-    }
     .preloads-page .preload-capacity-meters {
         grid-template-columns: minmax(0, 1fr);
     }
@@ -1025,13 +348,16 @@
         gap: 2px 10px;
         padding-inline: 4px 0;
     }
-    .preloads-page .cache-coverage,
-    .preloads-page .cache-coverage[data-complete="true"] {
+    .preloads-page .cache-coverage {
         grid-template-columns: minmax(0, 1fr) auto;
         gap: 4px 8px;
     }
+    .preloads-page .cached-file-heading {
+        grid-column: 1 / -1;
+    }
     .preloads-page .cache-coverage svg {
         grid-column: 1 / -1;
+        grid-row: 3;
         width: 100%;
     }
     .preloads-page .cache-coverage[data-complete="true"] svg {

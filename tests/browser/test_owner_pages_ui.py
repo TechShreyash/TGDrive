@@ -194,7 +194,8 @@ def test_shared_links_concise_expiry_keeps_exact_timezone(server, browser):
                 for index, selector in enumerate(
                     (
                         ".share-item",
-                        ".share-dates",
+                        ".share-expiry",
+                        ".share-created",
                         ".share-opens",
                         ".share-row-actions",
                     )
@@ -203,6 +204,13 @@ def test_shared_links_concise_expiry_keeps_exact_timezone(server, browser):
                     cell = row.locator(selector).bounding_box()
                     assert head and cell
                     assert abs(head["x"] - cell["x"]) <= 1
+            # Only the folder has an embed link; it must not move other actions.
+            for action in ("copy", "edit", "locate", "remove"):
+                lefts = page.locator(f".share-{action}").evaluate_all(
+                    "nodes => nodes.map(node => node.getBoundingClientRect().left)"
+                )
+                assert len(lefts) == 3
+                assert max(lefts) - min(lefts) < 1, (width, action, lefts)
             if width in (1440, 390):
                 page.screenshot(
                     path=ARTIFACTS / f"shares-concise-{width}.png",

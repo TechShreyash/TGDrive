@@ -350,10 +350,17 @@
     gap: 14px;
     font-size: 12.5px;
 }
+/* The bar starts below the name and keeps clear of the text above it. */
+.transfer-page
+    :is(.transfer-item, .transfer-batch-summary):has(
+        > :is(progress, .transfer-precheck-progress)
+    ) {
+    padding-bottom: 17px;
+}
 .transfer-page :is(.transfer-item, .transfer-batch-summary) > progress,
 .transfer-page .transfer-precheck-progress {
-    inset: auto 12px 2px;
-    width: calc(100% - 24px);
+    inset: auto 12px 5px 60px;
+    width: calc(100% - 72px);
     height: 4px;
     border-radius: 999px;
 }
@@ -375,6 +382,10 @@
         grid-template-columns: 36px minmax(0, 1fr) 46px auto 148px;
         grid-template-rows: minmax(21px, auto) minmax(18px, auto);
     }
+    /* Percentage, numbers and buttons share the centre line of the row. */
+    .transfer-page .transfer-batch-percent {
+        grid-area: 1 / 3 / 3 / 4;
+    }
     .transfer-page .transfer-item-actions {
         grid-area: 1 / 5 / 3 / 6;
     }
@@ -382,10 +393,17 @@
         display: contents;
     }
     .transfer-page .transfer-row-status {
-        grid-area: 2 / 2 / 3 / 5;
+        grid-area: 2 / 2;
+    }
+    /* An error has no numbers beside it, so it may use their space. */
+    .transfer-page
+        .transfer-row-status[data-wraps]:not(
+            :has(+ .transfer-row-details > :not(:empty))
+        ) {
+        grid-column-end: 5;
     }
     .transfer-page .transfer-row-details {
-        grid-area: 1 / 4;
+        grid-area: 1 / 4 / 3 / 5;
         display: grid;
         grid-template-columns: 132px 84px 152px;
         justify-items: end;
@@ -420,6 +438,20 @@
             minmax(18px, auto);
         column-gap: 10px;
         padding-block: 10px 13px;
+    }
+    .transfer-page .transfer-item:has([data-wraps]) {
+        grid-template-rows: minmax(22px, auto) minmax(20px, auto) auto;
+    }
+    .transfer-page
+        :is(.transfer-item, .transfer-batch-summary):has(
+            > :is(progress, .transfer-precheck-progress)
+        ) {
+        padding-bottom: 19px;
+    }
+    .transfer-page :is(.transfer-item, .transfer-batch-summary) > progress,
+    .transfer-page .transfer-precheck-progress {
+        left: 58px;
+        width: calc(100% - 70px);
     }
     .transfer-page .transfer-item-actions {
         grid-area: 1 / 3 / 3 / 4;

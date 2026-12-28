@@ -210,6 +210,10 @@
     overflow-y: auto;
     overscroll-behavior: contain;
 }
+/* The seek picture appears in the same place. Screen readers keep the message. */
+.advanced-state-buffering[data-behind-picture="true"] {
+    opacity: 0;
+}
 .advanced-state-buffering .advanced-state-content {
     width: fit-content;
     max-width: 100%;

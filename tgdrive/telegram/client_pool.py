@@ -1100,6 +1100,7 @@ class ClientPool:
                     uploads=slot.media_active,
                     downloads=slot.download_active,
                     combined_limit=self._media_per_bot,
+                    connected=self._slot_is_healthy(slot),
                     cooldown_seconds=max(0.0, slot.cooldown_until - time.time()),
                     requests=scheduler.snapshot() if scheduler is not None else None,
                 )

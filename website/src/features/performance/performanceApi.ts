@@ -448,6 +448,8 @@ export interface AccountPerformance {
     uploads: number;
     downloads: number;
     combined_limit: number;
+    /** False while the server has no working connection to this account. */
+    connected?: boolean;
     cooldown_seconds: number;
     requests?: {
         active: number;

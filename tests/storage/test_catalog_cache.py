@@ -98,7 +98,7 @@ def test_a_change_during_a_shared_listing_starts_it_over(
 ):
     """The permission and the contents must belong to one state."""
     home, inner, _, token = shared
-    store.list_page(inner, share_token=token)
+    store.list_page(inner, share_token=token, limit=50)  # Not the page read below.
     rows = store._listings._page_rows
     sessions = []
 
@@ -314,3 +314,121 @@ def test_the_number_of_remembered_items_is_limited(monkeypatch):
     assert len(cache._folders) == 3 and len(cache._files) == 2
     assert cache.chain("8") and cache.chain("file 8", full=True)
     assert cache.chain("1") is None  # MongoDB is asked again.
+
+
+@pytest.fixture
+def counting(store, monkeypatch):
+    """Every time MongoDB counts the items of a folder."""
+    asked = []
+    aggregate = store.db.nodes.aggregate
+
+    def observed(stages, **options):
+        if "$group" in stages[-1]:
+            asked.append(stages)
+        return aggregate(stages, **options)
+
+    monkeypatch.setattr(store.db.nodes, "aggregate", observed)
+    return asked
+
+
+def test_a_folder_is_counted_once_until_something_changes(store, counting):
+    home = "/" + store.create_folder("/", "Home")["id"]
+    for index in range(3):
+        store.create_folder(home, f"folder {index}")
+        store.add_file(home, f"file {index}.txt", 5, 3)
+    expected = store.list_page(home, limit=4)
+    for limit in (2, 3, 5, 10):  # Pages with folders only, with both, and with all.
+        page = store.list_page(home, limit=limit)
+        assert page["total"] == 6
+        assert [row["id"] for row in page["items"]][:4] == [
+            row["id"] for row in expected["items"]
+        ][:limit]
+    assert store.list_page(home, offset=4, limit=2)["total"] == 6
+    assert len(counting) == 1
+    assert store.list_page(home, group="docs")["total"] == 3  # Counted on its own.
+    assert len(counting) == 2
+
+
+@pytest.mark.parametrize(
+    "change", ["file", "folder", "rename", "move in", "move out", "trash", "restore"]
+)
+def test_a_remembered_count_never_hides_a_change(store, change):
+    home = "/" + store.create_folder("/", "Home")["id"]
+    file = home + "/" + store.add_file(home, "file.txt", 5, 3)["id"]
+    other = "/" + store.add_file("/", "other.mp4", 5, 4)["id"]
+    trashed = home + "/" + store.add_file(home, "old.txt", 5, 5)["id"]
+    store.set_trashed(trashed, True)
+    empty = "/" + store.create_folder("/", "Empty")["id"]
+    folders = {"/": None, home: None, empty: None}
+
+    def shown():
+        return {
+            (folder, group): (page["total"], [row["name"] for row in page["items"]])
+            for folder in folders
+            for group in (None, "docs", "media", "folder")
+            for page in [store.list_page(folder, group=group)]
+        }
+
+    before = shown()
+    if change == "file":
+        store.add_file(empty, "new.txt", 5, 6)
+    elif change == "folder":
+        store.create_folder(empty, "New")
+    elif change == "rename":
+        store.rename(file, "renamed.txt")
+    elif change == "move in":
+        store.move(other, home)
+    elif change == "move out":
+        store.move(file, empty)
+    else:
+        store.set_trashed(file if change == "trash" else trashed, change == "trash")
+    after = shown()
+    assert after != before
+    assert after == shown()  # From memory.
+    store._catalog_session._cache.reset(1)
+    assert after == shown()
+
+
+def test_an_opened_page_comes_from_memory_until_something_changes(store, monkeypatch):
+    home = "/" + store.create_folder("/", "Home")["id"]
+    for index in range(5):
+        store.add_file(home, f"file {index}.txt", 5, 3)
+    token = store.create_share(home)
+
+    def read():
+        first = store.list_page(home, limit=2)
+        return (
+            first,
+            store.list_page(home, limit=2, after=first["next_cursor"]),
+            store.list_page(home, limit=2, offset=3, sort="size"),
+            store.list_page(home, limit=2, share_token=token),
+        )
+
+    expected = read()
+
+    def unexpected(*_, **__):
+        raise AssertionError("MongoDB was asked again")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.db.nodes, "aggregate", unexpected)
+        patch.setattr(store.db.nodes, "find", unexpected)
+        again = read()
+        again[0]["items"].clear()  # An answer belongs to its caller.
+        assert read() == expected
+    store.add_file(home, "another.txt", 5, 3)
+    assert store.list_page(home, limit=2)["items"][0]["name"] == "another.txt"
+
+
+def test_remembered_pages_stay_small(monkeypatch):
+    monkeypatch.setattr(catalog_cache, "MAX_PAGE_ROWS", 10)
+    monkeypatch.setattr(catalog_cache, "MAX_ROWS_IN_PAGE", 6)
+    cache = CatalogCache()
+    rows = tuple({"_id": str(index)} for index in range(7))
+    for index in range(9):
+        cache.remember(cache.version(), page=((index,), (rows[:4], (0, 4))))
+    assert [index for index in range(9) if cache.page((index,))] == [7, 8]
+    for index in range(20, 60):  # Many empty folders cannot fill the memory either.
+        cache.remember(cache.version(), page=((index,), ((), (0, 0))))
+    assert sum(cache.page((index,)) is not None for index in range(60)) == 10
+    cache.remember(cache.version(), page=((99,), (rows, (0, 7))))
+    assert cache.page((99,)) is None

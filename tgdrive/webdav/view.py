@@ -12,13 +12,14 @@ from pathlib import Path
 from typing import Any
 
 from tgdrive.storage.catalog_names import NamedPlace
+from tgdrive.storage.client_facts import EMPTY_CHECKSUMS
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import ROOT_ID, _name_key
 from tgdrive.transfers.tasks import TransferRecord
 from tgdrive.webdav.empty import EmptyFile, EmptyFiles
 from tgdrive.webdav.paths import href
 from tgdrive.webdav.pending import PendingFiles, staged_path
-from tgdrive.webdav.xml import Entry, PropertyRequest, describe
+from tgdrive.webdav.xml import CHECKSUMS, Entry, PropertyRequest, describe
 
 # Each page is one short database query, and its XML is about 250 KB.
 PAGE_ITEMS = 500
@@ -61,21 +62,28 @@ def _catalog_entry(item: dict[str, Any], parent_id: str | None) -> CatalogEntry:
         name="TGDrive" if item["id"] == ROOT_ID else item["name"],
         folder=folder,
         size=item["size"],
-        modified=datetime.fromisoformat(item["upload_date"]),
+        modified=datetime.fromisoformat(item.get("modified_at") or item["upload_date"]),
         content_type="" if folder else content_type(item["name"]),
+        checksums=item.get("checksums"),
     )
 
 
 def _pending_entry(record: TransferRecord, folder: str) -> PendingEntry:
     name = record.context["name"]
+    modified = record.context.get("modified_at")
     return PendingEntry(
         id=record.id,
         parent_id=folder,
         name=name,
         folder=False,
         size=record.context["size"],
-        modified=datetime.fromtimestamp(int(record.created_at), UTC),
+        modified=(
+            datetime.fromisoformat(modified)
+            if modified is not None
+            else datetime.fromtimestamp(int(record.created_at), UTC)
+        ),
         content_type=content_type(name),
+        checksums=record.context.get("checksums"),
         path=staged_path(record),
     )
 
@@ -87,8 +95,9 @@ def _empty_entry(file: EmptyFile) -> EmptyEntry:
         name=file.name,
         folder=False,
         size=0,
-        modified=datetime.fromisoformat(file.created_at),
+        modified=datetime.fromisoformat(file.modified_at),
         content_type=content_type(file.name),
+        checksums=EMPTY_CHECKSUMS,
     )
 
 
@@ -159,6 +168,7 @@ class DriveView:
         for key, identity in pending.items():
             extra[key] = _pending_entry(waiting[identity], folder.id)
         previous: tuple[str, str] | None = None
+        with_checksums = CHECKSUMS in (request.names or ())
 
         def render(entry: Entry) -> str:
             address = href([*names, entry.name], folder=entry.folder)
@@ -167,7 +177,9 @@ class DriveView:
         def page(after: str | None) -> tuple[bytes, str | None]:
             nonlocal previous
             path = "/" if folder.id == ROOT_ID else "/" + folder.id
-            result = self.store.list_page(path, limit=PAGE_ITEMS, after=after)
+            result = self.store.list_page(
+                path, limit=PAGE_ITEMS, after=after, checksums=with_checksums
+            )
             rows = []
             for item in result["items"]:
                 key = _name_key(item["name"])

@@ -86,6 +86,7 @@ class ApiBodyGuardMiddleware:
             "/api/v1/folders/tree",
             "/api/v1/nodes/active-links",
             "/api/v1/nodes/bulk",
+            "/api/v1/nodes/copy",
             "/api/v1/nodes/move",
             "/api/v1/archives",
             "/api/v1/speedcheck/browser",

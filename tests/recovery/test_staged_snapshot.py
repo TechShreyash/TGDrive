@@ -111,6 +111,21 @@ def test_round_trip_typed_rows_and_replica_messages(tmp_path, snapshot):
         result.mapping("42")
 
 
+def test_a_copied_file_moves_to_the_backup_channel_with_its_original(
+    tmp_path, snapshot
+):
+    """A copy lists the same Telegram messages as its original."""
+    original = file_node(snapshot)
+    copied = PortableCatalog.node_document(
+        "copied-file-id", "root", "Copy.txt", "file", message_id=41, size=3
+    )
+    snapshot["database"]["nodes"].append(copied)
+    result = stage(tmp_path, snapshot)
+    assert result.file_count == 2
+    moved = {row["_id"]: row["message_id"] for row in result.nodes(BACKUP)}
+    assert moved[original["_id"]] == moved["copied-file-id"] == 141
+
+
 @pytest.mark.parametrize(
     "location", ["envelope", "collection", "record", "nested", "mapping"]
 )

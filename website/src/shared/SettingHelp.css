@@ -3,6 +3,8 @@
     place-items: center;
     min-width: 32px;
     min-height: 32px;
+    /* The target is higher than a text line; it must not push lines apart. */
+    margin-block: -8px;
     border-radius: 6px;
     color: var(--muted);
     vertical-align: middle;
@@ -34,5 +36,6 @@
     .setting-help-button {
         min-width: 44px;
         min-height: 44px;
+        margin-block: -13px;
     }
 }

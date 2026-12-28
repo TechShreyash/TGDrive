@@ -374,11 +374,10 @@ def test_demo_allows_file_crud_uploads_shares_and_preload_actions(demo_owner):
         == 200
     )
     runtime.preloads.cancel.assert_awaited_once_with("demo-preload")
-    assert (
-        client.post("/api/v1/preloads/clear", json={}, headers=ORIGIN).status_code
-        == 200
-    )
-    runtime.preloads.clear.assert_awaited_once_with(None)
+    cleared = client.post("/api/v1/preloads/clear", json={}, headers=ORIGIN)
+    assert cleared.status_code == 403
+    assert cleared.json()["code"] == "DEMO_MODE_READ_ONLY"
+    runtime.preloads.clear.assert_not_awaited()
     for trash in (True, False, True):
         assert (
             client.post(
@@ -418,7 +417,7 @@ def test_mongo_bootstrap_never_saves_demo_policy(demo_mode):
 def test_legacy_mongo_bootstrap_cannot_supply_demo_policy(
     tmp_path, monkeypatch, saved_mode, env_mode
 ):
-    document = settings_values(DEMO_MODE=saved_mode)
+    document = settings_values(DEMO_MODE=saved_mode, DEMO_OPEN=False)
     for key in (*document, "ADMIN_PASSWORD_HASH"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("MONGODB_URI", "mongodb://synthetic.invalid")
@@ -440,6 +439,7 @@ def test_legacy_mongo_bootstrap_cannot_supply_demo_policy(
     settings = Settings(_env_file=None)
 
     assert settings.demo_mode is (env_mode == "true")
+    assert settings.demo_open is True
     assert settings.api_id == document["API_ID"]
     assert settings.api_hash.get_secret_value() == document["API_HASH"]
     assert settings.session_secret.get_secret_value() == document["SESSION_SECRET"]

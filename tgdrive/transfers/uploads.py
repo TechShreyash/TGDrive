@@ -39,6 +39,7 @@ from tgdrive.core.errors import (
     ValidationError,
 )
 from tgdrive.core.security import safe_name
+from tgdrive.storage.client_facts import ContentDigests
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.store import (
     FolderUploadDestinationError,
@@ -69,6 +70,8 @@ _SMALL_UPLOAD_BYTES = 4 * CHUNK_SIZE
 _STOP_SECONDS = 10.0
 # An upload that restarts interrupt again and again replaces all earlier tries.
 _MAX_REPLACED = 20
+# An upload of unknown size reserves this much space ahead of its bytes.
+_RESERVED_AHEAD = 8 * CHUNK_SIZE
 _DATABASE_ERRORS = (DriveError, PyMongoError, DatabaseUnavailable)
 _FOLDER_ERRORS = (
     NotFoundError,
@@ -134,6 +137,9 @@ class ResumableUploads:
         self._items: dict[str, dict[str, Any]] = {}
         self._terminal_expiry: dict[str, float] = {}
         self._progress: dict[str, _Progress] = {}
+        # Checksums of the bytes so far. They are not saved: after a restart the
+        # check of the whole file makes them again.
+        self._digests: dict[str, ContentDigests] = {}
         # Ended receipts whose last save failed. The next new upload saves them.
         self._unsaved: set[str] = set()
         for row in self._mongo.find({}):
@@ -363,6 +369,7 @@ class ResumableUploads:
                 del self._requests[request["key"]]
             del self._terminal_expiry[upload_id]
             self._progress.pop(upload_id, None)
+            self._digests.pop(upload_id, None)
 
     def _save(self, item: dict[str, Any]) -> None:
         from datetime import UTC, datetime
@@ -379,6 +386,7 @@ class ResumableUploads:
         )
         if "purge_at" in document:
             self._terminal_expiry[item["id"]] = document["purge_at"].timestamp()
+            self._digests.pop(item["id"], None)
         else:
             self._terminal_expiry.pop(item["id"], None)
         progress = self._progress_of(item["id"])
@@ -676,12 +684,14 @@ class ResumableUploads:
         folder_upload: dict[str, Any] | None = None,
         request_key: str | None = None,
         replaces: str | None = None,
+        modified_at: str | None = None,
         webdav: bool = False,
     ) -> dict[str, Any]:
         """Open a receipt. Repeating a request with its key returns the same one.
 
-        ``replaces`` names the receipt of the same file that a restart ended. A
-        ``webdav`` client keeps its exact file name and never resumes a receipt.
+        ``replaces`` names the receipt of the same file that a restart ended.
+        ``modified_at`` is the file's own date. A ``webdav`` client keeps its exact
+        file name and never resumes a receipt.
         """
         ended = [replaces] if replaces else []
         if earlier := self._items.get(replaces or ""):
@@ -694,6 +704,7 @@ class ResumableUploads:
                 total_size,
                 folder_upload,
                 replaces=ended,
+                modified_at=modified_at,
                 webdav=webdav,
             )
         request = {
@@ -702,7 +713,13 @@ class ResumableUploads:
         }
         async with self.locks.setdefault(request_key, asyncio.Lock()):
             return await self._requested(request) or await self._create(
-                name, parent_id, total_size, folder_upload, request, ended
+                name,
+                parent_id,
+                total_size,
+                folder_upload,
+                request,
+                ended,
+                modified_at,
             )
 
     async def _requested(self, request: dict[str, str]) -> dict[str, Any] | None:
@@ -741,6 +758,7 @@ class ResumableUploads:
         folder_upload: dict[str, Any] | None,
         request: dict[str, str] | None = None,
         replaces: Sequence[str] = (),
+        modified_at: str | None = None,
         webdav: bool = False,
     ) -> dict[str, Any]:
         # Refuse before the browser sends any bytes, not after all of them.
@@ -760,6 +778,8 @@ class ResumableUploads:
             item["request"] = request
         if replaces:
             item["replaces"] = list(replaces)
+        if modified_at is not None:
+            item["modified_at"] = modified_at
         if webdav:
             item |= {"name": name, "webdav": True}
         with self._reserve(item) as remaining:
@@ -767,6 +787,44 @@ class ResumableUploads:
                 lambda: self._open_receipt(item, outstanding_bytes=remaining)
             )
         return item
+
+    async def resize(self, upload_id: str, received: int, *, ended: bool) -> None:
+        """Set the size of an upload that did not announce one.
+
+        ``received`` counts its bytes including the next chunk. Until the last one it
+        reserves some space ahead, like an upload that names its size at the start.
+        """
+        async with self.locks.setdefault(upload_id, asyncio.Lock()):
+            item = await self._active_item(upload_id)
+            if item["state"] != "receiving" or received < item["offset"]:
+                raise UploadError("This upload no longer accepts chunks")
+            limit = self.settings.upload_limit
+            if received > limit - (not ended):
+                raise UploadError("File exceeds the configured upload limit", 413)
+            if not ended and received + CHUNK_SIZE <= item["total_size"]:
+                return
+
+            def publish(size: int) -> None:
+                self._items[upload_id] = item | {"total_size": size}
+
+            if ended:
+                publish(received)  # Never more than is reserved already.
+                return
+            for ahead in (_RESERVED_AHEAD, CHUNK_SIZE):
+                try:
+                    reserve_staging(
+                        self.settings,
+                        self.manager,
+                        min(limit, received + ahead),
+                        publish,
+                        receipts=self,
+                        exclude=upload_id,
+                        written=item["offset"],
+                    )
+                    return
+                except StorageUnavailable as exc:
+                    refused = UploadError(str(exc), exc.status)
+            raise refused
 
     async def append(
         self, upload_id: str, offset: int, body: bytes | bytearray
@@ -816,6 +874,14 @@ class ResumableUploads:
                     handle.truncate(offset)
                     handle.seek(offset)
                     handle.write(body)
+                if offset == 0:
+                    self._digests[upload_id] = ContentDigests()
+                digests = self._digests.get(upload_id)
+                if digests is not None:
+                    if digests.size == offset:
+                        digests.update(body)
+                    else:  # A chunk was written before but not counted.
+                        del self._digests[upload_id]
                 return hashlib.sha256(body).hexdigest()
 
             work = asyncio.get_running_loop().run_in_executor(None, write)
@@ -927,8 +993,17 @@ class ResumableUploads:
         if saved:
             logger.info("Saved the position of %s unfinished uploads", saved)
 
+    def received_checksums(self, upload_id: str) -> dict[str, str] | None:
+        """MD5 and SHA-1 of everything that arrived, if no restart was between."""
+        digests, item = self._digests.get(upload_id), self._items.get(upload_id)
+        if digests is None or item is None or digests.size != item["offset"]:
+            return None
+        return digests.result()
+
     @staticmethod
-    def _check_chunks(item: dict[str, Any], handle: BinaryIO) -> str:
+    def _check_chunks(
+        item: dict[str, Any], handle: BinaryIO, digests: ContentDigests | None = None
+    ) -> str:
         """Compare staged bytes with the received ones; return their checksum."""
         expected_offset = 0
         whole = hashlib.sha256()
@@ -946,6 +1021,8 @@ class ResumableUploads:
             ):
                 raise UploadError("Staged file checksum failed. Select the file again.")
             expected_offset += len(content)
+            if digests is not None:
+                digests.update(content)
             if not single:
                 whole.update(content)
         if expected_offset != item["offset"]:
@@ -953,7 +1030,9 @@ class ResumableUploads:
         return item["checksums"][0]["sha256"] if single else whole.hexdigest()
 
     @classmethod
-    def _verify(cls, item: dict[str, Any], path: Path) -> str:
+    def _verify(
+        cls, item: dict[str, Any], path: Path, digests: ContentDigests | None = None
+    ) -> str:
         """Check a file whose bytes have all arrived; return its checksum."""
         if (
             not path.is_file()
@@ -963,7 +1042,7 @@ class ResumableUploads:
                 "Staged bytes are missing or incomplete. Select the file again."
             )
         with path.open("r+b") as handle:
-            checksum = cls._check_chunks(item, handle)
+            checksum = cls._check_chunks(item, handle, digests)
             # The browser may leave now, so the bytes must survive a power loss.
             os.fsync(handle.fileno())
         return checksum
@@ -998,7 +1077,7 @@ class ResumableUploads:
             cancelled = False
             while True:
                 try:
-                    checksum = await asyncio.shield(verification)
+                    checksum, checksums = await asyncio.shield(verification)
                     break
                 except asyncio.CancelledError:
                     if verification.cancelled():
@@ -1028,6 +1107,8 @@ class ResumableUploads:
                     transfer_id=upload_id,
                     destination_id=item["parent_node_id"],
                     sha256=checksum,
+                    checksums=checksums,
+                    modified_at=item.get("modified_at"),
                     **({} if webdav is None else {"webdav": webdav}),
                     **(
                         {"folder_upload": copy.deepcopy(item["folder_upload"])}
@@ -1079,9 +1160,15 @@ class ResumableUploads:
                     type(exc).__name__,
                 )
 
-    async def _verify_staged(self, item: dict[str, Any]) -> str:
+    async def _verify_staged(self, item: dict[str, Any]) -> tuple[str, dict[str, str]]:
+        checksums = self.received_checksums(item["id"])
+        path = self.path(item["id"])
         async with self._verifying:
-            return await _worker(self._verify, item, self.path(item["id"]))
+            if checksums is not None:
+                return await _worker(self._verify, item, path), checksums
+            digests = ContentDigests()
+            sha256 = await _worker(self._verify, item, path, digests)
+            return sha256, digests.result()
 
     def _cancel_receiving(self, item: dict[str, Any]) -> None:
         (self.root / (item["id"] + ".part")).unlink(missing_ok=True)

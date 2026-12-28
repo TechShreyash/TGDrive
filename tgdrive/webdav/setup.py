@@ -14,6 +14,7 @@ from tgdrive.core.security import SessionManager
 from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.web.context import AppWebContext
+from tgdrive.web.demo_access import is_demo_restricted
 from tgdrive.web.file_delivery import FileDeliveryService
 from tgdrive.webdav.app import WebDav, signed_in
 from tgdrive.webdav.passwords import WebDavAccess
@@ -51,9 +52,7 @@ def register_webdav(
     stream_file: Callable[..., Awaitable[Response]],
 ) -> WebDavAccess:
     settings = context.settings
-    access = WebDavAccess(
-        lambda: app.state.runtime.mongo, available=not settings.demo_mode
-    )
+    access = WebDavAccess(lambda: app.state.runtime.mongo)
     app.state.webdav = access
     # The file rules of the website, for requests with an app password instead of a
     # session. A cookie never opens this address, and a password no other one.
@@ -78,9 +77,15 @@ def _register_settings(
         return [admin, Depends(log_operation(operation), scope="function")]
 
     @app.get(_SETTINGS, dependencies=[admin])
-    async def webdav_settings(response: Response) -> dict[str, object]:
+    async def webdav_settings(
+        request: Request, response: Response
+    ) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
-        return await access.snapshot()
+        shown = await access.snapshot()
+        if is_demo_restricted(request):
+            # Only the owner of a demo connects. Visitors see no password names.
+            return shown | {"available": False, "passwords": []}
+        return shown
 
     @app.patch(_SETTINGS, dependencies=logged(SystemOperation.WEBDAV_SETTINGS))
     async def change_webdav(

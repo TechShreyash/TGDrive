@@ -4,6 +4,7 @@ import {
     useRef,
     useState,
     type FormEvent,
+    type ReactNode,
 } from "react";
 import { Download, Pause, Play, RefreshCw, ShieldCheck } from "lucide-react";
 import { errorMessage, request } from "../../shared/api";
@@ -37,6 +38,7 @@ export interface ReplicaState {
     configured: boolean;
     recovery_only: boolean;
     backup_discovery_unconfirmed?: boolean;
+    recovery_started?: boolean;
     phase: ReplicaPhase;
     source_channel?: number | null;
     backup_channel?: number | null;
@@ -71,6 +73,11 @@ export interface ReplicaState {
         discovered?: boolean;
         created_at?: string | null;
     } | null;
+}
+
+/** A card of the Backups page. The recovery page keeps one plain section. */
+function Card({ plain, children }: { plain: boolean; children: ReactNode }) {
+    return plain ? children : <div className="backup-card">{children}</div>;
 }
 
 type ReplicaAction = "sync" | "pause" | "resume" | "retry" | "disable";
@@ -519,6 +526,9 @@ export default function ChannelBackup({
         candidate.channel === previousCandidate.channel &&
         candidate.created_at === previousCandidate.created_at &&
         candidate.complete === previousCandidate.complete;
+    // A found or opened backup waits for the owner; nothing is paused yet.
+    const recoveryIdle =
+        recoveryOnly && phase === "paused" && state?.recovery_started === false;
     const pending = !!state && state.revision > state.protected_revision;
     const showProgress =
         !!state &&
@@ -539,9 +549,66 @@ export default function ChannelBackup({
         : 0;
     const report = (state?.report || []).slice(-30).reverse();
 
+    const phaseLine = state && (
+        <p className="channel-backup-phase" data-phase={phase} role="status">
+            {active ? (
+                <Spinner />
+            ) : phase === "protected" ? (
+                <ShieldCheck size={18} aria-hidden="true" />
+            ) : null}
+            <strong>
+                {discoveryUnconfirmed
+                    ? "Telegram backup not confirmed"
+                    : recoveryOnly && phase === "disabled"
+                      ? "Choose a surviving recovery copy"
+                      : recoveryIdle
+                        ? "No recovery started"
+                        : PHASE_LABEL[phase]}
+            </strong>
+        </p>
+    );
+    const activityReport = state &&
+        (report.length > 0 || state.configured || state.recovery_candidate) && (
+            <details className="channel-backup-details">
+                <summary>Activity and report</summary>
+                {report.length > 0 ? (
+                    <ol className="channel-backup-report">
+                        {report.map((entry, index) => (
+                            <li key={entry.at + ":" + index}>
+                                <time>{formatTimestamp(entry.at)}</time>
+                                <span
+                                    className={
+                                        entry.level === "error"
+                                            ? "danger-text"
+                                            : ""
+                                    }
+                                >
+                                    {entry.message}
+                                </span>
+                            </li>
+                        ))}
+                    </ol>
+                ) : (
+                    <p>No activity reported yet.</p>
+                )}
+                <a
+                    className="text-button"
+                    href="/api/v1/replica/report"
+                    download
+                >
+                    <Download size={16} />
+                    Download report
+                </a>
+            </details>
+        );
+
     return (
         <section
-            className="settings-section channel-backup"
+            className={
+                recoveryOnly
+                    ? "settings-section channel-backup"
+                    : "channel-backup"
+            }
             aria-labelledby="channel-backup-title"
             aria-busy={!!busy || refreshing}
             ref={surface}
@@ -557,7 +624,7 @@ export default function ChannelBackup({
                     <p>
                         {recoveryOnly
                             ? "Check your recovery status or inspect a saved backup. Keep your Telegram channels intact."
-                            : "Backups are encrypted with your ENCRYPTION_KEY and pinned in your channels. Add a second channel to protect your files if a channel is lost."}
+                            : "Encrypted with your ENCRYPTION_KEY and pinned in your channels."}
                         <SettingHelp label="Independent backup">
                             <p>
                                 A second Telegram channel protects against
@@ -581,11 +648,6 @@ export default function ChannelBackup({
                     {refreshing ? <Spinner /> : <RefreshCw size={18} />}
                 </button>
             </div>
-            {!state && !loadError && (
-                <p className="channel-backup-loading" role="status">
-                    <Spinner /> Checking channel backup…
-                </p>
-            )}
             {loadError && (
                 <div className="channel-backup-feedback">
                     <ErrorNotice message={loadError} />
@@ -610,193 +672,253 @@ export default function ChannelBackup({
                     />
                 </div>
             )}
-            {state && (
-                <>
-                    <p className="channel-backup-phase" role="status">
-                        {active ? (
-                            <Spinner />
-                        ) : phase === "protected" ? (
-                            <ShieldCheck size={18} aria-hidden="true" />
-                        ) : null}
-                        <strong>
-                            {discoveryUnconfirmed
-                                ? "Telegram backup not confirmed"
-                                : recoveryOnly && phase === "disabled"
-                                  ? "Choose a surviving recovery copy"
-                                  : PHASE_LABEL[phase]}
-                        </strong>
+            <Card plain={recoveryOnly}>
+                {!recoveryOnly && (
+                    <div className="backup-card-copy">
+                        <div className="backup-card-title">
+                            <h3>Backup channel</h3>
+                            {phaseLine}
+                        </div>
+                        <p>
+                            A second channel protects your files if the main
+                            channel is lost.
+                        </p>
+                    </div>
+                )}
+                {!state && !loadError && (
+                    <p className="channel-backup-loading" role="status">
+                        <Spinner /> Checking channel backup…
                     </p>
-                    {discoveryUnconfirmed && (
-                        <div className="channel-backup-feedback">
-                            {state.error?.detail && (
-                                <ErrorNotice message={state.error.detail} />
-                            )}
-                            {state.error?.code ===
-                            "LEGACY_BACKUP_REQUIRES_UPGRADE" ? (
-                                <p>{state.error.action}</p>
-                            ) : state.error?.code ===
-                              "REPLICA_NO_BACKUP" ? null : state.error
-                                  ?.retry_at ? (
-                                <p>
-                                    TGDrive checks again at{" "}
-                                    {retryTime(state.error.retry_at)}. You can
-                                    leave this page open, or inspect a saved
-                                    recovery file below.
-                                </p>
-                            ) : (
-                                <p>
-                                    Check access to the Telegram storage channel
-                                    and your original ENCRYPTION_KEY, then
-                                    restart TGDrive to check again. You can also
-                                    inspect a saved recovery file below.
-                                </p>
-                            )}
-                        </div>
-                    )}
-                    {!recoveryOnly && state.configured && (
-                        <dl className="channel-backup-channels">
-                            <div>
-                                <dt>Main channel</dt>
-                                <dd>{state.source_channel ?? "Unavailable"}</dd>
-                            </div>
-                            <div>
-                                <dt>Backup channel</dt>
-                                <dd>{state.backup_channel ?? "Unavailable"}</dd>
-                            </div>
-                        </dl>
-                    )}
-                    {!recoveryOnly && state.configured && (
-                        <div className="channel-backup-confirmation">
-                            <p>
-                                Last confirmed restore point:{" "}
-                                <strong>
-                                    {state.last_success_at
-                                        ? formatTimestamp(state.last_success_at)
-                                        : "Not confirmed yet"}
-                                </strong>
-                                {state.protected_revision > 0
-                                    ? ` · catalog revision ${state.protected_revision}`
-                                    : ""}
-                            </p>
-                            {pending && (
-                                <p>
-                                    Catalog revision {state.revision} is waiting
-                                    to be protected. Files not yet confirmed in
-                                    the backup may still depend on the main
-                                    channel.
-                                </p>
-                            )}
-                        </div>
-                    )}
-                    {showProgress && (
-                        <div className="channel-backup-progress">
-                            {state.current_file && (
-                                <p
-                                    className="channel-backup-file"
-                                    title={state.current_file}
-                                >
-                                    {state.current_file}
-                                </p>
-                            )}
-                            <div className="channel-backup-progress-label">
-                                {state.total_files > 0 && (
-                                    <span>
-                                        {state.done_files.toLocaleString()} /{" "}
-                                        {state.total_files.toLocaleString()}{" "}
-                                        files
-                                    </span>
+                )}
+                {state && (
+                    <>
+                        {recoveryOnly && phaseLine}
+                        {discoveryUnconfirmed && (
+                            <div className="channel-backup-feedback">
+                                {state.error?.detail && (
+                                    <ErrorNotice message={state.error.detail} />
                                 )}
-                                {state.total_bytes > 0 && (
-                                    <span>
-                                        {formatBytes(state.done_bytes)} /{" "}
-                                        {formatBytes(state.total_bytes)}
-                                    </span>
+                                {state.error?.code ===
+                                "LEGACY_BACKUP_REQUIRES_UPGRADE" ? (
+                                    <p>{state.error.action}</p>
+                                ) : state.error?.code ===
+                                  "REPLICA_NO_BACKUP" ? null : state.error
+                                      ?.retry_at ? (
+                                    <p>
+                                        TGDrive checks again at{" "}
+                                        {retryTime(state.error.retry_at)}. You
+                                        can leave this page open, or inspect a
+                                        saved recovery file below.
+                                    </p>
+                                ) : (
+                                    <p>
+                                        Check access to the Telegram storage
+                                        channel and your original
+                                        ENCRYPTION_KEY, then restart TGDrive to
+                                        check again. You can also inspect a
+                                        saved recovery file below.
+                                    </p>
                                 )}
                             </div>
-                            <progress
-                                aria-label="Channel copy progress"
-                                max={Math.max(1, state.total_bytes)}
-                                value={
-                                    state.total_bytes > 0
-                                        ? Math.min(
-                                              state.done_bytes,
-                                              state.total_bytes,
-                                          )
-                                        : undefined
-                                }
-                            />
-                            {(state.total_parts > 0 || rate) && (
-                                <p className="channel-backup-progress-detail">
-                                    {state.total_parts > 0 && (
-                                        <>
-                                            {state.done_parts.toLocaleString()}{" "}
-                                            /{" "}
-                                            {state.total_parts.toLocaleString()}{" "}
-                                            parts confirmed
-                                        </>
-                                    )}
-                                    {rate && (
-                                        <>
-                                            {state.total_parts > 0 && " · "}
-                                            {formatBytes(rate)}/s
-                                        </>
-                                    )}
-                                    {rate && remaining > 0
-                                        ? ` · About ${formatDuration(remaining / rate)} remaining at this rate`
+                        )}
+                        {!recoveryOnly && state.configured && (
+                            <dl className="channel-backup-channels">
+                                <div>
+                                    <dt>Main channel</dt>
+                                    <dd>{state.source_channel ?? "Unknown"}</dd>
+                                </div>
+                                <div>
+                                    <dt>Backup channel</dt>
+                                    <dd>{state.backup_channel ?? "Unknown"}</dd>
+                                </div>
+                            </dl>
+                        )}
+                        {!recoveryOnly && state.configured && (
+                            <div className="channel-backup-confirmation">
+                                <p>
+                                    Last confirmed restore point:{" "}
+                                    <strong>
+                                        {state.last_success_at
+                                            ? formatTimestamp(
+                                                  state.last_success_at,
+                                              )
+                                            : "Not confirmed yet"}
+                                    </strong>
+                                    {state.protected_revision > 0
+                                        ? ` · catalog revision ${state.protected_revision}`
                                         : ""}
                                 </p>
-                            )}
-                            {phase === "paused" && (
-                                <p>
-                                    The saved checkpoint will be used when you
-                                    resume.
-                                </p>
-                            )}
-                            {active && (
-                                <p>
-                                    You can leave this page. Progress is saved
-                                    on the server.
-                                </p>
-                            )}
-                        </div>
-                    )}
-                    {state.error && !discoveryUnconfirmed && (
-                        <div className="channel-backup-feedback">
-                            <ErrorNotice message={state.error.detail} />
-                            {state.error.action && <p>{state.error.action}</p>}
-                            {Boolean(state.error.retry_at) && (
-                                <p>
-                                    Next retry:{" "}
-                                    {retryTime(state.error.retry_at)}
-                                </p>
-                            )}
-                        </div>
-                    )}
-                    {phase === "restart_required" && (
-                        <p className="channel-backup-feedback">
-                            The recovered drive is saved. Restart TGDrive to
-                            open it. Keep the surviving channel and your
-                            ENCRYPTION_KEY.
-                        </p>
-                    )}
-                    {!recoveryOnly && (
-                        <div className="channel-backup-actions">
-                            {!state.configured && (
-                                <button
-                                    type="button"
-                                    className="primary-button"
-                                    disabled={blocked}
-                                    onClick={() => {
-                                        setConfigureOpen(true);
-                                        setActionError(null);
-                                    }}
-                                >
-                                    Set up backup channel
-                                </button>
-                            )}
-                            {state.configured &&
-                                !state.enabled &&
-                                phase === "disabled" && (
+                                {pending && (
+                                    <p>
+                                        Catalog revision {state.revision} is
+                                        waiting to be protected. Files not yet
+                                        confirmed in the backup may still depend
+                                        on the main channel.
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                        {showProgress && (
+                            <div className="channel-backup-progress">
+                                {state.current_file && (
+                                    <p
+                                        className="channel-backup-file"
+                                        title={state.current_file}
+                                    >
+                                        {state.current_file}
+                                    </p>
+                                )}
+                                <div className="channel-backup-progress-label">
+                                    {state.total_files > 0 && (
+                                        <span>
+                                            {state.done_files.toLocaleString()}{" "}
+                                            /{" "}
+                                            {state.total_files.toLocaleString()}{" "}
+                                            files
+                                        </span>
+                                    )}
+                                    {state.total_bytes > 0 && (
+                                        <span>
+                                            {formatBytes(state.done_bytes)} /{" "}
+                                            {formatBytes(state.total_bytes)}
+                                        </span>
+                                    )}
+                                </div>
+                                <progress
+                                    aria-label="Channel copy progress"
+                                    max={Math.max(1, state.total_bytes)}
+                                    value={
+                                        state.total_bytes > 0
+                                            ? Math.min(
+                                                  state.done_bytes,
+                                                  state.total_bytes,
+                                              )
+                                            : undefined
+                                    }
+                                />
+                                {(state.total_parts > 0 || rate) && (
+                                    <p className="channel-backup-progress-detail">
+                                        {state.total_parts > 0 && (
+                                            <>
+                                                {state.done_parts.toLocaleString()}{" "}
+                                                /{" "}
+                                                {state.total_parts.toLocaleString()}{" "}
+                                                parts confirmed
+                                            </>
+                                        )}
+                                        {rate && (
+                                            <>
+                                                {state.total_parts > 0 && " · "}
+                                                {formatBytes(rate)}/s
+                                            </>
+                                        )}
+                                        {rate && remaining > 0
+                                            ? ` · About ${formatDuration(remaining / rate)} remaining at this rate`
+                                            : ""}
+                                    </p>
+                                )}
+                                {phase === "paused" && (
+                                    <p>
+                                        The saved checkpoint will be used when
+                                        you resume.
+                                    </p>
+                                )}
+                                {active && (
+                                    <p>
+                                        You can leave this page. Progress is
+                                        saved on the server.
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                        {state.error && !discoveryUnconfirmed && (
+                            <div className="channel-backup-feedback">
+                                <ErrorNotice message={state.error.detail} />
+                                {state.error.action && (
+                                    <p>{state.error.action}</p>
+                                )}
+                                {Boolean(state.error.retry_at) && (
+                                    <p>
+                                        Next retry:{" "}
+                                        {retryTime(state.error.retry_at)}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+                        {phase === "restart_required" && (
+                            <p className="channel-backup-feedback">
+                                The recovered drive is saved. Restart TGDrive to
+                                open it. Keep the surviving channel and your
+                                ENCRYPTION_KEY.
+                            </p>
+                        )}
+                        {!recoveryOnly && (
+                            <div className="channel-backup-actions">
+                                {!state.configured && (
+                                    <button
+                                        type="button"
+                                        className="secondary-button"
+                                        disabled={blocked}
+                                        onClick={() => {
+                                            setConfigureOpen(true);
+                                            setActionError(null);
+                                        }}
+                                    >
+                                        Set up backup channel
+                                    </button>
+                                )}
+                                {state.configured &&
+                                    !state.enabled &&
+                                    phase === "disabled" && (
+                                        <button
+                                            type="button"
+                                            className="secondary-button"
+                                            disabled={demoMode || !!busy}
+                                            onClick={() => action("resume")}
+                                        >
+                                            <Play size={16} />
+                                            {busy === "resume"
+                                                ? "Enabling…"
+                                                : "Enable backup"}
+                                        </button>
+                                    )}
+                                {state.configured &&
+                                    state.enabled &&
+                                    !active &&
+                                    ![
+                                        "ready_to_activate",
+                                        "restart_required",
+                                        "paused",
+                                        "error",
+                                    ].includes(phase) && (
+                                        <button
+                                            type="button"
+                                            className="secondary-button"
+                                            disabled={
+                                                demoMode ||
+                                                !!busy ||
+                                                !state.enabled
+                                            }
+                                            onClick={() => action("sync")}
+                                        >
+                                            <RefreshCw size={16} />
+                                            Sync now
+                                        </button>
+                                    )}
+                                {active && (
+                                    <button
+                                        type="button"
+                                        className="secondary-button"
+                                        disabled={demoMode || !!busy}
+                                        onClick={() => action("pause")}
+                                    >
+                                        <Pause size={16} />
+                                        {busy === "pause"
+                                            ? "Pausing…"
+                                            : "Pause"}
+                                    </button>
+                                )}
+                                {phase === "paused" && (
                                     <button
                                         type="button"
                                         className="secondary-button"
@@ -805,147 +927,279 @@ export default function ChannelBackup({
                                     >
                                         <Play size={16} />
                                         {busy === "resume"
-                                            ? "Enabling…"
-                                            : "Enable backup"}
+                                            ? "Resuming…"
+                                            : "Resume"}
                                     </button>
                                 )}
-                            {state.configured &&
-                                state.enabled &&
-                                !active &&
-                                ![
-                                    "ready_to_activate",
-                                    "restart_required",
-                                    "paused",
-                                    "error",
-                                ].includes(phase) && (
+                                {phase === "error" && (
                                     <button
                                         type="button"
                                         className="secondary-button"
-                                        disabled={
-                                            demoMode || !!busy || !state.enabled
-                                        }
-                                        onClick={() => action("sync")}
+                                        disabled={demoMode || !!busy}
+                                        onClick={() => action("retry")}
                                     >
                                         <RefreshCw size={16} />
-                                        Sync now
-                                    </button>
-                                )}
-                            {active && (
-                                <button
-                                    type="button"
-                                    className="secondary-button"
-                                    disabled={demoMode || !!busy}
-                                    onClick={() => action("pause")}
-                                >
-                                    <Pause size={16} />
-                                    {busy === "pause" ? "Pausing…" : "Pause"}
-                                </button>
-                            )}
-                            {phase === "paused" && (
-                                <button
-                                    type="button"
-                                    className="secondary-button"
-                                    disabled={demoMode || !!busy}
-                                    onClick={() => action("resume")}
-                                >
-                                    <Play size={16} />
-                                    {busy === "resume" ? "Resuming…" : "Resume"}
-                                </button>
-                            )}
-                            {phase === "error" && (
-                                <button
-                                    type="button"
-                                    className="secondary-button"
-                                    disabled={demoMode || !!busy}
-                                    onClick={() => action("retry")}
-                                >
-                                    <RefreshCw size={16} />
-                                    {busy === "retry" ? "Retrying…" : "Retry"}
-                                </button>
-                            )}
-                        </div>
-                    )}
-                    {recoveryOnly &&
-                        !discoveryUnconfirmed &&
-                        ["paused", "error", "waiting", "recovering"].includes(
-                            phase,
-                        ) && (
-                            <div className="channel-backup-actions">
-                                {active ? (
-                                    <button
-                                        type="button"
-                                        className="secondary-button"
-                                        disabled={demoMode || !!busy}
-                                        onClick={() => action("pause")}
-                                    >
-                                        <Pause size={16} />
-                                        Pause recovery
-                                    </button>
-                                ) : (
-                                    <button
-                                        type="button"
-                                        className="secondary-button"
-                                        disabled={demoMode || !!busy}
-                                        onClick={() =>
-                                            action(
-                                                phase === "error"
-                                                    ? "retry"
-                                                    : "resume",
-                                            )
-                                        }
-                                    >
-                                        <Play size={16} />
-                                        {phase === "error"
-                                            ? "Retry recovery"
-                                            : "Resume recovery"}
+                                        {busy === "retry"
+                                            ? "Retrying…"
+                                            : "Retry"}
                                     </button>
                                 )}
                             </div>
                         )}
-                    {recoveryOnly &&
-                        candidate?.discovered &&
-                        !candidate.complete &&
-                        !active &&
-                        phase !== "restart_required" && (
-                            <div className="channel-backup-candidate">
-                                <h3 tabIndex={-1}>Backup found</h3>
+                        {recoveryOnly &&
+                            !discoveryUnconfirmed &&
+                            !recoveryIdle &&
+                            [
+                                "paused",
+                                "error",
+                                "waiting",
+                                "recovering",
+                            ].includes(phase) && (
+                                <div className="channel-backup-actions">
+                                    {active ? (
+                                        <button
+                                            type="button"
+                                            className="secondary-button"
+                                            disabled={demoMode || !!busy}
+                                            onClick={() => action("pause")}
+                                        >
+                                            <Pause size={16} />
+                                            Pause recovery
+                                        </button>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            className="secondary-button"
+                                            disabled={demoMode || !!busy}
+                                            onClick={() =>
+                                                action(
+                                                    phase === "error"
+                                                        ? "retry"
+                                                        : "resume",
+                                                )
+                                            }
+                                        >
+                                            <Play size={16} />
+                                            {phase === "error"
+                                                ? "Retry recovery"
+                                                : "Resume recovery"}
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+                        {recoveryOnly &&
+                            candidate?.discovered &&
+                            !candidate.complete &&
+                            !active &&
+                            phase !== "restart_required" && (
+                                <div className="channel-backup-candidate">
+                                    <h3 tabIndex={-1}>Backup found</h3>
+                                    <p>
+                                        Your storage channel has a backup from{" "}
+                                        <strong>
+                                            {candidate.created_at
+                                                ? formatTimestamp(
+                                                      candidate.created_at,
+                                                  )
+                                                : "an earlier session"}
+                                        </strong>{" "}
+                                        with {candidate.files.toLocaleString()}{" "}
+                                        files ({formatBytes(candidate.bytes)}).
+                                        Restoring checks every file part, then
+                                        reopens your drive.
+                                    </p>
+                                    <div className="channel-backup-actions">
+                                        <button
+                                            type="button"
+                                            className="primary-button"
+                                            disabled={demoMode || !!busy}
+                                            onClick={restoreDiscovered}
+                                        >
+                                            {busy === "restore" ? (
+                                                <Spinner />
+                                            ) : (
+                                                <ShieldCheck size={16} />
+                                            )}
+                                            {busy === "restore"
+                                                ? "Restoring…"
+                                                : "Restore drive"}
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                    </>
+                )}
+                {!recoveryOnly && configureOpen && (
+                    <form className="channel-backup-form" onSubmit={configure}>
+                        <h3>
+                            {state?.configured
+                                ? "Replace backup channel"
+                                : "Set up a private backup"}
+                        </h3>
+                        <p>
+                            Create a private channel from a separate Telegram
+                            account. Create a backup bot with that account and
+                            add it to both channels as an administrator with
+                            access to messages, posting, deletion and pinning.
+                            Keep both channels private and let TGDrive manage
+                            their messages.
+                        </p>
+                        <div className="channel-backup-fields">
+                            <label>
+                                Backup channel ID
+                                <input
+                                    inputMode="numeric"
+                                    autoComplete="off"
+                                    value={channel}
+                                    onChange={(event) =>
+                                        setChannel(event.target.value)
+                                    }
+                                    placeholder="-1001234567890"
+                                    required
+                                    disabled={demoMode || !!busy}
+                                />
+                            </label>
+                            <label>
+                                Backup bot token
+                                <input
+                                    type="password"
+                                    autoComplete="new-password"
+                                    value={token}
+                                    onChange={(event) =>
+                                        setToken(event.target.value)
+                                    }
+                                    spellCheck={false}
+                                    maxLength={512}
+                                    required
+                                    disabled={demoMode || !!busy}
+                                />
+                            </label>
+                        </div>
+                        <label className="channel-backup-checkbox">
+                            <input
+                                type="checkbox"
+                                checked={independent}
+                                onChange={(event) =>
+                                    setIndependent(event.target.checked)
+                                }
+                                disabled={demoMode || !!busy}
+                            />
+                            <span>
+                                I created the backup channel and bot with a
+                                different Telegram account from the main
+                                channel. TGDrive cannot verify account
+                                ownership.
+                            </span>
+                        </label>
+                        <div className="channel-backup-actions">
+                            <button
+                                type="submit"
+                                className="primary-button"
+                                disabled={
+                                    blocked ||
+                                    !channel.trim() ||
+                                    !token.trim() ||
+                                    !independent
+                                }
+                            >
+                                {busy === "configure" ? (
+                                    <Spinner />
+                                ) : (
+                                    <ShieldCheck size={16} />
+                                )}
+                                {busy === "configure"
+                                    ? "Verifying…"
+                                    : "Verify and start backup"}
+                            </button>
+                            <button
+                                type="button"
+                                className="text-button"
+                                disabled={demoMode || !!busy}
+                                onClick={() => {
+                                    setConfigureOpen(false);
+                                    setToken("");
+                                    setIndependent(false);
+                                }}
+                            >
+                                Cancel
+                            </button>
+                        </div>
+                        <p>
+                            Existing files are copied first. Protection is
+                            confirmed only after their file parts and catalog
+                            are saved in the backup.
+                        </p>
+                    </form>
+                )}
+                {!recoveryOnly && !!state?.configured && (
+                    <details className="channel-backup-details">
+                        <summary>Backup settings</summary>
+                        <div className="channel-backup-actions">
+                            <button
+                                type="button"
+                                className="secondary-button"
+                                disabled={blocked}
+                                onClick={() => {
+                                    setConfigureOpen(true);
+                                    setChannel("");
+                                    setToken("");
+                                    setIndependent(false);
+                                }}
+                            >
+                                Replace backup channel
+                            </button>
+                            <button
+                                type="button"
+                                className="text-button"
+                                disabled={blocked}
+                                onClick={() => setDisableConfirm(true)}
+                            >
+                                Disable automatic backup
+                            </button>
+                        </div>
+                        {disableConfirm && (
+                            <div className="channel-backup-feedback">
                                 <p>
-                                    Your storage channel has a backup from{" "}
-                                    <strong>
-                                        {candidate.created_at
-                                            ? formatTimestamp(
-                                                  candidate.created_at,
-                                              )
-                                            : "an earlier session"}
-                                    </strong>{" "}
-                                    with {candidate.files.toLocaleString()}{" "}
-                                    files ({formatBytes(candidate.bytes)}).
-                                    Restoring checks every file part, then
-                                    reopens your drive.
+                                    New changes will stop being copied. Keep the
+                                    existing channels and ENCRYPTION_KEY;
+                                    disabling does not replace a recovery plan.
                                 </p>
                                 <div className="channel-backup-actions">
                                     <button
                                         type="button"
-                                        className="primary-button"
+                                        className="secondary-button"
                                         disabled={demoMode || !!busy}
-                                        onClick={restoreDiscovered}
+                                        onClick={() => action("disable")}
                                     >
-                                        {busy === "restore" ? (
-                                            <Spinner />
-                                        ) : (
-                                            <ShieldCheck size={16} />
-                                        )}
-                                        {busy === "restore"
-                                            ? "Restoring…"
-                                            : "Restore drive"}
+                                        Confirm disable
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="text-button"
+                                        disabled={demoMode || !!busy}
+                                        onClick={() => setDisableConfirm(false)}
+                                    >
+                                        Keep enabled
                                     </button>
                                 </div>
                             </div>
                         )}
-                </>
-            )}
+                    </details>
+                )}
+                {!recoveryOnly && activityReport}
+            </Card>
             {!recoveryOnly && state && (
-                <>
+                <Card plain={false}>
+                    <div className="backup-card-copy">
+                        <h3>Backup file</h3>
+                        <p className="channel-backup-key-help">
+                            The file is encrypted with your ENCRYPTION_KEY. Keep
+                            both outside the server. Recovery also needs access
+                            to a channel that still holds your file data.
+                            {!state.backup_file_available &&
+                                " A download is available when an intact local recovery file is saved."}
+                        </p>
+                    </div>
                     <div className="channel-backup-actions">
                         {demoMode || !state.backup_file_available ? (
                             <button
@@ -967,176 +1221,23 @@ export default function ChannelBackup({
                             </a>
                         )}
                     </div>
-                    <p className="channel-backup-key-help">
-                        The file is encrypted with your ENCRYPTION_KEY. Keep
-                        both outside the server. Recovery also needs access to a
-                        channel that still holds your file data.
-                        {!state.backup_file_available &&
-                            " A download is available when an intact local recovery file is saved."}
-                    </p>
-                </>
-            )}
-            {!recoveryOnly && configureOpen && (
-                <form className="channel-backup-form" onSubmit={configure}>
-                    <h3>
-                        {state?.configured
-                            ? "Replace backup channel"
-                            : "Set up a private backup"}
-                    </h3>
-                    <p>
-                        Create a private channel from a separate Telegram
-                        account. Create a backup bot with that account and add
-                        it to both channels as an administrator with access to
-                        messages, posting, deletion and pinning. Keep both
-                        channels private and let TGDrive manage their messages.
-                    </p>
-                    <div className="channel-backup-fields">
-                        <label>
-                            Backup channel ID
-                            <input
-                                inputMode="numeric"
-                                autoComplete="off"
-                                value={channel}
-                                onChange={(event) =>
-                                    setChannel(event.target.value)
-                                }
-                                placeholder="-1001234567890"
-                                required
-                                disabled={demoMode || !!busy}
-                            />
-                        </label>
-                        <label>
-                            Backup bot token
-                            <input
-                                type="password"
-                                autoComplete="new-password"
-                                value={token}
-                                onChange={(event) =>
-                                    setToken(event.target.value)
-                                }
-                                spellCheck={false}
-                                maxLength={512}
-                                required
-                                disabled={demoMode || !!busy}
-                            />
-                        </label>
-                    </div>
-                    <label className="channel-backup-checkbox">
-                        <input
-                            type="checkbox"
-                            checked={independent}
-                            onChange={(event) =>
-                                setIndependent(event.target.checked)
-                            }
-                            disabled={demoMode || !!busy}
-                        />
-                        <span>
-                            I created the backup channel and bot with a
-                            different Telegram account from the main channel.
-                            TGDrive cannot verify account ownership.
-                        </span>
-                    </label>
-                    <div className="channel-backup-actions">
-                        <button
-                            type="submit"
-                            className="primary-button"
-                            disabled={
-                                blocked ||
-                                !channel.trim() ||
-                                !token.trim() ||
-                                !independent
-                            }
-                        >
-                            {busy === "configure" ? (
-                                <Spinner />
-                            ) : (
-                                <ShieldCheck size={16} />
-                            )}
-                            {busy === "configure"
-                                ? "Verifying…"
-                                : "Verify and start backup"}
-                        </button>
-                        <button
-                            type="button"
-                            className="text-button"
-                            disabled={demoMode || !!busy}
-                            onClick={() => {
-                                setConfigureOpen(false);
-                                setToken("");
-                                setIndependent(false);
-                            }}
-                        >
-                            Cancel
-                        </button>
-                    </div>
-                    <p>
-                        Existing files are copied first. Protection is confirmed
-                        only after their file parts and catalog are saved in the
-                        backup.
-                    </p>
-                </form>
-            )}
-            {!recoveryOnly && !!state?.configured && (
-                <details className="channel-backup-details">
-                    <summary>Backup settings</summary>
-                    <div className="channel-backup-actions">
-                        <button
-                            type="button"
-                            className="secondary-button"
-                            disabled={blocked}
-                            onClick={() => {
-                                setConfigureOpen(true);
-                                setChannel("");
-                                setToken("");
-                                setIndependent(false);
-                            }}
-                        >
-                            Replace backup channel
-                        </button>
-                        <button
-                            type="button"
-                            className="text-button"
-                            disabled={blocked}
-                            onClick={() => setDisableConfirm(true)}
-                        >
-                            Disable automatic backup
-                        </button>
-                    </div>
-                    {disableConfirm && (
-                        <div className="channel-backup-feedback">
-                            <p>
-                                New changes will stop being copied. Keep the
-                                existing channels and ENCRYPTION_KEY; disabling
-                                does not replace a recovery plan.
-                            </p>
-                            <div className="channel-backup-actions">
-                                <button
-                                    type="button"
-                                    className="secondary-button"
-                                    disabled={demoMode || !!busy}
-                                    onClick={() => action("disable")}
-                                >
-                                    Confirm disable
-                                </button>
-                                <button
-                                    type="button"
-                                    className="text-button"
-                                    disabled={demoMode || !!busy}
-                                    onClick={() => setDisableConfirm(false)}
-                                >
-                                    Keep enabled
-                                </button>
-                            </div>
-                        </div>
-                    )}
-                </details>
+                </Card>
             )}
             <details
-                className="channel-backup-details channel-backup-restore"
+                className={
+                    recoveryOnly
+                        ? "channel-backup-details channel-backup-restore"
+                        : "backup-card channel-backup-restore"
+                }
                 open={recoveryOpen}
                 onToggle={(event) => setRecoveryOpen(event.currentTarget.open)}
             >
-                <summary>Restore backup</summary>
+                <summary>
+                    <span>Restore backup</span>
+                    {!recoveryOnly && (
+                        <small>From a backup file or a surviving channel</small>
+                    )}
+                </summary>
                 <p>
                     {recoveryOnly
                         ? "Restore the saved drive data using either surviving channel. The source remains intact."
@@ -1152,9 +1253,8 @@ export default function ChannelBackup({
                             >
                                 {state?.file_restore_allowed === false && (
                                     <p>
-                                        Recovery-file restore is unavailable in
-                                        demo mode. Use a private installation
-                                        for recovery.
+                                        Only the owner of this demo can restore
+                                        a recovery file.
                                     </p>
                                 )}
                                 <div className="channel-backup-fields">
@@ -1580,50 +1680,17 @@ export default function ChannelBackup({
                     </div>
                 )}
             </details>
-            {state &&
-                (report.length > 0 ||
-                    state.configured ||
-                    state.recovery_candidate) && (
-                    <details className="channel-backup-details">
-                        <summary>Activity and report</summary>
-                        {report.length > 0 ? (
-                            <ol className="channel-backup-report">
-                                {report.map((entry, index) => (
-                                    <li key={entry.at + ":" + index}>
-                                        <time>{formatTimestamp(entry.at)}</time>
-                                        <span
-                                            className={
-                                                entry.level === "error"
-                                                    ? "danger-text"
-                                                    : ""
-                                            }
-                                        >
-                                            {entry.message}
-                                        </span>
-                                    </li>
-                                ))}
-                            </ol>
-                        ) : (
-                            <p>No activity reported yet.</p>
-                        )}
-                        <a
-                            className="text-button"
-                            href="/api/v1/replica/report"
-                            download
-                        >
-                            <Download size={16} />
-                            Download report
-                        </a>
-                    </details>
-                )}
-            <a
-                className="inline-link channel-backup-guide"
-                href="https://github.com/TechShreyash/TGDrive/blob/main/docs/backup-recovery.md"
-                target="_blank"
-                rel="noopener noreferrer"
-            >
-                Backup channel setup and recovery guide
-            </a>
+            {recoveryOnly && activityReport}
+            {recoveryOnly && (
+                <a
+                    className="inline-link channel-backup-guide"
+                    href="https://github.com/TechShreyash/TGDrive/blob/main/docs/backup-recovery.md"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    Backup channel setup and recovery guide
+                </a>
+            )}
         </section>
     );
 }

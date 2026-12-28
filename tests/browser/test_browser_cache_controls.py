@@ -67,11 +67,11 @@ def test_cache_retention_and_stream_ceiling_review_save_reload_and_defaults(
     page.goto(server.url + "/?view=settings&section=cache")
     retention = page.get_by_role("textbox", name="Disk cache retention", exact=True)
     units = page.get_by_role("combobox", name="Disk cache retention unit", exact=True)
-    stream = page.get_by_role("group", name="Stream working memory", exact=True)
+    stream = page.get_by_role("group", name="Playback", exact=True)
     mode = stream.get_by_role("combobox", name="Stream working memory mode", exact=True)
     save = page.get_by_role("button", name="Save Performance Settings", exact=True)
     expect(retention).to_have_value("24")
-    expect(stream).to_contain_text("Automatic ceiling: 256 MiB")
+    expect(mode.locator("option:checked")).to_have_text("Automatic: up to 256 MiB")
     expect(mode.locator("option")).to_have_count(2)
     workspace = page.locator(".workspace")
     page.evaluate("document.fonts.ready")
@@ -82,7 +82,7 @@ def test_cache_retention_and_stream_ceiling_review_save_reload_and_defaults(
     )
     units.select_option("days")
     expect(retention).to_have_value("1")
-    expect(save).to_be_disabled()
+    expect(save).to_have_count(0)
     retention.fill("2")
     mode.select_option("custom")
     amount = stream.get_by_role(
@@ -90,7 +90,7 @@ def test_cache_retention_and_stream_ceiling_review_save_reload_and_defaults(
     )
     amount.fill("16")
     save.click()
-    expect(save).to_be_disabled()
+    expect(save).to_have_count(0)
     assert writes == [
         {"cache_ttl_seconds": 172800, "stream_memory_limit_bytes": 16 * 1024**2}
     ]
@@ -108,7 +108,7 @@ def test_cache_retention_and_stream_ceiling_review_save_reload_and_defaults(
     expect(save).to_be_enabled()
     assert len(writes) == 1
     save.click()
-    expect(save).to_be_disabled()
+    expect(save).to_have_count(0)
     assert writes[-1] == {"cache_ttl_seconds": 86400, "stream_memory_limit_bytes": None}
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     page.screenshot(
@@ -152,8 +152,8 @@ def test_unchanged_retention_seconds_survive_an_unrelated_cache_save(server, des
     switch = page.get_by_role("switch", name=re.compile(r"^Preload during playback"))
     switch.locator("xpath=ancestor::label").click()
     page.get_by_role("button", name="Save Performance Settings", exact=True).click()
-    expect(
-        page.get_by_role("button", name="Save Performance Settings")
-    ).to_be_disabled()
+    expect(page.get_by_role("button", name="Save Performance Settings")).to_have_count(
+        0
+    )
     assert writes == [{"auto_preload": False}]
     assert saved["cache_ttl_seconds"] == 86401

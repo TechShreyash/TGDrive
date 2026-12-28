@@ -1,0 +1,110 @@
+/* Server tab: every row of cards starts and ends on the same two edges, and the
+   number of columns follows the width of the page, never the number of holes. */
+.pf-server {
+    container-type: inline-size;
+}
+.pf-server-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--pf-gap);
+}
+.pf-server-heading {
+    margin: 12px 0 -4px;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.4;
+}
+.pf-server .pf-card {
+    gap: 12px;
+}
+.pf-server .pf-note[data-tone="warn"] {
+    color: var(--warning);
+}
+/* Keeps the place of a meter whose reading is missing. */
+.pf-server-no-meter {
+    height: 8px;
+}
+.pf-server-notes {
+    display: grid;
+    gap: 4px;
+}
+
+/* The chosen limits: short lists side by side, without a line under each row */
+.pf-limits .pf-card-head {
+    flex-wrap: wrap;
+}
+.pf-limits .pf-card-aside {
+    flex-wrap: wrap;
+}
+.pf-limits .pf-pill {
+    white-space: normal;
+}
+.pf-limits-groups {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px 40px;
+}
+.pf-limits-groups h4 {
+    margin: 0 0 10px;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+.pf-limits-groups dl {
+    display: grid;
+    gap: 9px;
+    margin: 0;
+}
+.pf-limits-groups dl > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 12px;
+    font-size: 13.5px;
+    line-height: 1.45;
+}
+.pf-limits-groups dd {
+    margin: 0;
+    font-weight: 600;
+    text-align: end;
+    white-space: nowrap;
+}
+.pf-limits-groups dd.pf-limits-why {
+    grid-column: 1 / -1;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 400;
+    text-align: start;
+    white-space: normal;
+}
+.pf-server .pf-more-body .pf-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@container (max-width: 539px) {
+    .pf-limits .pf-card-aside {
+        flex-basis: 100%;
+        margin-inline-start: 0;
+    }
+}
+@container (min-width: 540px) {
+    .pf-server-row[data-count="4"],
+    .pf-limits-groups[data-count="4"] {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@container (min-width: 720px) {
+    .pf-server-row:not([data-count="4"]),
+    .pf-limits-groups:not([data-count="4"]) {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .pf-server .pf-more-body .pf-facts {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+@container (min-width: 960px) {
+    .pf-server-row[data-count="4"],
+    .pf-limits-groups[data-count="4"] {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}

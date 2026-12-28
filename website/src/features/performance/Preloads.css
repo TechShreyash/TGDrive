@@ -80,6 +80,9 @@
     margin-right: auto;
 }
 .preload-capacity-header a {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     min-height: 28px;
 }
 .preload-inventory {
@@ -88,14 +91,19 @@
 .preload-inventory > h3 {
     margin-bottom: 8px;
 }
+.preload-inventory-help {
+    max-width: 90ch;
+    margin: 0 0 12px;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.5;
+}
 .preload-inventory-toolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding-bottom: 8px;
-    border-bottom: 1px solid var(--line);
 }
 .preload-filters,
 .preload-inventory-actions {
@@ -344,15 +352,6 @@
         white-space: normal;
         overflow-wrap: anywhere;
         line-height: 21px;
-    }
-    .preloads-page .cached-file .cache-coverage[data-complete] {
-        grid-template-columns: minmax(0, 1fr);
-    }
-    .preloads-page .cached-file .cache-ready-state {
-        justify-self: start;
-    }
-    .preloads-page .cache-ready-state {
-        margin-top: 4px;
     }
     .cached-file-actions {
         top: 8px;

@@ -23,16 +23,35 @@ from tgdrive.webdav.xml import (
     HEADER,
     MULTISTATUS_END,
     MULTISTATUS_START,
+    QUOTA_AVAILABLE,
+    QUOTA_USED,
     Entry,
+    Name,
+    PropertyRequest,
     describe,
     read_propfind,
 )
 
 _READ_BYTES = 1024 * 1024
+# Telegram has no limit, so there is always this much space. rclone uses the same
+# number for such storage. Without one, Windows shows the size of its own disk C: and
+# refuses a copy that is larger than what is free there.
+_FREE_SPACE = 2**50
 _BROWSER_TEXT = (
     "This address is for WebDAV programs such as rclone or your file manager.\n"
     "Open the TGDrive website to use the drive in a browser.\n"
 )
+
+
+async def _quota(view: DriveView, wanted: PropertyRequest) -> dict[Name, str]:
+    """The size of the drive, from the totals that every change keeps up to date."""
+    if not {QUOTA_USED, QUOTA_AVAILABLE} & set(wanted.names or ()):
+        return {}
+    totals = await asyncio.to_thread(view.store.statistics)
+    return {
+        QUOTA_USED: str(totals["total_bytes"]),
+        QUOTA_AVAILABLE: str(_FREE_SPACE),
+    }
 
 
 async def propfind(call: Call, view: DriveView) -> Response:
@@ -51,7 +70,9 @@ async def propfind(call: Call, view: DriveView) -> Response:
         raise Refused(404, "There is nothing with this name.")
     locks = not call.password.read_only
     address = href(call.names, folder=entry.folder)
-    start = HEADER + MULTISTATUS_START + describe(entry, address, wanted, locks=locks)
+    quota = await _quota(view, wanted) if entry.folder else {}
+    item = describe(entry, address, wanted, locks=locks, more=quota)
+    start = HEADER + MULTISTATUS_START + item
     if depth == "0" or not entry.folder:
         return Response(start + MULTISTATUS_END, 207, media_type=CONTENT_TYPE)
     pages = view.listing(entry, call.names, wanted, locks=locks)
@@ -80,19 +101,25 @@ def _headers(entry: Entry) -> dict[str, str]:
     }
 
 
-def _names_etag(header: str, entry: Entry) -> bool:
-    tags = [tag.strip().removeprefix("W/") for tag in header.split(",")]
-    return "*" in tags or entry.etag in tags
+def _unchanged(request: Request, entry: Entry) -> bool:
+    """Whether the client has this version already.
+
+    A date counts only if it is exactly the same: programs set the dates, so another
+    file with an older date can replace this one.
+    """
+    if (header := request.headers.get("if-none-match")) is not None:
+        tags = [tag.strip().removeprefix("W/") for tag in header.split(",")]
+        return "*" in tags or entry.etag in tags
+    return request.headers.get("if-modified-since") == entry.last_modified
 
 
 def _selected(request: Request, entry: Entry) -> ByteRange:
     value = request.headers.get("range")
     condition = request.headers.get("if-range")
-    if condition is not None and condition.strip() not in {
-        entry.etag,
-        entry.last_modified,
-    }:
-        value = None  # The client has part of another version.
+    if condition is not None and condition.strip() != entry.etag:
+        # The client may have part of another version. Its date does not tell, because
+        # programs can give two versions the same one.
+        value = None
     return parse_byte_range(value, entry.size)
 
 
@@ -117,7 +144,7 @@ class FileReader:
         if entry.folder:
             return PlainTextResponse(_BROWSER_TEXT)
         headers = _headers(entry)
-        if _names_etag(request.headers.get("if-none-match", ""), entry):
+        if _unchanged(request, entry):
             return Response(status_code=304, headers=headers)
         try:
             selected = _selected(request, entry)

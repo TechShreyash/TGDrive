@@ -349,3 +349,25 @@ def test_visitors_get_the_same_pictures_with_their_link(
         assert page.request.get(requests[0].replace(auth, "x" * 32)).status == 403
     finally:
         context.close()
+
+
+def test_the_waiting_message_makes_room_for_the_seek_picture(
+    server: Server, desktop: tuple[Any, Any]
+) -> None:
+    _, page = desktop
+    held: list[Any] = []
+    page.route("**/file?*", held.append)
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    page.get_by_role("button", name="movtext-subtitles.mp4", exact=True).dblclick()
+    message = page.locator(".advanced-state-buffering")
+    expect(message).to_be_visible()
+    expect(message).to_have_css("opacity", "1")
+    bar = page.locator("movi-player .movi-progress-bar")
+    bar.dispatch_event("pointermove", {"bubbles": True, "composed": True})
+    expect(message).to_have_css("opacity", "0")
+    page.locator("movi-player .movi-play-pause").first.dispatch_event(
+        "pointermove", {"bubbles": True, "composed": True}
+    )
+    expect(message).to_have_css("opacity", "1")
+    page.unroute_all(behavior="ignoreErrors")

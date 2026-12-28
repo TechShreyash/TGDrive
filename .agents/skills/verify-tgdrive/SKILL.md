@@ -35,9 +35,9 @@ Select the launch branch matching the requested environment:
   Queue source builds (`tgdrive:local`) on the shared host or pin an
   exact-commit image when another run owns that tag, then complete
   [first sign-in and protection checks](../../../docs/setup.md#5-open-your-drive).
-- **Local synthetic Chromium:** install locked frontend dependencies, run
-  `npm --prefix website run build`, and execute the mapped Playwright test;
-  the fixture starts and stops its own loopback server.
+- **Local synthetic Chromium:** follow
+  [Browser tests](../../../tests/AGENTS.md#browser-tests) with the mapped
+  Playwright test; the fixture starts and stops its own loopback server.
 
 ## Doctor
 

@@ -808,7 +808,7 @@ export default function App() {
                 folder ? undefined : item.jobId,
                 targetDestination,
                 !folder &&
-                    !["torrent", "extract"].includes(item.kind || "") &&
+                    !["torrent", "extract", "copy"].includes(item.kind || "") &&
                     item.state === "completed",
             );
             if (!target.available || !target.folder_path) {
@@ -1283,6 +1283,7 @@ export default function App() {
                                 query={scopedQuery}
                                 onError={(message) => notify(message, true)}
                                 onNotice={notify}
+                                demoMode={demoReadOnly}
                             />
                         </Suspense>
                     ) : view === "performance" ? (

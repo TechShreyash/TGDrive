@@ -182,10 +182,12 @@ async def require_admin(request: Request) -> None:
             route_path == root or route_path.startswith(root + "/")
             for root in ("/api/v1/settings", "/api/v1/replica", "/api/v1/backup")
         )
-        secret_export = route_path in {
+        # Visitors manage files only. The cache belongs to the server.
+        owner_only = route_path in {
             "/api/v1/replica/file",
+            "/api/v1/preloads/clear",
         }
-        if secret_export or (
+        if owner_only or (
             management_path and request.method not in {"GET", "HEAD", "OPTIONS"}
         ):
             from tgdrive.settings.managed_settings import SettingsProblem
@@ -494,6 +496,10 @@ def create_app(
         _request: Request, exc: TelegramConnectionError
     ) -> JSONResponse:
         return JSONResponse({"detail": str(exc), "code": exc.code}, status_code=503)
+
+    @app.exception_handler(TimeoutError)
+    async def waited_too_long(_request: Request, _exc: TimeoutError) -> JSONResponse:
+        return _json_error("The answer took too long. Try again in a minute.", 503)
 
     @app.exception_handler(MediaQueueFull)
     async def media_queue_full(_request: Request, exc: MediaQueueFull) -> JSONResponse:

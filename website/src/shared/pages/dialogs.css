@@ -100,44 +100,6 @@
 }
 
 /* Shared compact choice fields use the same themed, explicit controls. */
-.dialog-choice-options {
-    border: 0;
-    padding: 0;
-    margin: 20px 0;
-    min-width: 0;
-}
-.dialog-choice-options legend {
-    padding: 0;
-    margin-bottom: 10px;
-    font-weight: 500;
-}
-.dialog-choice-options > div {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-}
-.dialog-choice-options button {
-    min-height: 42px;
-    padding: 9px 12px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--ink);
-    border-radius: 8px;
-    font: inherit;
-    cursor: pointer;
-}
-.dialog-choice-options button:hover {
-    background: var(--hover);
-}
-.dialog-choice-options button[aria-pressed="true"] {
-    border-color: var(--action);
-    background: var(--selected);
-    color: var(--on-action-soft);
-}
-.dialog-choice-options p {
-    margin: 8px 0 0;
-    font-size: 12px;
-}
 
 @media (max-width: 720px),
     (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
@@ -404,15 +366,15 @@ input.switch:checked::before {
 }
 
 /* Segmented choices (share expiry, name conflicts) */
-.modal :is(.share-expiry-options, .dialog-choice-options) {
+.modal .share-expiry-options {
     margin: 20px 0 0;
 }
-.modal :is(.share-expiry-options, .dialog-choice-options) legend {
+.modal .share-expiry-options legend {
     margin-bottom: 8px;
     font-size: 13px;
     font-weight: 600;
 }
-.modal :is(.share-expiry-options, .dialog-choice-options) > div {
+.modal .share-expiry-options > div {
     gap: 2px;
     padding: 3px;
     border-radius: 12px;
@@ -422,7 +384,7 @@ input.switch:checked::before {
 .modal .share-expiry-options > div {
     grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-.modal :is(.share-expiry-options, .dialog-choice-options) button {
+.modal .share-expiry-options button {
     min-height: 38px;
     padding: 6px 4px;
     border: 0;
@@ -436,22 +398,16 @@ input.switch:checked::before {
         color var(--dur-1),
         box-shadow var(--dur-2);
 }
-.modal :is(.share-expiry-options, .dialog-choice-options) button:hover {
+.modal .share-expiry-options button:hover {
     background: var(--hover);
     color: var(--ink);
 }
-.modal
-    :is(.share-expiry-options, .dialog-choice-options)
-    button[aria-pressed="true"] {
+.modal .share-expiry-options button[aria-pressed="true"] {
     background: var(--surface-raised);
     color: var(--ink);
     box-shadow:
         0 1px 3px light-dark(#141a2324, #0009),
         0 0 0 1px var(--line-subtle);
-}
-.modal .dialog-choice-options p {
-    margin-top: 8px;
-    font-size: 12.5px;
 }
 
 /* Move: breadcrumb chips and folder list */
@@ -805,57 +761,11 @@ input.switch:checked::before {
     padding: 10px 18px;
     border-radius: 12px;
 }
-.modal .torrent-picker [role="alert"],
-.modal .start-new-drive-form [role="alert"] {
+.modal .torrent-picker [role="alert"] {
     margin: 0;
     padding: 10px 12px;
     border-radius: 12px;
     background: var(--danger-soft);
     color: var(--danger-soft-ink, var(--danger));
     font-size: 13px;
-}
-
-/* Start a new drive: what is erased, then two confirmations. */
-.modal .start-new-drive-form {
-    display: grid;
-    gap: 12px;
-}
-.modal .start-new-drive-form > p {
-    margin: 0;
-    color: var(--muted);
-    font-size: 13.5px;
-    line-height: 1.55;
-}
-.modal .start-new-drive-form ul {
-    margin: 0;
-    padding: 12px 14px 12px 32px;
-    border-radius: 14px;
-    background: var(--danger-soft);
-    color: var(--ink);
-    font-size: 13.5px;
-    line-height: 1.55;
-}
-.modal .start-new-drive-form label {
-    display: grid;
-    gap: 6px;
-    font-size: 13px;
-    font-weight: 600;
-}
-.modal .start-new-drive-form input {
-    min-height: 46px;
-    padding: 0 14px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    background: var(--surface);
-    color: var(--ink);
-    font: inherit;
-    font-weight: 500;
-}
-.modal .start-new-drive-form input:focus-visible {
-    outline: none;
-    border-color: var(--danger);
-    box-shadow: 0 0 0 4px var(--danger-soft);
-}
-.modal .start-new-drive-form .dialog-actions {
-    margin-top: 8px;
 }

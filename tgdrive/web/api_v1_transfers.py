@@ -18,6 +18,7 @@ from tgdrive.core.concurrency import ResizableSemaphore
 from tgdrive.core.errors import DriveError
 from tgdrive.core.security import SESSION_COOKIE
 from tgdrive.settings.managed_settings import SettingsProblem
+from tgdrive.storage.client_facts import client_time
 from tgdrive.storage.demo_files import (
     check_path,
     check_receipt,
@@ -82,6 +83,8 @@ class UploadCreate(BaseModel):
     )
     # An upload of the same file that a server restart ended.
     replaces_upload_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    # The file's own date. A date that cannot be true is ignored.
+    modified_at: str | None = Field(default=None, max_length=64)
 
 
 def _request_key(request: Request, client_request_id: str | None) -> str | None:
@@ -148,7 +151,7 @@ async def _enrich_history_jobs(
 
 
 # Their rows name the folder that receives the result.
-_LOCATED_KINDS = {"archive", "extract", "pdf_password"}
+_LOCATED_KINDS = {"archive", "extract", "pdf_password", "copy"}
 JobSnapshot = Callable[[TransferRecord, Request], Awaitable[dict[str, object]]]
 
 
@@ -241,6 +244,7 @@ def build_transfers_router(
             ),
             request_key=_request_key(request, payload.client_request_id),
             replaces=payload.replaces_upload_id,
+            modified_at=client_time(payload.modified_at),
         )
         return _receipt(item)
 

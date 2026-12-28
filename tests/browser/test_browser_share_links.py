@@ -56,7 +56,7 @@ def test_independent_share_ui_and_public_download_revocation(server, desktop, br
     for share, label in [(first, "Alex"), (second, "Book club")]:
         row = page.locator(".share-row").filter(has_text=label)
         copy = row.locator(".share-copy")
-        expect(copy).to_have_text("")
+        expect(copy).to_have_text("Copy")
         copy.click()
         expect(copy).to_have_attribute(
             "aria-label", __import__("re").compile("^Link copied")
@@ -332,7 +332,7 @@ def test_same_item_links_keep_their_copy_edit_and_revoke_scope(server, desktop, 
             link["expires_at"],
         )
         copy = row.locator(".share-copy")
-        expect(copy).to_have_text("")
+        expect(copy).to_have_text("Copy")
         copy.click()
         expect(copy).to_have_attribute(
             "aria-label", __import__("re").compile("^Link copied")

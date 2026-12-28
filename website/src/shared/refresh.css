@@ -791,30 +791,6 @@ input[type="checkbox"] {
     line-height: 18px;
     text-align: center;
 }
-.performance-view-tabs.mantine-Tabs-list {
-    gap: 2px;
-    width: max-content;
-    max-width: 100%;
-    padding: 3px;
-    border-radius: 13px;
-    background: var(--hover);
-}
-.performance-view-tabs .mantine-Tabs-tab {
-    min-height: 34px;
-    padding: 0 14px;
-    border: 0;
-    border-radius: 10px;
-    font-weight: 550;
-}
-.performance-view-tabs .mantine-Tabs-tab:hover {
-    background: transparent;
-    color: var(--ink);
-}
-.performance-view-tabs .mantine-Tabs-tab[data-active] {
-    background: var(--surface-raised);
-    color: var(--ink);
-    box-shadow: 0 1px 3px light-dark(#141a231f, #0008);
-}
 
 /* Rows: rounded hover, no hairline under every row */
 .share-row {
@@ -855,7 +831,7 @@ input[type="checkbox"] {
     color: var(--ink);
 }
 .transfer-page .transfer-category-title {
-    padding: 4px 12px 10px;
+    padding: 4px 0 10px;
     font-size: 14px;
     font-weight: 650;
 }
@@ -893,13 +869,6 @@ progress::-moz-progress-bar {
 
 /* Section cards: one surface, no border-plus-tint doubling */
 .settings-section,
-.preference-section.mantine-Paper-root,
-.performance-settings .performance-setting-group,
-.performance-live-traffic,
-.performance-all-time,
-.performance-metric-chart.mantine-Paper-root,
-.performance-actions,
-.performance-settings .performance-advanced,
 .connection-api-summary,
 .preloads-page .preload-capacity {
     border: 1px solid var(--line-subtle);
@@ -907,43 +876,22 @@ progress::-moz-progress-bar {
     background: var(--surface);
     box-shadow: none;
 }
-:root[data-theme="dark"]
-    :is(
-        .settings-section,
-        .preference-section.mantine-Paper-root,
-        .performance-settings .performance-setting-group,
-        .performance-live-traffic,
-        .performance-all-time,
-        .performance-metric-chart.mantine-Paper-root,
-        .performance-actions,
-        .performance-settings .performance-advanced
-    ) {
+:root[data-theme="dark"] .settings-section {
     background: var(--surface-subtle);
 }
 .settings-section {
-    padding: 22px 24px;
-    margin-bottom: 18px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
+    border-radius: 16px;
 }
 .settings-section:last-child {
     border-bottom: 1px solid var(--line-subtle);
 }
 .settings-section h2 {
-    font-size: 16px;
-    font-weight: 650;
-    letter-spacing: -0.01em;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
 }
-.performance-settings .performance-setting-group legend + * {
-    clear: both;
-}
-.configuration-group-title svg {
-    background: var(--action-soft);
-}
-.performance-field + .performance-field,
-.preference-section .performance-field + .performance-field {
-    border-top-color: var(--line-subtle);
-}
-.configuration-value input.mantine-NumberInput-input,
-.performance-field input.mantine-TextInput-input,
 .management-fields input,
 .channel-backup-fields input,
 .channel-backup-fields select,
@@ -955,8 +903,6 @@ progress::-moz-progress-bar {
         border-color var(--dur-1),
         box-shadow var(--dur-2) var(--ease-out);
 }
-.configuration-value input.mantine-NumberInput-input:focus,
-.performance-field input.mantine-TextInput-input:focus,
 .management-fields input:focus,
 .channel-backup-fields :is(input, select):focus,
 .connection-editor input:focus {
@@ -983,6 +929,12 @@ progress::-moz-progress-bar {
 .error-notice.mantine-Alert-root,
 .demo-files-read-only-note {
     border-radius: 14px;
+}
+.inline-link {
+    color: var(--action);
+    padding: 0 3px;
+    font-size: inherit;
+    text-decoration: underline;
 }
 .inline-link,
 .settings-help a {
@@ -1011,8 +963,7 @@ progress::-moz-progress-bar {
 @media (max-width: 720px),
     (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
     .settings-section {
-        padding: 18px 16px;
-        border-radius: 16px;
+        padding: 16px;
     }
     .shares-filters,
     .transfer-filters {
@@ -1031,17 +982,6 @@ progress::-moz-progress-bar {
     min-width: 36px;
     padding: 0;
 }
-.settings-section:has(
-    .performance-setting-group,
-    .preference-section,
-    .settings-section,
-    .performance-live-traffic
-),
-.performance-settings:has(.performance-setting-group) {
-    padding: 0;
-    border: 0;
-    background: transparent !important;
-}
 
 .preload-job,
 .preload-inventory li {
@@ -1054,7 +994,6 @@ progress::-moz-progress-bar {
         .page-body,
         .performance-settings,
         .storage-page,
-        .performance-page,
         .preloads-page,
         .channel-recovery-main
     ) {
@@ -1066,7 +1005,6 @@ progress::-moz-progress-bar {
     .workspace .settings-sections > a[aria-current="page"],
     .file-view-toggle button[aria-pressed="true"],
     .file-browser .file-filter-chip[aria-pressed="true"],
-    .performance-page button[role="tab"][aria-selected="true"],
     .workspace
         :is(.shares-filters, .transfer-filters, .preload-filters)
         button[aria-pressed="true"] {

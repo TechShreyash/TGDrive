@@ -197,6 +197,8 @@ class FixtureTransfers:
         destination_id: str | None = None,
         folder_upload: dict[str, Any] | None = None,
         sha256: str | None = None,
+        checksums: dict[str, str] | None = None,
+        modified_at: str | None = None,
     ) -> TransferRecord:
         destination = self.store.upload_destination(
             destination, directory_id=destination_id

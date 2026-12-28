@@ -650,6 +650,8 @@ class TransferManager:
         destination_id: str | None = None,
         folder_upload: dict[str, Any] | None = None,
         sha256: str | None = None,
+        checksums: dict[str, str] | None = None,
+        modified_at: str | None = None,
         webdav: dict[str, Any] | None = None,
     ) -> TransferRecord:
         """Accept a staged file. From its first save on, a restart continues it.
@@ -673,6 +675,10 @@ class TransferManager:
         )
         if sha256 is not None:
             context["sha256"] = sha256
+        if checksums is not None:
+            context["checksums"] = checksums
+        if modified_at is not None:
+            context["modified_at"] = modified_at
         if webdav is not None:
             context["webdav"] = webdav
         if folder_upload is not None:
@@ -1015,6 +1021,11 @@ class TransferManager:
                     )
                 return
             # A received file uploads through the storage clients, without its bot.
+        if context.get("kind") == "copy":
+            from tgdrive.transfers.copies import spawn_copy
+
+            spawn_copy(self, record)
+            return
         if context.get("source_kind") in {"archive", "extract", "pdf_password"}:
             from tgdrive.transfers.archives import spawn_archive
 

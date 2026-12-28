@@ -266,17 +266,18 @@ def test_bot_encryption_switch_saves_truthfully_and_help_returns_focus(
     }""")
     assert geometry["associated"]
     assert geometry["input"]["width"] > 17
-    assert geometry["bodyLabel"]["height"] >= 44
+    # Fingers need more room than a mouse.
+    assert geometry["bodyLabel"]["height"] >= (40 if width == 1440 else 44)
     (ARTIFACTS / f"switch-geometry-{width}.json").write_text(
         json.dumps(geometry, indent=2)
     )
     help_button = section.get_by_role(
         "button", name="About Encrypt bot imports", exact=True
     )
-    track = section.locator(".mantine-Switch-track").first.bounding_box()
+    name = section.get_by_text("Encrypt bot imports", exact=True).bounding_box()
     help_bounds = help_button.bounding_box()
-    assert track and help_bounds
-    assert track["y"] + track["height"] / 2 == pytest.approx(
+    assert name and help_bounds
+    assert name["y"] + name["height"] / 2 == pytest.approx(
         help_bounds["y"] + help_bounds["height"] / 2, abs=1
     )
     help_button.focus()

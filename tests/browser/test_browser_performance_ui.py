@@ -27,6 +27,9 @@ from tests.support.browser_helpers import (  # noqa: E402
     set_appearance,
 )
 
+WAITING_TEXT = "No reading yet"
+LAST_CHECKED = re.compile("^Last checked ")
+
 
 def test_cache_entry_names_purposes_search_and_scoped_eviction(server, desktop):
     _, page = desktop
@@ -82,6 +85,9 @@ def test_cache_entry_names_purposes_search_and_scoped_eviction(server, desktop):
     original = rows.filter(has=page.get_by_text(filename, exact=True))
     expect(original.locator(".cache-ready-state")).to_have_text("Partial")
     expect(original).to_contain_text("20 / 100 B cached")
+    # What "Partial" means is said once for the list, not in every row.
+    expect(page.get_by_text("Partial entries hold", exact=False)).to_have_count(1)
+    expect(original.locator(".cached-file-note")).to_have_count(0)
     poster = rows.filter(has_text="Poster for " + filename)
     expect(poster.locator(".cache-ready-state")).to_have_text("Poster cached")
     expect(rows.filter(has_text="Cached data · message 19")).to_contain_text(
@@ -389,7 +395,7 @@ def test_cache_settings_groups_and_scoped_save(server, desktop):
         page.get_by_role("heading", name="Cache and preloading", exact=True)
     ).to_be_visible()
     limits = page.get_by_role("group", name="Media cache limits", exact=True)
-    automatic = page.get_by_role("group", name="Automatic preloading", exact=True)
+    playback = page.get_by_role("group", name="Playback", exact=True)
     for settings_width, theme in ((1440, "dark"), (390, "light")):
         page.set_viewport_size({"width": settings_width, "height": 900})
         set_appearance(page, theme)
@@ -407,12 +413,18 @@ def test_cache_settings_groups_and_scoped_save(server, desktop):
         expect(mode).to_be_focused()
         expect(mode).to_have_css("outline-width", "2px")
         mode.blur()
-        legend = limits.locator(":scope > legend").bounding_box()
-        help_line = limits.locator(":scope > .settings-help").first.bounding_box()
-        assert help_line["x"] == pytest.approx(legend["x"], abs=1)
-        icon = automatic.locator("legend svg").bounding_box()
-        help_line = automatic.locator(":scope > .settings-help").first.bounding_box()
-        assert help_line["x"] == pytest.approx(icon["x"] + icon["width"] + 12, abs=1)
+        # Controls share one width and one edge, whichever card they are in.
+        boxes = [
+            control.bounding_box()
+            for control in (
+                mode,
+                limits.get_by_label("Media memory cache mode", exact=True),
+                playback.get_by_label("Stream working memory mode", exact=True),
+            )
+        ]
+        for box in boxes[1:]:
+            assert box["x"] == pytest.approx(boxes[0]["x"], abs=1)
+            assert box["width"] == pytest.approx(boxes[0]["width"], abs=1)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.screenshot(
             path=ARTIFACTS / f"cache-heading-alignment-{settings_width}.png",
@@ -424,35 +436,33 @@ def test_cache_settings_groups_and_scoped_save(server, desktop):
     expect(page.get_by_role("group", name="Cache storage", exact=True)).to_have_count(0)
     expect(page.get_by_label("Media disk cache mode", exact=True)).to_be_visible()
     expect(page.get_by_label("Media memory cache mode", exact=True)).to_be_visible()
-    expect(
-        page.get_by_role("group", name="Automatic preloading", exact=True)
-    ).to_be_visible()
-    expect(
-        page.get_by_role("button", name="Save Performance Settings")
-    ).to_be_disabled()
+    expect(playback).to_be_visible()
+    # Save appears with the first change.
+    save = page.get_by_role("button", name="Save Performance Settings")
+    expect(save).to_have_count(0)
     preload = page.get_by_role("switch", name="Preload during playback", exact=True)
     expect(preload).to_be_checked()
     expect(preload).to_have_accessible_description(
-        re.compile(r"^Adapts extra server caching to media playback\.")
+        "Loads the next part of a video or song before you need it."
     )
     preload.locator("xpath=ancestor::label").click()
     expect(page.get_by_text("Unsaved changes", exact=True)).to_be_visible()
-    expect(page.get_by_role("button", name="Save Performance Settings")).to_be_enabled()
+    expect(page.get_by_text("Preload during playback: On → Off")).to_be_visible()
+    expect(save).to_be_enabled()
+    expect(save).to_be_in_viewport()
     with page.expect_response(
         lambda response: (
             response.request.method == "PATCH"
             and response.url.endswith("/api/v1/settings/performance")
         )
     ) as saved:
-        page.get_by_role("button", name="Save Performance Settings").click()
+        save.click()
     assert saved.value.ok, saved.value.text()
     assert saved.value.request.post_data_json == {"auto_preload": False}
     assert saved.value.json()["auto_preload"] is False
     expect(page.locator(".toast")).to_have_text("Performance settings saved.")
     expect(preload).not_to_be_checked()
-    expect(
-        page.get_by_role("button", name="Save Performance Settings")
-    ).to_be_disabled()
+    expect(save).to_have_count(0)
     page.screenshot(
         path=ARTIFACTS / "owner-performance-settings-mobile.png", full_page=True
     )
@@ -484,9 +494,9 @@ def test_saved_timezone_refreshes_configuration_and_performance(server, desktop)
 
     open_admin(page)
     page.get_by_role("link", name="Performance", exact=True).click()
-    page.get_by_label("Time range", exact=True).select_option("custom")
+    page.get_by_role("button", name="Custom range", exact=True).click()
     expect(
-        page.get_by_text(f"Chart timestamps use {zone}.", exact=False)
+        page.get_by_text(f"The chart uses {zone} time.", exact=False)
     ).to_be_visible()
 
 
@@ -621,6 +631,66 @@ def measured_snapshot(page, server):
     return snapshot
 
 
+def tab(page, name):
+    page.get_by_role("tab", name=name, exact=True).click()
+    return page.get_by_role("tabpanel", name=name, exact=True)
+
+
+def region(scope, name):
+    return scope.get_by_role("region", name=name, exact=True)
+
+
+def status_banner(page):
+    return region(page, "What is going on")
+
+
+def tile(page, label):
+    readings = page.get_by_role("group", name="Readings, choose one for the chart")
+    return readings.get_by_role("button", name=re.compile("^" + label))
+
+
+def reading(page, label):
+    return tile(page, label).locator(".pf-value")
+
+
+def expect_network(page, sent, received):
+    for label, rate in (("Sent by server", sent), ("Received by server", received)):
+        value = (
+            WAITING_TEXT if rate is None else re.compile(rf"^{re.escape(rate)}\s*Mbps$")
+        )
+        expect(reading(page, label)).to_have_text(value)
+
+
+def time_range(page, name):
+    return page.get_by_role("group", name="Time range").get_by_role(
+        "button", name=name, exact=True
+    )
+
+
+def technical(page):
+    """Open the technical details of the Server tab."""
+    server_tab = page.get_by_role("tabpanel", name="Server", exact=True)
+    details = server_tab.locator("details").filter(has_text="Technical details")
+    if details.get_attribute("open") is None:
+        details.locator("summary").click()
+    return details
+
+
+def fact(scope, label):
+    name = re.compile(f"^{re.escape(label)}$")
+    return (
+        scope.locator("dl > div")
+        .filter(has=scope.page.get_by_role("term").filter(has_text=name))
+        .get_by_role("definition")
+        .first
+    )
+
+
+def assert_no_sideways_scroll(page):
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.locator(".workspace").evaluate("n => n.scrollWidth <= n.clientWidth")
+
+
 @pytest.mark.parametrize(
     "width,theme",
     [(1920, "light"), (1440, "dark"), (820, "light"), (390, "light"), (320, "dark")],
@@ -649,201 +719,121 @@ def test_performance_views_keep_layout_and_measured_activity(
     expect(page.get_by_role("tab", name="Overview", exact=True)).to_have_attribute(
         "aria-selected", "true"
     )
-    readings = overview.locator(".network-readings dd")
-    expect(readings).to_have_text(["16 Mbps", "8 Mbps"])
-    expect(readings.first).to_have_css("font-size", "18px")
-    for label in ("Overview", "Server resources", "Tuning", "Accounts"):
-        expect(page.get_by_role("tab", name=label, exact=True)).to_be_visible()
-    expect(overview.locator(".performance-network-chart")).to_have_count(1)
-    expect(overview.locator(".network-trend")).to_have_count(0)
-    activity = overview.get_by_role("region", name="Transfer activity")
-    waiting = overview.get_by_role("region", name="Current waits")
-    expect(activity).to_be_visible()
-    expect(waiting).to_be_visible()
-    expect(
-        waiting.get_by_text("2 operations queued · 1 account on hold", exact=True)
-    ).to_have_count(1)
-    expect(activity).not_to_contain_text("Telegram")
-    waiting_box = waiting.bounding_box()
-    activity_box = activity.bounding_box()
-    assert waiting_box and activity_box
-    if width >= 1080:
-        assert waiting_box["x"] >= activity_box["x"] + activity_box["width"]
-    else:
-        assert waiting_box["y"] >= activity_box["y"] + activity_box["height"]
-    upload_color = overview.locator("polyline.performance-plot-active").first.evaluate(
-        "n=>getComputedStyle(n).stroke"
+    expect_network(page, "16", "8")
+    expect(page.get_by_role("tab")).to_have_text(
+        ["Overview", "Speed check", "Server", "Telegram"]
     )
-    download_color = overview.locator(
-        "polyline.performance-plot-queued"
-    ).first.evaluate("n=>getComputedStyle(n).stroke")
+    waiting = status_banner(page)
+    expect(waiting).to_contain_text("2 operations queued, 1 account paused by Telegram")
+    network = region(overview, "Network")
+    expect(network).to_have_count(1)
+    expect(tile(page, "Sent by server")).to_have_attribute("aria-pressed", "true")
+    # The missing sample splits each line in two instead of being bridged.
+    sent = network.locator('[data-series="sent"] polyline')
+    received = network.locator('[data-series="received"] polyline')
+    expect(sent).to_have_count(2)
+    expect(received).to_have_count(2)
+    # Only one line is filled, so colour is not the only difference.
+    expect(network.locator('[data-series="sent"] polygon')).to_have_count(2)
+    expect(network.locator('[data-series="received"] polygon')).to_have_count(0)
+    stroke = "n => getComputedStyle(n).stroke"
+    assert sent.first.evaluate(stroke) != received.first.evaluate(stroke)
+
     workspace = page.locator(".workspace")
     page.evaluate("document.fonts.ready")
-    workspace.evaluate("n=>n.scrollTo({top:0,behavior:'instant'})")
+    workspace.evaluate("n => n.scrollTo({top: 0, behavior: 'instant'})")
     expect(workspace).to_have_js_property("scrollTop", 0)
+    assert_no_sideways_scroll(page)
     page.screenshot(
         path=ARTIFACTS / f"performance-overview-{width}-{theme}.png",
         animations="disabled",
     )
     if width <= 820:
         tabs = page.get_by_role("tablist", name="Performance views").bounding_box()
-        expect(page.get_by_role("button", name="Refresh Performance")).to_have_count(0)
-        assert tabs and tabs["x"] + tabs["width"] <= width
+        assert tabs and tabs["x"] >= 0 and tabs["x"] + tabs["width"] <= width
         tabs_center = tabs["y"] + tabs["height"] / 2
-        for tab in page.get_by_role("tab").all():
-            bounds = tab.bounding_box()
+        for button in page.get_by_role("tab").all():
+            bounds = button.bounding_box()
             assert bounds and bounds["height"] >= 44
             assert abs(bounds["y"] + bounds["height"] / 2 - tabs_center) <= 1
 
-    transfers_link = overview.get_by_role("link", name="Open Transfers", exact=True)
-    transfers_link.focus()
-    expect(transfers_link).to_be_focused()
+    accounts_button = waiting.get_by_role("button", name="View Accounts")
+    accounts_button.focus()
+    expect(accounts_button).to_be_focused()
     if width <= 720:
         footer = page.get_by_role("navigation", name="Sections", exact=True)
-        assert (
-            transfers_link.bounding_box()["y"] + transfers_link.bounding_box()["height"]
-            <= footer.bounding_box()["y"]
-        )
+        bounds = accounts_button.bounding_box()
+        assert bounds["y"] + bounds["height"] <= footer.bounding_box()["y"]
 
-    waiting.get_by_role("button", name="View Accounts").press("Enter")
-    expect(page.get_by_role("tab", name="Accounts", exact=True)).to_be_focused()
-    accounts = page.get_by_role("tabpanel", name="Accounts", exact=True)
-    expect(
-        accounts.get_by_role("cell", name="347 MiB uploaded 0 B downloaded", exact=True)
-    ).to_be_visible()
-    expect(
-        accounts.get_by_role("columnheader", name="Media operations", exact=True)
-    ).to_be_visible()
-    expect(
-        accounts.get_by_role("heading", name="Waiting for Telegram", exact=True)
-    ).to_be_visible()
-    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    plot = network.locator(".pf-chart-plot").bounding_box()
+    times = network.locator(".pf-chart-times").bounding_box()
+    assert plot and times and plot["y"] + plot["height"] <= times["y"] + 1
+    tooltip = network.locator(".pf-chart-tip")
+    expect(tooltip).to_have_count(0)
+    inspect = network.get_by_role("button", name="Inspect Network samples")
+    inspect.press("Home")
+    expect(tooltip).to_contain_text("Sent")
+    expect(tooltip).to_contain_text("Received")
+    inspect.press("Escape")
+    expect(tooltip).to_have_count(0)
+    expect(inspect).to_be_focused()
+
+    # Each headline number chooses the one chart below.
+    for label in ("CPU", "Memory"):
+        tile(page, label).click()
+        expect(tile(page, label)).to_have_attribute("aria-pressed", "true")
+        expect(tile(page, "Sent by server")).to_have_attribute("aria-pressed", "false")
+        expect(
+            region(overview, label).get_by_role(
+                "button", name=f"Inspect {label} samples"
+            )
+        ).to_be_visible()
+
+    totals = region(overview, "Total traffic")
+    totals.scroll_into_view_if_needed()
+    expect(totals.get_by_role("group", name="Whole server")).to_be_visible()
+    bounds = totals.bounding_box()
+    assert bounds and bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
     assert page.evaluate("document.scrollingElement.scrollHeight <= innerHeight + 1")
-    workspace.evaluate("n=>n.scrollTo({top:0,behavior:'instant'})")
+
+    status_banner(page).get_by_role("button", name="View Accounts").press("Enter")
+    telegram_tab = page.get_by_role("tab", name="Telegram", exact=True)
+    expect(telegram_tab).to_be_focused()
+    expect(telegram_tab).to_have_attribute("aria-selected", "true")
+    accounts = page.get_by_role("tabpanel", name="Telegram", exact=True)
+    account = region(accounts, snapshot["telegram"]["accounts"][0]["name"])
+    expect(account).to_contain_text("Sent347 MiB")
+    expect(account).to_contain_text("Received0 B")
+    expect(account).to_contain_text("Paused, about 3 s")
+    assert_no_sideways_scroll(page)
     page.screenshot(
         path=ARTIFACTS / f"final-accounts-{width}-{theme}.png", animations="disabled"
     )
-    page.get_by_role("tab", name="Overview", exact=True).click()
-    resources = page.get_by_role("tabpanel", name="Overview", exact=True)
-    history = resources.get_by_role("heading", name="History", exact=True)
-    expect(history).to_be_visible()
-    history.evaluate(
-        "node => node.scrollIntoView({block: 'start', behavior: 'instant'})"
-    )
-    assert page.evaluate("scrollY") == 0
-    assert page.evaluate("document.scrollingElement.scrollHeight <= innerHeight + 1")
-    network_card = resources.locator(".performance-network-chart")
-    cpu_card = resources.locator(".performance-resource-charts > section").first
-    ram_card = resources.locator(".performance-resource-charts > section").last
-    network_box = network_card.bounding_box()
-    cpu_box = cpu_card.bounding_box()
-    ram_box = ram_card.bounding_box()
-    assert network_box and cpu_box and ram_box
-    assert abs(cpu_box["x"] - ram_box["x"]) <= 1
-    assert ram_box["y"] - (cpu_box["y"] + cpu_box["height"]) >= 12
-    for card in (network_card, cpu_card, ram_card):
-        plot = card.locator(".performance-chart-plot > svg").bounding_box()
-        times = card.locator(".performance-chart-times").bounding_box()
-        assert plot and times and plot["y"] + plot["height"] <= times["y"] + 1
-    if width >= 1160:
-        assert abs(network_box["y"] - cpu_box["y"]) <= 1
-        assert cpu_box["x"] - (network_box["x"] + network_box["width"]) >= 12
-    else:
-        assert abs(network_box["x"] - cpu_box["x"]) <= 1
-        assert cpu_box["y"] - (network_box["y"] + network_box["height"]) >= 12
-    expect(network_card.locator(".performance-chart-plot circle")).to_have_count(0)
-    expect(network_card).to_contain_text("Upload from server")
-    expect(network_card).to_contain_text("Download to server")
-    expect(network_card.locator("polyline.performance-plot-active").first).to_have_css(
-        "stroke", upload_color
-    )
-    expect(network_card.locator("polyline.performance-plot-queued").first).to_have_css(
-        "stroke", download_color
-    )
-    dash = network_card.locator("polyline.performance-plot-queued").first.evaluate(
-        "n=>getComputedStyle(n).strokeDasharray.split(/[ ,]+/).map(parseFloat)"
-    )
-    assert dash == [5, 4]
-    legend = network_card.locator(".network-readings .chart-series-secondary")
-    assert (
-        legend.evaluate("n=>getComputedStyle(n,'::before').borderTopStyle") == "dashed"
-    )
 
-    readout = network_card.locator(".performance-chart-tooltip")
-    expect(readout).to_have_count(0)
-    inspect = network_card.get_by_role("button", name="Inspect Server network samples")
-    inspect.press("Home")
-    expect(readout).to_be_visible()
-    assert (
-        readout.locator(".chart-series-primary").evaluate(
-            "n=>getComputedStyle(n,'::before').backgroundColor"
-        )
-        == upload_color
-    )
-    secondary_marker = readout.locator(".chart-series-secondary")
-    assert (
-        secondary_marker.evaluate("n=>getComputedStyle(n,'::before').borderTopColor")
-        == download_color
-    )
-    assert (
-        secondary_marker.evaluate("n=>getComputedStyle(n,'::before').borderTopStyle")
-        == "dashed"
-    )
-    inspect.press("Escape")
-    expect(readout).to_have_count(0)
-    expect(inspect).to_be_focused()
-
-    expect(network_card.locator(".performance-chart-axis")).not_to_contain_text("MiB/s")
-
-    page.get_by_role("tab", name="Server resources", exact=True).click()
-    storage = page.get_by_role("tabpanel", name="Server resources", exact=True)
-    expect(storage.get_by_text("RAM cache", exact=True)).to_be_visible()
-    assert storage.locator(".performance-resource-summary").evaluate(
-        """(el, wide) => {
-        const containerRight = el.getBoundingClientRect().right;
-        const rowEnds = new Map();
-        for (const meter of el.querySelectorAll('.performance-cache-meter-grid > *')) {
-            const {top, right} = meter.getBoundingClientRect();
-            rowEnds.set(top, Math.max(rowEnds.get(top) ?? 0, right));
-        }
-        return rowEnds.size > 0 && (!wide || rowEnds.size === 1) &&
-        [...rowEnds.values()].every(right => {
-            return containerRight - right <= 2;
-        });
-    }""",
-        width >= 1160,
-    )
-    memory_detail = storage.locator(".performance-memory-details dd + dd").first
-    expect(memory_detail).to_have_css("font-size", "13px")
-    expect(storage.locator(".performance-facts > div > :not(dt, dd)")).to_have_count(0)
-    expect(storage.get_by_text("TGDrive process", exact=True)).to_be_visible()
-    expect(storage.get_by_text("1.5 CPU equivalents", exact=True)).to_be_visible()
-    page.get_by_role("tab", name="Tuning", exact=True).click()
-    diagnostics = page.get_by_role("tabpanel", name="Tuning", exact=True)
-    tuning = diagnostics.get_by_role("region", name="Automatic tuning", exact=True)
-    expect(tuning).to_be_visible()
-    page.get_by_role("tab", name="Overview", exact=True).click()
-    totals = overview.get_by_role("region", name="All-time totals", exact=True)
-    table = totals.get_by_role("table")
-    expect(table).to_be_visible()
-    expect(totals).to_have_css("border-inline-start-width", "1px")
-    totals.scroll_into_view_if_needed()
-    panel_box = totals.bounding_box()
-    table_box = table.bounding_box()
-    assert panel_box and table_box
-    assert table_box["x"] - panel_box["x"] >= 14
-    assert (
-        panel_box["x"] + panel_box["width"] - table_box["x"] - table_box["width"] >= 14
-    )
-    assert totals.bounding_box()["y"] > network_card.bounding_box()["y"]
-    page.get_by_role("tab", name="Tuning", exact=True).click()
-    expect(diagnostics.locator("details")).to_have_count(0)
-    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-    workspace.evaluate("n=>n.scrollTo({top:0,behavior:'instant'})")
+    server_tab = tab(page, "Server")
+    expect(region(server_tab, "Memory cache")).to_be_visible()
+    expect(region(server_tab, "CPU")).to_contain_text("1.5 cores")
+    expect(region(server_tab, "Limits TGDrive chose")).to_be_visible()
+    assert_no_sideways_scroll(page)
+    details = technical(page)
+    expect(fact(details, "TGDrive process")).to_be_visible()
+    assert_no_sideways_scroll(page)
+    workspace.evaluate("n => n.scrollTo({top: 0, behavior: 'instant'})")
     page.screenshot(
-        path=ARTIFACTS / f"performance-tuning-{width}-{theme}.png",
+        path=ARTIFACTS / f"performance-server-{width}-{theme}.png",
         animations="disabled",
     )
+
+    # Nothing is cut off: every tab name and every headline number is whole.
+    workspace.evaluate("n => n.scrollTo({top: 0, behavior: 'instant'})")
+    for button in page.get_by_role("tab").all():
+        bounds = button.bounding_box()
+        assert bounds and bounds["x"] >= 0
+        assert bounds["x"] + bounds["width"] <= width, button.inner_text()
+    tab(page, "Overview")
+    for label in ("Sent by server", "Received by server", "CPU", "Memory"):
+        value = reading(page, label)
+        assert value.evaluate("n => n.scrollWidth <= n.clientWidth"), label
 
 
 @pytest.mark.parametrize(
@@ -867,13 +857,11 @@ def test_showcase_tuning_reports_effective_values_and_retains_stale_reading(
 
     page.clock.install()
     page.goto(server.url + "/?view=performance")
-    page.get_by_role("tab", name="Tuning", exact=True).click()
-    tuning = page.get_by_role("region", name="Automatic tuning", exact=True)
-    expect(tuning).to_contain_text("Example")
+    tuning = region(tab(page, "Server"), "Limits TGDrive chose")
+    expect(tuning).to_contain_text("Example values")
     expect(tuning).to_contain_text("6 GiB")
-    expect(tuning).to_contain_text("50% of free media-cache disk after reserve")
+    expect(tuning).to_contain_text("Half of the free space")
     expect(tuning).to_contain_text("12 GiB")
-    expect(tuning).not_to_contain_text("Other Parameters")
     expect(tuning).not_to_contain_text("startup ceiling")
     fits_line = tuning.get_by_text("12 GiB", exact=True).first.evaluate("""value => {
         const range = document.createRange();
@@ -881,7 +869,7 @@ def test_showcase_tuning_reports_effective_values_and_retains_stale_reading(
         return range.getClientRects().length === 1;
     }""")
     assert fits_line
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert_no_sideways_scroll(page)
     page.screenshot(
         path=ARTIFACTS / f"tuning-example-{width}.png", animations="disabled"
     )
@@ -900,16 +888,16 @@ def test_showcase_tuning_reports_effective_values_and_retains_stale_reading(
 
     page.route("**/api/v1/performance*", report)
     page.clock.fast_forward(6000)
-    expect(tuning).to_contain_text("Last applied values")
+    expect(tuning).to_contain_text("Last known values")
     expect(tuning).to_contain_text("6 GiB")
     state = "missing"
     page.clock.fast_forward(6000)
-    expect(tuning).to_contain_text("Waiting for a tuning report")
+    expect(tuning).to_contain_text("TGDrive is measuring this server")
     expect(tuning).not_to_contain_text("6 GiB")
     state = "fresh"
     page.clock.fast_forward(6000)
     expect(tuning).to_contain_text("6 GiB")
-    expect(tuning).not_to_contain_text("Last applied values")
+    expect(tuning).not_to_contain_text("Last known values")
 
 
 @pytest.mark.parametrize("state", ["missing", "stale", "zero"])
@@ -932,19 +920,17 @@ def test_performance_missing_and_stale_samples_never_become_zero(
         )
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    expected = (
-        ["0 Mbps", "0 Mbps"] if state == "zero" else ["Unavailable", "Unavailable"]
-    )
-    expect(page.locator(".network-readings dd")).to_have_text(expected)
-    if state != "zero":
-        expect(page.get_by_role("region", name="Current waits")).to_contain_text(
-            "Current wait readings unavailable."
-        )
-    if state == "missing":
-        page.get_by_role("tab", name="Overview", exact=True).click()
-        expect(
-            page.get_by_role("tabpanel", name="Overview", exact=True)
-        ).to_contain_text("Unavailable")
+    if state == "zero":
+        expect_network(page, "0", "0")
+        return
+    expect_network(page, None, None)
+    expect(reading(page, "CPU")).to_have_text(WAITING_TEXT)
+    expect(status_banner(page)).to_contain_text("Waiting for a new reading")
+    expect(status_banner(page)).not_to_contain_text("Everything is running well")
+    cpu = region(tab(page, "Server"), "CPU")
+    expect(cpu).to_contain_text(WAITING_TEXT)
+    expect(cpu).not_to_contain_text("%")
+    expect(cpu.get_by_role("meter")).to_have_count(0)
 
 
 def test_performance_failed_poll_preserves_context_and_recovers(server, desktop):
@@ -969,27 +955,29 @@ def test_performance_failed_poll_preserves_context_and_recovers(server, desktop)
     page.clock.install()
     page.route("**/api/v1/performance*", respond)
     page.goto(server.url + "/?view=performance")
-    expect(page.locator(".network-readings dd")).to_have_text(["16 Mbps", "8 Mbps"])
+    expect_network(page, "16", "8")
     fail = True
     page.clock.fast_forward(5100)
     expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
-        "Showing the last loaded snapshot"
+        "Showing the last readings."
     )
     expect(page.locator(".toast-error")).to_have_count(0)
-    expect(page.locator(".network-readings dd")).to_have_text(
-        ["Unavailable", "Unavailable"]
+    expect_network(page, None, None)
+    telegram = tab(page, "Telegram")
+    expect(region(telegram, "Telegram status")).to_contain_text(
+        "Waiting for a new reading"
     )
-    page.get_by_role("tab", name="Accounts", exact=True).click()
-    expect(page.get_by_role("tabpanel", name="Accounts", exact=True)).to_contain_text(
-        "Account readings unavailable."
+    expect(telegram.get_by_role("group", name="Right now")).to_contain_text(
+        "No reading"
     )
-    expect(page.get_by_role("region", name="Recent Telegram load")).to_contain_text(
-        "Recorded samples show no Telegram operations."
-    )
-    page.get_by_role("tab", name="Overview", exact=True).click()
+    # The recorded idle samples stay, as real zeros.
+    load = region(telegram, "Recent load")
+    load.get_by_role("button", name="Inspect Recent load samples").press("End")
+    expect(load.get_by_role("status")).to_contain_text("Running 0, Waiting 0")
+    tab(page, "Overview")
     fail = False
     page.clock.fast_forward(5100)
-    expect(page.locator(".network-readings dd")).to_have_text(["16 Mbps", "8 Mbps"])
+    expect_network(page, "16", "8")
     expect(page.locator("#performance").get_by_role("alert")).not_to_be_visible()
 
 
@@ -1021,20 +1009,21 @@ def test_performance_history_loads_without_a_live_snapshot(server, desktop):
         page.goto(server.url + "/?view=performance")
 
     try:
-        page.get_by_label("Time range", exact=True).select_option("hour")
-        expect(page.get_by_text("Recorded averages", exact=False)).to_be_visible()
-        expect(page.locator(".network-readings dd")).to_have_text(
-            ["Unavailable", "Unavailable"]
-        )
-        page.get_by_role("button", name="Inspect Server network samples").press("Home")
-        reading = page.locator(".performance-network-chart .performance-chart-tooltip")
-        expect(reading).to_be_visible()
-        before = reading.inner_text()
+        time_range(page, "Last hour").click()
+        network = region(page, "Network")
+        inspect = network.get_by_role("button", name="Inspect Network samples")
+        inspect.press("Home")
+        readout = network.locator(".pf-chart-tip")
+        expect(readout).to_contain_text("Mbps")
+        expect(
+            page.get_by_role("group", name="Readings, choose one for the chart")
+        ).to_have_count(0)
+        before = readout.inner_text()
         pending.pop().fulfill(status=503, json={"detail": "Snapshot unavailable"})
         expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
             "Snapshot unavailable"
         )
-        expect(reading).to_have_text(before, use_inner_text=True)
+        expect(readout).to_have_text(before, use_inner_text=True)
     finally:
         for route in pending:
             route.fulfill(status=503, json={"detail": "End of fixture"})
@@ -1074,31 +1063,28 @@ def test_performance_staging_reads_from_performance_without_settings_polling(
     expect(page.locator("#performance").get_by_role("alert").first).to_contain_text(
         "Snapshot unavailable"
     )
-    page.get_by_role("tab", name="Server resources", exact=True).click()
-    staging = page.get_by_role("region", name="Temporary upload storage")
-    reservations = staging.get_by_text(
-        "Upload staging reservations", exact=True
-    ).locator("..")
-    headroom = staging.get_by_text("Available after reserve", exact=True).locator("..")
-    expect(reservations).to_contain_text("Unavailable")
-    expect(headroom).to_contain_text("Unavailable")
+    server_tab = tab(page, "Server")
+    uploads = region(server_tab, "Upload space")
+    expect(uploads).to_have_count(0)
     assert not settings_calls
 
     fail_initial = False
     with page.expect_response(lambda r: "/api/v1/performance?" in r.url):
         page.clock.fast_forward(5_100)
-    expect(reservations).to_contain_text("2 GiB / 8 GiB")
-    expect(headroom).to_contain_text("25 GiB")
+    expect(uploads).to_contain_text("2 GiB" + "of 8 GiB")
+    headroom = fact(technical(page), "Room for uploads")
+    expect(headroom).to_have_text("25 GiB")
     assert not settings_calls
 
     try:
         refreshing = True
         with page.expect_request("**/api/v1/performance*"):
             page.clock.fast_forward(5_100)
-        expect(reservations).to_contain_text("2 GiB / 8 GiB")
+        expect(uploads).to_contain_text("2 GiB" + "of 8 GiB")
         page.clock.fast_forward(10_100)
-        expect(reservations).to_contain_text("Unavailable")
-        expect(headroom).to_contain_text("Unavailable")
+        expect(uploads).to_contain_text("Waiting for a new reading")
+        expect(uploads).not_to_contain_text("GiB")
+        expect(headroom).to_have_count(0)
         assert not settings_calls
     finally:
         for route in pending:
@@ -1135,16 +1121,17 @@ def test_performance_explains_unverified_headroom_and_background_waits(server, d
     snapshot["tuning"]["background"] = {"active": 1, "limit": 1, "waiting": 2}
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    waits = page.get_by_role("region", name="Current waits")
-    expect(waits).to_contain_text("2 jobs waiting for a turn")
-    page.get_by_role("tab", name="Server resources", exact=True).click()
-    media = page.get_by_role("region", name="Disk and caches")
-    expect(media).to_contain_text("75 GiB available after reserve")
-    expect(media).to_contain_text("MongoDB did not report its size")
-    staging = page.get_by_role("region", name="Temporary upload storage")
-    headroom = staging.get_by_text("Available after reserve", exact=True).locator("..")
-    expect(headroom).to_contain_text("74 GiB")
-    expect(headroom).to_contain_text("On the filesystem visible to TGDrive.")
+    expect(status_banner(page)).to_contain_text(
+        "2 jobs will start when the server is less busy"
+    )
+    server_tab = tab(page, "Server")
+    expect(region(server_tab, "Disk")).to_contain_text("80 GiB" + "free of 100 GiB")
+    # A database that did not report its size leaves no card behind.
+    expect(region(server_tab, "Catalog database")).to_have_count(0)
+    details = technical(page)
+    expect(fact(details, "Room for new files")).to_have_text("75 GiB")
+    expect(fact(details, "Room for uploads")).to_have_text("74 GiB")
+    expect(fact(details, "Host disk check")).to_have_text("Not set up (optional)")
 
 
 def test_performance_live_readings_expire_independently_of_chart_history(
@@ -1173,49 +1160,44 @@ def test_performance_live_readings_expire_independently_of_chart_history(
     )
     page.route("**/api/v1/performance*", performance)
     page.goto(server.url + "/?view=performance")
-    library = page.get_by_role("region", name="TGDrive library")
-    rates = page.locator(".network-readings dd")
-    page.get_by_label("Time range", exact=True).select_option("hour")
-    expect(page.get_by_text("Recorded averages", exact=False)).to_be_visible()
+    library = region(page, "Your drive")
+    time_range(page, "Last hour").click()
     expect(library).to_contain_text("123")
-    expect(rates).to_have_text(["16 Mbps", "8 Mbps"])
-    inspect = page.get_by_role("button", name="Inspect Server network samples")
+    expect_network(page, "16", "8")
+    chart = region(page, "Network")
+    inspect = chart.get_by_role("button", name="Inspect Network samples")
     inspect.press("Home")
-    chart = page.locator(".performance-network-chart")
-    reading = chart.locator(".performance-chart-tooltip")
-    expect(reading).to_be_visible()
-    before = reading.inner_text()
+    readout = chart.locator(".pf-chart-tip")
+    expect(readout).to_be_visible()
+    before = readout.inner_text()
 
     try:
         polling = True
         with page.expect_request("**/api/v1/performance*"):
             page.clock.fast_forward(5_100)
-        expect(library).to_contain_text("Library figures unavailable")
-        expect(rates).to_have_text(["16 Mbps", "8 Mbps"])
+        expect(library).to_contain_text("Counting your files")
+        expect(library).not_to_contain_text("123")
+        expect_network(page, "16", "8")
 
-        resources = page.get_by_role("tab", name="Server resources", exact=True)
-        resources.click()
-        disk = page.get_by_role("region", name="Disk and caches")
-        expect(disk).to_contain_text("25 GiB available after reserve")
+        disk = region(tab(page, "Server"), "Disk")
+        expect(disk).to_contain_text("30 GiB" + "free of 50 GiB")
         page.clock.fast_forward(5_100)
-        expect(disk).not_to_contain_text("25 GiB available after reserve")
-        verified = disk.get_by_text("Verified free disk space", exact=True)
-        expect(verified.locator("..")).to_contain_text("Unavailable")
+        expect(disk).to_contain_text(WAITING_TEXT)
+        expect(disk).not_to_contain_text("GiB")
 
-        page.get_by_role("tab", name="Overview", exact=True).click()
-        expect(rates).to_have_text(["16 Mbps", "8 Mbps"])
+        tab(page, "Overview")
+        expect_network(page, "16", "8")
         page.clock.fast_forward(5_100)
-        expect(rates).to_have_text(["Unavailable", "Unavailable"])
+        expect_network(page, None, None)
         inspect.press("Home")
-        expect(reading).to_have_text(before, use_inner_text=True)
+        expect(readout).to_have_text(before, use_inner_text=True)
         pending.pop().fulfill(status=503, json={"detail": "Snapshot unavailable"})
         expect(page.locator("#performance").get_by_role("alert")).to_contain_text(
             "Snapshot unavailable"
         )
-        expect(reading).to_have_text(before, use_inner_text=True)
-        page.get_by_label("Time range", exact=True).select_option("live")
-        cpu = page.get_by_role("region", name="System CPU", exact=True)
-        expect(cpu.locator('[title="Current reading"]')).to_contain_text("Unavailable")
+        expect(readout).to_have_text(before, use_inner_text=True)
+        time_range(page, "Live, 5 minutes").click()
+        expect(reading(page, "CPU")).to_have_text(WAITING_TEXT)
     finally:
         for route in pending:
             route.fulfill(status=503, json={"detail": "End of fixture"})
@@ -1242,29 +1224,30 @@ def test_performance_poll_waits_for_the_pending_snapshot(server, desktop):
     page.clock.install()
     page.route("**/api/v1/performance*", respond)
     page.goto(server.url + "/?view=performance")
-    expect(page.locator(".network-readings dd").first).to_have_text("16 Mbps")
-    network = page.locator(".performance-network-chart")
-    inspect = network.get_by_role("button", name="Inspect Server network samples")
+    expect_network(page, "16", "8")
+    network = region(page, "Network")
+    inspect = network.get_by_role("button", name="Inspect Network samples")
     inspect.press("Home")
-    readout = network.locator(".performance-chart-tooltip")
+    readout = network.locator(".pf-chart-tip")
     expect(readout).to_be_visible()
     inspected_text = readout.text_content()
     workspace = page.locator(".workspace")
     scroll_top = workspace.evaluate("node => node.scrollTop")
-    selected_range = page.get_by_label("Time range", exact=True).input_value()
     with page.expect_request(lambda request: "/api/v1/performance?" in request.url):
         page.clock.fast_forward(5100)
     page.clock.fast_forward(10_000)
     assert calls == 2 and len(held) == 1
     held[0].fulfill(json=old)
-    expect(page.locator(".network-readings dd").first).to_have_text("792 Mbps")
+    expect_network(page, "792", "8")
     page.clock.fast_forward(5100)
-    expect(page.locator(".network-readings dd").first).to_have_text("16 Mbps")
+    expect_network(page, "16", "8")
 
     expect(page.get_by_role("tab", name="Overview", exact=True)).to_have_attribute(
         "aria-selected", "true"
     )
-    expect(page.get_by_label("Time range", exact=True)).to_have_value(selected_range)
+    expect(time_range(page, "Live, 5 minutes")).to_have_attribute(
+        "aria-pressed", "true"
+    )
     expect(inspect).to_be_focused()
     expect(readout).to_have_text(inspected_text)
     expect(workspace).to_have_js_property("scrollTop", scroll_top)
@@ -1273,13 +1256,13 @@ def test_performance_poll_waits_for_the_pending_snapshot(server, desktop):
 def test_performance_help_supports_keyboard_escape_and_focus_return(server, desktop):
     _, page = desktop
     login(page, server.url + "/?view=performance")
-    help_button = page.get_by_role("button", name="About Server network", exact=True)
+    help_button = page.get_by_role("button", name="About Network", exact=True)
     expect(help_button).to_be_visible()
     help_button.focus()
     page.keyboard.press("Enter")
-    content = page.get_by_role(
-        "dialog", name="About Server network", exact=True
-    ).filter(has_text="all traffic on the reported interface")
+    content = page.get_by_role("dialog", name="About Network", exact=True).filter(
+        has_text="All traffic of this server"
+    )
     expect(content).to_be_visible()
     expect(content.locator("[data-autofocus]")).to_be_focused()
     page.keyboard.press("Escape")
@@ -1348,7 +1331,7 @@ def test_transfer_speed_controls_preserve_conflicts_and_category_save(server, de
         "textbox", name="Upload from server limit (Mbps)", exact=True
     ).fill("80")
     save.click()
-    expect(save).to_be_disabled()
+    expect(save).to_have_count(0)
     assert requests == [{"upload_limit_bytes_per_second": 10_000_000}] * 2
     expect(
         page.get_by_role("combobox", name="Download to server limit mode")
@@ -1372,16 +1355,14 @@ def test_transfer_speed_controls_save_both_limits_to_the_backend(
     page.add_init_script(f"localStorage.setItem('tgdrive.appearance','{theme}')")
     login(page, server.url)
     page.goto(server.url + "/?view=performance")
-    page.get_by_role("tab", name="Tuning", exact=True).click()
-    link = page.get_by_role("link", name="Transfer limits", exact=True)
-    expect(link).to_be_visible()
-    expect(
-        page.get_by_role("region", name="Transfer activity", exact=True)
-    ).to_be_hidden()
+    tab(page, "Server")
+    link = page.get_by_role("link", name="Upload space settings", exact=True)
+    expect(status_banner(page)).to_be_hidden()
+    link.scroll_into_view_if_needed()
     expect(link).to_be_in_viewport()
 
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    page.screenshot(path=ARTIFACTS / f"tuning-speed-limits-{width}.png")
+    assert_no_sideways_scroll(page)
+    page.screenshot(path=ARTIFACTS / f"server-speed-limits-{width}.png")
     if width == 820:
         link.focus()
         expect(link).to_be_focused()
@@ -1435,13 +1416,15 @@ def test_intentional_speed_wait_is_separate_from_network_failure(server, desktop
     snapshot["diagnosis"]["constraints"] = []
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    waiting = page.get_by_role("region", name="Current waits", exact=True)
-    expect(waiting).to_contain_text("Server uploads waiting at <0.01 Mbps")
-    expect(page.locator(".network-readings dd").first).to_have_text("16 Mbps")
-    waiting.get_by_role("link", name="Transfer limits", exact=True).click()
+    waiting = status_banner(page)
+    expect(waiting).to_contain_text("Held back by your speed limit")
+    expect(waiting).to_contain_text("Upload waiting at <0.01 Mbps")
+    expect(waiting).not_to_contain_text("Download waiting")
+    expect_network(page, "16", "8")
+    waiting.get_by_role("link", name="Change Limits", exact=True).click()
     expect(page).to_have_url(re.compile(r"\?view=settings&section=transfers$"))
     expect(
-        page.get_by_role("heading", name="Uploads and Telegram", exact=True)
+        page.get_by_role("heading", name="Transfer limits", exact=True)
     ).to_be_visible()
 
 
@@ -1454,8 +1437,8 @@ def test_overview_shows_stream_waits_but_omits_idle_cooldowns(server, desktop):
     snapshot["diagnosis"]["constraints"] = []
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    waiting = page.get_by_role("region", name="Current waits", exact=True)
-    expect(waiting).to_contain_text("No service waits observed.")
+    waiting = status_banner(page)
+    expect(waiting).to_contain_text("Everything is running well")
     expect(waiting.get_by_role("button", name="View Accounts")).to_have_count(0)
 
     snapshot["diagnosis"]["constraints"] = [
@@ -1468,10 +1451,10 @@ def test_overview_shows_stream_waits_but_omits_idle_cooldowns(server, desktop):
     expect(waiting).to_contain_text(
         "2 streams waiting for a read buffer", timeout=9_000
     )
-    waiting.get_by_role("button", name="Server resources").press("Enter")
-    resources = page.get_by_role("tab", name="Server resources", exact=True)
-    expect(resources).to_have_attribute("aria-selected", "true")
-    expect(resources).to_be_focused()
+    waiting.get_by_role("button", name="View Server").press("Enter")
+    server_tab = page.get_by_role("tab", name="Server", exact=True)
+    expect(server_tab).to_have_attribute("aria-selected", "true")
+    expect(server_tab).to_be_focused()
 
 
 def test_resource_long_unknown_value_is_contained_at_320(server, desktop):
@@ -1484,9 +1467,9 @@ def test_resource_long_unknown_value_is_contained_at_320(server, desktop):
     )
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    page.get_by_role("tab", name="Server resources", exact=True).click()
-    value = page.get_by_text("Not configured", exact=True)
-    expect(value).to_be_visible()
+    tab(page, "Server")
+    value = fact(technical(page), "Host disk check")
+    expect(value).to_have_text("Not set up (optional)")
     boxes = value.evaluate("""n=>{
         const box=x=>{
             const r=x.getBoundingClientRect();
@@ -1501,7 +1484,7 @@ def test_resource_long_unknown_value_is_contained_at_320(server, desktop):
     )
     assert boxes["value"]["left"] >= boxes["row"]["left"] - 1
     assert boxes["value"]["right"] <= boxes["row"]["right"] + 1
-    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    assert_no_sideways_scroll(page)
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
@@ -1535,68 +1518,84 @@ def test_isolated_network_samples_are_visible_without_bridging_gaps(
     ]
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    chart = page.locator(".performance-network-chart .performance-chart-plot > svg")
-    points = chart.locator(
-        "circle.performance-chart-point, circle.performance-chart-point-secondary"
-    )
+    chart = region(page, "Network")
+    points = chart.locator(".pf-chart-single")
     expect(points).to_have_count(4)
     expect(chart.locator("polyline")).to_have_count(0)
     for point in points.all():
-        reading = point.evaluate(
-            "n=>({r:n.r.baseVal.value,fill:getComputedStyle(n).fill,opacity:getComputedStyle(n).opacity,box:n.getBoundingClientRect().width})"
+        shown = point.evaluate(
+            "n => ({fill: getComputedStyle(n).backgroundColor,"
+            " opacity: getComputedStyle(n).opacity,"
+            " width: n.getBoundingClientRect().width})"
         )
-        assert reading["r"] >= 2 and reading["box"] > 0 and reading["opacity"] == "1"
-        assert reading["fill"] != "none"
+        assert shown["width"] >= 4 and shown["opacity"] == "1"
+        assert shown["fill"] != "rgba(0, 0, 0, 0)"
     page.screenshot(
         path=ARTIFACTS / f"final-isolated-points-{theme}.png", animations="disabled"
     )
 
 
-@pytest.mark.parametrize("backing_known", [True, False], ids=["verified", "unknown"])
+@pytest.mark.parametrize("backing", ["verified", "not_set_up", "failed"])
 def test_primary_storage_uses_verified_envelope_not_virtual_filesystem(
-    server, desktop, backing_known
+    server, desktop, backing
 ):
     _, page = desktop
     login(page, server.url)
     snapshot = measured_snapshot(page, server)
+    gib = 1024**3
     snapshot["server"]["disk"].update(
         available=True,
-        total_bytes=1024 * 1024**3,
-        used_bytes=178 * 1024**3,
-        free_bytes=846 * 1024**3,
+        total_bytes=1024 * gib,
+        used_bytes=178 * gib,
+        free_bytes=846 * gib,
     )
     capacity = snapshot["resource_summary"]["storage"]["data"]
     capacity["backing"].update(
-        configured=backing_known,
-        available=backing_known,
-        total_bytes=200 * 1024**3,
-        free_bytes=100 * 1024**3,
+        configured=backing != "not_set_up",
+        available=backing == "verified",
+        total_bytes=200 * gib,
+        free_bytes=100 * gib,
     )
+    failed = backing == "failed"
     capacity["effective"].update(
-        available=True,
-        free_bytes=100 * 1024**3,
-        headroom_bytes=45 * 1024**3,
+        available=not failed,
+        total_bytes=None if failed else 200 * gib,
+        free_bytes=None if failed else 100 * gib,
+        headroom_bytes=None if failed else 45 * gib,
     )
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    page.get_by_role("tab", name="Server resources", exact=True).click()
-    primary = page.locator('[data-storage="effective"]')
-    expect(primary).to_contain_text("Verified free disk space")
-    expect(primary.locator("strong")).to_have_text(
-        "100 GiB" if backing_known else "Unavailable"
+    overview_disk = region(page, "Server disk")
+    expected = {
+        "verified": re.compile(r"100\s*GiB free"),
+        "not_set_up": re.compile(r"846\s*GiB free"),
+        "failed": "The disk check gave no answer",
+    }[backing]
+    expect(overview_disk).to_contain_text(expected)
+    if failed:
+        expect(overview_disk).not_to_contain_text("846")
+        expect(status_banner(page)).to_contain_text("The disk check gave no answer")
+    disk = region(tab(page, "Server"), "Disk")
+    expect(disk).to_contain_text(
+        {
+            "verified": "100 GiB" + "free of 200 GiB",
+            "not_set_up": "846 GiB" + "free of 1 TiB",
+            "failed": "The disk check gave no answer",
+        }[backing]
     )
-    expect(primary).not_to_contain_text("846")
-    expect(primary.locator("progress")).to_have_count(0)
-    if backing_known:
-        expect(primary).to_contain_text("45 GiB available after reserve")
-        expect(page.locator('[data-storage="filesystem"]')).to_have_count(0)
-    else:
-        visible = page.locator('[data-storage="filesystem"]')
-        expect(visible).to_contain_text("Filesystem visible to TGDrive")
-        expect(visible).to_contain_text("846 GiB free of 1 TiB")
-    details = page.get_by_role("region", name="Filesystem measurement details")
-    expect(details).to_be_visible()
-    expect(details).to_contain_text("846 GiB")
+    if backing != "not_set_up":
+        expect(disk).not_to_contain_text("846")
+    if failed:
+        expect(disk.get_by_role("meter")).to_have_count(0)
+    details = technical(page)
+    expect(fact(details, "Free")).to_have_text("846 GiB")
+    expect(fact(details, "Host disk check")).to_have_text(
+        {"verified": "Working", "not_set_up": "Not set up (optional)"}.get(
+            backing, "No answer"
+        )
+    )
+    if backing == "verified":
+        expect(fact(details, "Room for new files")).to_have_text("45 GiB")
 
 
 @pytest.mark.parametrize(
@@ -1618,8 +1617,9 @@ def test_upload_headroom_respects_staging_capacity_sources(
     storage = snapshot["resource_summary"]["storage"]
     gib = 1024**3
     snapshot["management_stats"].pop("disk_capacity", None)
-    snapshot["management_stats"]["staging_reserved_bytes"] = (
-        2 * gib if reservations_available else None
+    snapshot["management_stats"].update(
+        staging_reserved_bytes=2 * gib if reservations_available else None,
+        staging_budget_bytes=8 * gib,
     )
     if staging_reading == "missing":
         del storage["cache"]
@@ -1662,29 +1662,27 @@ def test_upload_headroom_respects_staging_capacity_sources(
     )
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    page.get_by_role("tab", name="Server resources", exact=True).click()
+    server_tab = tab(page, "Server")
 
-    media = page.get_by_role("region", name="Disk and caches", exact=True)
-    expect(
-        media.get_by_text("25 GiB available after reserve", exact=False).first
-    ).to_be_visible()
-    staging = page.get_by_role("region", name="Temporary upload storage")
-    expect(staging).to_contain_text(
-        "Upload reservations checked"
-        if reservations_available
-        else "Upload reservation readings are unavailable."
-    )
-    headroom = (
-        staging.get_by_text("Available after reserve", exact=True)
-        .locator("..")
-        .get_by_role("definition")
-        .first
-    )
-    expect(headroom).to_have_text(
-        "10 GiB" if staging_reading == "verified" else "Unavailable"
-    )
+    expect(region(server_tab, "Disk")).to_contain_text("30 GiB" + "free of 50 GiB")
+    uploads = region(server_tab, "Upload space")
     if not reservations_available:
-        expect(staging).not_to_contain_text("1970-01-01")
+        expect(uploads).to_contain_text("Not measured")
+        expect(uploads).to_contain_text("The last check of the upload space failed.")
+        expect(uploads.get_by_text(LAST_CHECKED)).to_have_count(0)
+    else:
+        expect(uploads).to_contain_text("2 GiB" + "of 8 GiB")
+        if staging_reading in {"failed_probe", "management_probe_failed"}:
+            expect(uploads).to_contain_text(
+                "The upload disk check gave no answer. New uploads wait."
+            )
+    details = technical(page)
+    expect(fact(details, "Room for new files")).to_have_text("25 GiB")
+    headroom = fact(details, "Room for uploads")
+    if staging_reading == "verified":
+        expect(headroom).to_have_text("10 GiB")
+    else:
+        expect(headroom).to_have_count(0)
     assert not settings_calls
 
 
@@ -1704,7 +1702,9 @@ def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
     snapshot = measured_snapshot(page, server)
     storage = snapshot["resource_summary"]["storage"]
     gib = 1024**3
+    checked_at = snapshot["reported_at"] - 7
     snapshot["management_stats"].update(
+        staging_sampled_at=checked_at,
         staging_reserved_bytes=2 * gib,
         staging_budget_bytes=8 * gib,
         disk_capacity={
@@ -1724,26 +1724,21 @@ def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
     page.clock.install()
     page.route("**/api/v1/performance*", performance)
     page.goto(server.url + "/?view=performance")
-    page.get_by_role("tab", name="Server resources", exact=True).click()
+    server_tab = tab(page, "Server")
 
-    staging = page.get_by_role("region", name="Temporary upload storage")
-    reservation_time = staging.get_by_text(re.compile(r"^Upload reservations checked "))
-    expect(reservation_time).to_be_visible()
-    previous_time = reservation_time.inner_text()
-    headroom = (
-        staging.get_by_text("Available after reserve", exact=True)
-        .locator("..")
-        .get_by_role("definition")
-        .first
-    )
-    details = page.get_by_role("region", name="Filesystem measurement details")
-    filesystem_free = (
-        details.get_by_text("Free on the upload filesystem", exact=True)
-        .locator("..")
-        .get_by_role("definition")
-    )
+    uploads = region(server_tab, "Upload space")
+    expect(uploads).to_contain_text("2 GiB" + "of 8 GiB")
+    details = technical(page)
+    headroom = fact(details, "Room for uploads")
+    filesystem_free = fact(details, "Free on the upload disk")
     expect(headroom).to_have_text("18 GiB")
     expect(filesystem_free).to_have_text("72 GiB")
+    zone = page.request.get(server.url + "/api/config").json()["timezone"]
+    previous_time = page.evaluate(
+        """([at, zone]) => new Intl.DateTimeFormat(undefined,
+            {timeStyle: 'short', timeZone: zone}).format(new Date(at * 1000))""",
+        [checked_at, zone],
+    )
 
     probe_available = performance_reading != "failed_probe"
     storage["cache"] = {
@@ -1763,28 +1758,25 @@ def test_upload_headroom_refresh_preserves_reservation_timestamp_on_failure(
     }
     if reservations_reading == "unavailable_reservations":
         snapshot["management_stats"].pop("disk_capacity", None)
-        snapshot["management_stats"]["staging_reserved_bytes"] = None
+        # A failed check has a newer time, which is not the last good one.
+        snapshot["management_stats"].update(
+            staging_reserved_bytes=None, staging_sampled_at=checked_at + 3600
+        )
     refreshed = True
     with page.expect_response(lambda r: "/api/v1/performance?" in r.url):
         page.clock.fast_forward(5100)
-    expect(staging).to_contain_text("Upload reservation readings are unavailable.")
-    expect(reservation_time).to_have_text(previous_time)
-    reservations = staging.get_by_text(
-        "Upload staging reservations", exact=True
-    ).locator("..")
-    expect(reservations).to_contain_text("Unavailable")
-    expect(staging).not_to_contain_text("2 GiB / 8 GiB")
-    expect(headroom).to_have_text(
-        "20 GiB" if performance_reading == "verified" else "Unavailable"
-    )
-    expect(filesystem_free).to_have_text(
-        "Unavailable" if performance_reading == "failed_poll" else "63 GiB"
-    )
-    if performance_reading != "failed_poll":
-        media = page.get_by_role("region", name="Disk and caches", exact=True)
-        expect(
-            media.get_by_text("25 GiB available after reserve", exact=False).first
-        ).to_be_visible()
+    expect(uploads.get_by_text(LAST_CHECKED)).to_contain_text(previous_time)
+    expect(uploads).not_to_contain_text("GiB")
+    if performance_reading == "verified":
+        expect(headroom).to_have_text("20 GiB")
+    else:
+        expect(headroom).to_have_count(0)
+    if performance_reading == "failed_poll":
+        expect(filesystem_free).to_have_count(0)
+    else:
+        expect(uploads).to_contain_text("Not measured")
+        expect(filesystem_free).to_have_text("63 GiB")
+        expect(fact(details, "Room for new files")).to_have_text("25 GiB")
 
 
 @pytest.mark.parametrize(
@@ -1842,47 +1834,33 @@ def test_upload_headroom_expires_with_refresh_pending(
     page.clock.install()
     page.route("**/api/v1/performance*", performance)
     page.goto(server.url + "/?view=performance")
-    page.get_by_role("tab", name="Server resources", exact=True).click()
-    staging = page.get_by_role("region", name="Temporary upload storage")
-    headroom = (
-        staging.get_by_text("Available after reserve", exact=True)
-        .locator("..")
-        .get_by_role("definition")
-        .first
-    )
-    reservation_time = staging.get_by_text(re.compile(r"^Upload reservations checked "))
+    server_tab = tab(page, "Server")
+    uploads = region(server_tab, "Upload space")
+    expect(uploads).to_contain_text("2 GiB" + "of 8 GiB")
+    details = technical(page)
+    headroom = fact(details, "Room for uploads")
+    filesystem_free = fact(details, "Free on the upload disk")
     expect(headroom).to_have_text("18 GiB")
-    reservations = staging.get_by_text(
-        "Upload staging reservations", exact=True
-    ).locator("..")
-    expect(reservations).to_contain_text("2 GiB / 8 GiB")
-    original_time = reservation_time.inner_text()
 
     try:
         refreshing = True
         with page.expect_request("**/api/v1/performance*"):
             page.clock.fast_forward(5100)
         expect(headroom).to_have_text("18 GiB")
-        details = page.get_by_role("region", name="Filesystem measurement details")
-        filesystem_free = (
-            details.get_by_text("Free on the upload filesystem", exact=True)
-            .locator("..")
-            .get_by_role("definition")
-        )
         if stale_target == "management":
             page.clock.fast_forward(3100)
             assert held_requests
-            expect(headroom).to_have_text("Unavailable")
-            expect(reservation_time).to_have_text(original_time)
-            expect(reservations).to_contain_text("Unavailable")
+            expect(headroom).to_have_count(0)
+            expect(uploads.get_by_text(LAST_CHECKED)).to_be_visible()
+            expect(uploads).not_to_contain_text("GiB")
             expect(filesystem_free).to_have_text("63 GiB")
         else:
             page.clock.fast_forward(10_100 - sample_age_seconds * 1000)
             assert held_requests
-            expect(headroom).to_have_text("Unavailable")
-            expect(filesystem_free).to_have_text("Unavailable")
-            expect(reservation_time).to_have_text(original_time)
-            expect(reservations).to_contain_text("Unavailable")
+            expect(headroom).to_have_count(0)
+            expect(filesystem_free).to_have_count(0)
+            expect(uploads.get_by_text(LAST_CHECKED)).to_be_visible()
+            expect(uploads).not_to_contain_text("GiB")
             # A successful response delayed past its deadline cannot revive the reading.
             page.clock.fast_forward(5300 + sample_age_seconds * 1000)
             storage["data"] = {
@@ -1893,19 +1871,17 @@ def test_upload_headroom_expires_with_refresh_pending(
                 },
             }
             summary["sampled_at"] = snapshot["server"]["at"]
-            last_reading = page.locator(".performance-update span")
+            last_reading = page.get_by_text(re.compile("^Last reading "))
             previous_reading = last_reading.inner_text()
-            snapshot["reported_at"] += 30
+            snapshot["reported_at"] += 120
             held_requests.pop().fulfill(json=snapshot)
             expect(last_reading).not_to_have_text(previous_reading)
-            media = page.get_by_role("region", name="Disk and caches", exact=True)
-            verified = media.get_by_text(
-                "Verified free disk space", exact=True
-            ).locator("..")
-            expect(verified).to_contain_text("Unavailable")
-            expect(media).not_to_contain_text("26 GiB available after reserve")
-            expect(headroom).to_have_text("Unavailable")
-            expect(filesystem_free).to_have_text("Unavailable")
+            disk = region(server_tab, "Disk")
+            expect(disk).to_contain_text(WAITING_TEXT)
+            expect(disk).not_to_contain_text("GiB")
+            expect(fact(details, "Room for new files")).to_have_count(0)
+            expect(headroom).to_have_count(0)
+            expect(filesystem_free).to_have_count(0)
     finally:
         for route in held_requests:
             route.fulfill(status=503, json={"detail": "End of fixture"})
@@ -1923,9 +1899,7 @@ def test_live_speed_headlines_are_compact_without_rounding_to_false_zero(
     )
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    expect(page.locator(".network-readings dd")).to_have_text(
-        ["0.09 Mbps", "<0.01 Mbps"]
-    )
+    expect_network(page, "0.09", "<0.01")
 
 
 @pytest.mark.parametrize("scope", ["host", "unavailable"])
@@ -1942,18 +1916,21 @@ def test_memory_scope_does_not_invent_a_container_limit(server, desktop, scope):
     snapshot["server"]["memory"].update(cgroup_current=None, cgroup_limit=None)
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    memory = page.locator('[data-metric="memory_bytes"]')
-    title = "Visible system RAM" if scope == "host" else "Server memory"
-    expect(memory.get_by_role("heading")).to_have_text(title)
-    memory.get_by_role("button", name=f"About {title}").click()
-    help_popup = page.get_by_role("dialog", name=f"About {title}")
+    memory = tile(page, "Memory")
     if scope == "host":
-        expect(help_popup).to_contain_text("not a container hard limit")
+        expect(memory).to_contain_text("2 GiB" + "of 8 GiB")
     else:
-        expect(help_popup).to_contain_text(
-            "No finite visible container limit established"
-        )
-    expect(help_popup).not_to_contain_text("Current container limit")
+        expect(reading(page, "Memory")).to_have_text(WAITING_TEXT)
+        expect(memory).not_to_contain_text("GiB")
+    memory.click()
+    page.get_by_role("button", name="About Memory", exact=True).click()
+    help_popup = page.get_by_role("dialog", name="About Memory", exact=True)
+    expect(help_popup).to_contain_text(
+        "Memory in use on the whole system. TGDrive's container has no limit"
+        if scope == "host"
+        else "This server names no limit"
+    )
+    expect(help_popup).not_to_contain_text("up to its limit")
 
 
 def test_effective_memory_budget_is_not_a_container_hard_limit(server, desktop):
@@ -1971,22 +1948,23 @@ def test_effective_memory_budget_is_not_a_container_hard_limit(server, desktop):
     )
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    memory = page.locator('[data-metric="memory_bytes"]')
-    expect(memory.locator('[title="Current reading"]')).not_to_contain_text("8 GiB")
-    memory.get_by_role("button", name="About Container RAM").click()
-    expect(page.get_by_role("dialog", name="About Container RAM")).to_contain_text(
-        "No finite visible container limit established"
+    memory = tile(page, "Memory")
+    expect(memory).to_contain_text("256 MiB")
+    expect(memory).not_to_contain_text("8 GiB")
+    memory.click()
+    page.get_by_role("button", name="About Memory", exact=True).click()
+    expect(page.get_by_role("dialog", name="About Memory", exact=True)).to_contain_text(
+        "This server names no limit"
     )
-    expect(page.get_by_role("link", name="Open Transfers", exact=True)).to_have_count(1)
-    page.get_by_role("tab", name="Server resources", exact=True).click()
-    budget = page.locator(".performance-facts > div").filter(
-        has=page.get_by_text("Memory reference for automatic limits", exact=True)
-    )
-    expect(budget).to_contain_text("8 GiB")
-    expect(budget).to_contain_text("Uses the memory reported by Linux")
-    expect(budget).not_to_contain_text("proc_meminfo")
-    expect(page.get_by_role("heading", name="Drive contents")).to_have_count(0)
-    expect(page.get_by_role("heading", name="Temporary upload storage")).to_be_visible()
+    page.keyboard.press("Escape")
+    server_tab = tab(page, "Server")
+    expect(region(server_tab, "Memory")).not_to_contain_text("8 GiB")
+    details = technical(page)
+    budget = fact(details, "Base for the limits")
+    expect(budget).to_have_text("8 GiB")
+    expect(budget.locator("..")).to_contain_text("The memory of this system")
+    expect(details).not_to_contain_text("proc_meminfo")
+    expect(region(server_tab, "Upload space")).to_be_visible()
 
 
 @pytest.mark.parametrize(
@@ -2022,7 +2000,7 @@ def test_overview_library_and_server_resources_are_separate(
     ]:
         expect(page.get_by_role("heading", name=label, exact=True)).to_have_count(0)
     expect(page.locator(".start-new-drive")).to_have_count(0)
-    files = page.get_by_role("region", name="TGDrive library", exact=True)
+    files = region(page, "Your drive")
     expect(files).to_have_count(0)
 
     snapshot = measured_snapshot(page, server)
@@ -2036,37 +2014,21 @@ def test_overview_library_and_server_resources_are_separate(
     )
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    expect(files.locator("dt")).to_have_text(
-        ["Stored in Telegram", "Files", "Folders", "Files in Trash"]
-    )
-    expect(files.locator("dd")).to_have_text(
-        ["5 MiB", "17", "3", "2", "2 KiB", "Open Trash"]
-    )
-    chart = page.get_by_role("heading", name="History", exact=True)
-    assert files.bounding_box()["y"] < chart.bounding_box()["y"]
+    expect(files).to_contain_text(re.compile(r"5\s*MiB in Telegram"))
+    expect(files.locator("dt")).to_have_text(["Files", "Folders", "In Trash"])
+    expect(files.locator("dd")).to_have_text(["17", "3", "2", "2 KiB"])
     assert files.evaluate("el => el.scrollWidth <= el.clientWidth")
-    network = page.locator(".performance-network-chart")
-    resources = page.locator(".performance-resource-charts")
-    network_bounds, resource_bounds = network.bounding_box(), resources.bounding_box()
-    assert network_bounds and resource_bounds
-    if width == 1536:
-        assert abs(network_bounds["y"] - resource_bounds["y"]) <= 1
-        assert abs(network_bounds["height"] - resource_bounds["height"]) <= 1
-    else:
-        assert resource_bounds["y"] >= network_bounds["y"] + network_bounds["height"]
+    assert_no_sideways_scroll(page)
     trash = files.get_by_role("link", name="Open Trash", exact=True)
     trash.click()
     expect(page.get_by_role("heading", name="Trash", exact=True)).to_be_visible()
     page.go_back()
     expect(files).to_be_visible()
-    expect(page.get_by_role("link", name="Open Transfers", exact=True)).to_have_count(1)
-    page.get_by_role("tab", name="Server resources", exact=True).click()
+    server_tab = tab(page, "Server")
     expect(files).not_to_be_visible()
-    staging = page.get_by_role("region", name="Temporary upload storage", exact=True)
-    expect(
-        staging.get_by_role("progressbar", name="Upload staging reservations")
-    ).to_be_visible()
-    expect(staging).to_contain_text("1 MiB / 8 MiB")
+    uploads = region(server_tab, "Upload space")
+    expect(uploads.get_by_role("meter", name="Upload space in use")).to_be_visible()
+    expect(uploads).to_contain_text("1 MiB" + "of 8 MiB")
 
 
 def test_management_statistics_do_not_poll_settings_from_performance(server, desktop):
@@ -2086,29 +2048,21 @@ def test_management_statistics_do_not_poll_settings_from_performance(server, des
     )
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.goto(server.url + "/?view=performance")
-    expect(page.get_by_role("tab", name="Overview", exact=True)).to_be_visible()
-    files = (
-        page.get_by_role("region", name="TGDrive library")
-        .locator("div")
-        .filter(has=page.get_by_role("term").filter(has_text=re.compile(r"^Files$")))
-        .locator("dd")
-    )
+    files = fact(region(page, "Your drive"), "Files")
     expect(files).to_have_text("17")
     assert not settings_calls
-    page.get_by_role("tab", name="Server resources", exact=True).click()
-    staging = page.get_by_role("region", name="Temporary upload storage")
-    expect(staging).to_contain_text("Upload reservations checked")
-    expect(staging).to_contain_text("1 MiB / 8 MiB")
+    uploads = region(tab(page, "Server"), "Upload space")
+    expect(uploads).to_contain_text("1 MiB" + "of 8 MiB")
     assert not settings_calls
     snapshot["management_stats"].update(
         staging_reserved_bytes=2 * 1024**2, staging_budget_bytes=8 * 1024**2
     )
     with page.expect_response(lambda response: "/api/v1/performance?" in response.url):
         page.clock.fast_forward(5100)
-    expect(staging).to_contain_text("2 MiB / 8 MiB")
+    expect(uploads).to_contain_text("2 MiB" + "of 8 MiB")
     assert not settings_calls
     snapshot["drive"]["files"] = 23
-    page.get_by_role("tab", name="Overview", exact=True).click()
+    tab(page, "Overview")
     with page.expect_response(lambda response: "/api/v1/performance?" in response.url):
         page.clock.fast_forward(5100)
     expect(files).to_have_text("23")
@@ -2138,10 +2092,10 @@ def test_failed_custom_history_range_does_not_retry_automatically(server, deskto
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=snapshot))
     page.route("**/api/v1/performance/history?*", fail_history)
     page.goto(server.url + "/?view=performance")
-    page.get_by_label("Time range", exact=True).select_option("custom")
+    time_range(page, "Custom range").click()
     history_calls.clear()
-    page.get_by_role("button", name="Apply Range", exact=True).click()
-    error = page.locator(".performance-history-error")
+    page.get_by_role("button", name="Show Range", exact=True).click()
+    error = region(page, "Network").get_by_role("alert")
     expect(error).to_contain_text("History store unavailable")
     expect(error).not_to_contain_text("Retrying automatically.")
     assert len(history_calls) == 1
@@ -2182,6 +2136,14 @@ def test_speed_check_starts_shows_progress_and_names_the_slowest_part(
         "finished_at": "2026-12-28 10:00 UTC",
         "seconds": 60,
         "notes": [],
+        "answers": [
+            {
+                "id": "video",
+                "label": "Video without waiting",
+                "result": "4K",
+                "reason": "Needs 25 Mbps, you have 94 Mbps",
+            }
+        ],
         "stages": [
             {
                 **stage,
@@ -2189,6 +2151,25 @@ def test_speed_check_starts_shows_progress_and_names_the_slowest_part(
                 "result": "12 MiB/s",
                 "verdict": "problem",
                 "advice": "Put CACHE_DIR on a faster disk.",
+                "previous": {"result": "39 MiB/s", "better": False},
+            },
+            {
+                **stage,
+                "id": "telegram_upload",
+                "label": "Server to Telegram",
+                "result": "312 Mbps",
+                "verdict": "good",
+                "target": "40 Mbps or more",
+                "detail": "",
+                "advice": "",
+                "speeds": [
+                    {"label": "One account", "value": 43.8, "result": "43.8 Mbps"},
+                    {"label": "All 11 accounts", "value": 312, "result": "312 Mbps"},
+                ],
+                "accounts": [
+                    {"label": f"Account {number} (bot)", "result": "28 Mbps"}
+                    for number in range(1, 12)
+                ],
             },
             {
                 **stage,
@@ -2219,6 +2200,7 @@ def test_speed_check_starts_shows_progress_and_names_the_slowest_part(
     # The bytes between browser and server use the real routes.
     page.route("**/api/v1/speedcheck", check)
     page.goto(server.url + "/?view=performance")
+    page.get_by_role("tab", name="Speed check", exact=True).click()
     section = page.get_by_role("region", name="Speed check", exact=True)
     telegram = section.get_by_role("checkbox", name="Include Telegram")
     expect(telegram).to_be_checked()
@@ -2232,14 +2214,32 @@ def test_speed_check_starts_shows_progress_and_names_the_slowest_part(
     assert set(body["browser"]) == {"answer_ms", "download_mbps", "upload_mbps"}
 
     state.update(phase="finished", report=report)
-    parts = section.get_by_role("list", name="Speed check results").get_by_role(
-        "listitem"
-    )
-    expect(parts).to_have_count(2)
-    expect(section).to_contain_text(report["summary"])
-    expect(parts.first).to_contain_text("Problem")
+    results = section.get_by_role("group", name="Speed check results")
+    # The first row of each part; the list of accounts is closed.
+    parts = results.locator(".pf-card > ul > li")
+    expect(parts).to_have_count(3)
+    expect(section).to_contain_text(report["summary"].rstrip("."))
+    disk = parts.filter(has_text=stage["label"])
+    expect(disk).to_contain_text("Problem: " + stage["label"])
+    expect(disk).to_contain_text("Worse: was 39 MiB/s")
+    means = section.get_by_role("region", name="What this means for you")
+    expect(means).to_contain_text("Needs 25 Mbps, you have 94 Mbps")
+    expect(means).to_be_in_viewport()
+    sent = parts.filter(has_text="Server to Telegram")
+    expect(sent).to_contain_text("One account43.8 Mbps")
+    expect(sent).to_contain_text("All 11 accounts312 Mbps")
+    # All bars have one scale.
+    widths = [bar.bounding_box()["width"] for bar in sent.locator("dd > span").all()]
+    assert widths[0] / widths[1] == pytest.approx(43.8 / 312, abs=0.02)
+    account = sent.get_by_text("Account 11 (bot)", exact=True)
+    expect(account).to_be_hidden()
+    sent.get_by_text("Each account").click()
+    expect(account).to_be_visible()
+    fixes = section.get_by_role("list", name="What to improve").get_by_role("listitem")
+    expect(fixes).to_have_count(1)
+    expect(fixes).to_contain_text("Put CACHE_DIR on a faster disk.")
     expect(
-        parts.first.get_by_role("link", name="How to improve: " + stage["label"])
+        fixes.get_by_role("link", name="How to improve: " + stage["label"])
     ).to_be_visible()
     expect(section.get_by_role("link", name="Save as Markdown")).to_be_visible()
     expect(

@@ -93,7 +93,7 @@ def test_demo_pages_lock_changes_keep_navigation_and_file_features(
     assert page.request.get(demo_server.url + "/api/config").json()["demo_mode"]
 
     def navigate(label):
-        if label in {"Transfer limits", "Bot imports", "Timezone"}:
+        if label in {"Transfer limits", "Bot imports", "WebDAV", "Timezone"}:
             page.get_by_role("navigation", name="Settings sections").get_by_role(
                 "link", name=label, exact=True
             ).click()
@@ -106,7 +106,7 @@ def test_demo_pages_lock_changes_keep_navigation_and_file_features(
     expect(page.get_by_role("switch", name=PRELOAD)).to_be_disabled()
     expect(
         page.get_by_role("button", name="Save Performance Settings", exact=True)
-    ).to_be_disabled()
+    ).to_have_count(0)
     expect(
         page.get_by_role("button", name="Restore defaults", exact=True)
     ).to_be_disabled()
@@ -115,10 +115,6 @@ def test_demo_pages_lock_changes_keep_navigation_and_file_features(
     split = page.get_by_label("File split size (MiB)", exact=True)
     expect(split).to_be_disabled()
     expect(split).not_to_have_value("")
-    for step in ["Decrease", "Increase"]:
-        expect(
-            page.get_by_role("button", name=f"{step} File split size (MiB)", exact=True)
-        ).to_be_disabled()
 
     navigate("Bot imports")
     expect(
@@ -126,10 +122,34 @@ def test_demo_pages_lock_changes_keep_navigation_and_file_features(
     ).to_be_disabled()
     users = page.get_by_role("region", name="Allowed users", exact=True)
     expect(users).to_contain_text("hidden in the public demo")
-    expect(users.get_by_role("button")).to_have_count(0)
+    for name in ["Telegram user ID", "Nickname (optional)"]:
+        expect(users.get_by_label(name, exact=True)).to_be_disabled()
+    expect(users.get_by_role("button", name="Add user", exact=True)).to_be_disabled()
+
+    navigate("WebDAV")
+    webdav = page.get_by_role("region", name="WebDAV", exact=True)
+    expect(
+        webdav.get_by_role("switch", name="Allow WebDAV connections")
+    ).to_be_disabled()
+    expect(webdav).to_contain_text("Only the owner of this demo can connect.")
+    expect(webdav).to_contain_text("app passwords are hidden")
+    for name in ["Address", "User name", "Name"]:
+        expect(webdav.get_by_label(name, exact=True)).to_be_disabled()
+    for name in ["Copy address", "Copy user name", "Create app password"]:
+        expect(webdav.get_by_role("button", name=name, exact=True)).to_be_disabled()
+    expect(webdav.get_by_role("link", name="How to connect")).to_be_visible()
+    # A keyboard passes the locked controls and still reaches the guides.
+    webdav.get_by_role("link", name="How to connect").focus()
+    page.keyboard.press("Shift+Tab")
+    expect(page.get_by_role("link", name="Configuration guide")).to_be_focused()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=ARTIFACTS / f"demo-webdav-{width}.png", animations="disabled")
 
     navigate("Timezone")
     expect(page.get_by_label("Timezone", exact=True)).to_be_disabled()
+    expect(
+        page.get_by_role("button", name="Save Performance Settings", exact=True)
+    ).to_have_count(0)
 
     navigate("Connections")
     expect(

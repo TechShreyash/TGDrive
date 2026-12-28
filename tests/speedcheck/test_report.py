@@ -117,6 +117,50 @@ def test_terminal_text_names_only_weak_parts_under_what_to_do():
     assert "one CPU core" not in advice
 
 
+def telegram_stage():
+    return measured(
+        "telegram_upload",
+        312,
+        "1 of 12 accounts must wait up to 60 s, because Telegram asked for it.",
+        speeds=[
+            {
+                "label": "One account",
+                "accounts": 1,
+                "value": 43.8,
+                "result": "43.8 Mbps",
+            },
+            {
+                "label": "11 of 12 accounts",
+                "accounts": 11,
+                "value": 312,
+                "result": "312 Mbps",
+            },
+        ],
+        accounts=[
+            {"label": "Account 1 (bot)", "result": "41 Mbps", "problem": ""},
+            {"label": "Account 2 (bot)", "result": "No result", "problem": "failed"},
+        ],
+        large_file_accounts=4,
+    ) | {"previous": {"value": 200, "result": "200 Mbps", "better": True}}
+
+
+def test_every_form_shows_both_speeds_the_change_and_the_answers():
+    report = report_of(telegram_stage(), measured("browser_upload", 50))
+    [answer] = report["answers"]
+    markdown, text = to_markdown(report), to_text(report)
+    for form in (markdown, text):
+        assert "312 Mbps (was 200 Mbps)" in form
+        assert f"{answer['result']}. {answer['reason']}." in form
+        assert "One account" in form and "43.8 Mbps" in form
+        assert "11 of 12 accounts" in form
+    assert "One account: 43.8 Mbps. 11 of 12 accounts: 312 Mbps. 1 of 12" in markdown
+    assert "  - Account 1 (bot): 41 Mbps\n" in markdown
+    assert "  - Account 2 (bot): No result (failed)" in markdown
+    # Without readings, no form has an empty list.
+    empty = report_of(measured("processor", 400))
+    assert "What this means" not in to_markdown(empty) + to_text(empty)
+
+
 def test_the_exported_result_is_plain_json():
     report = report_of(measured("processor", 123.456, slowest_ms=1.5))
     assert json.loads(json.dumps(report)) == report
@@ -125,7 +169,13 @@ def test_the_exported_result_is_plain_json():
 
 @pytest.mark.parametrize(
     ("value", "text"),
-    [(0.1234, "0.123 ms"), (12.345, "12.3 ms"), (12345, "12,345 ms"), (0, "0 ms")],
+    [
+        (0.1234, "0.123 ms"),
+        (12.345, "12.3 ms"),
+        (12345, "12,345 ms"),
+        (0, "0 ms"),
+        (0.00187, "less than 0.1 ms"),
+    ],
 )
 def test_values_keep_three_digits(value, text):
     assert format_value(value, "ms") == text

@@ -1,244 +1,399 @@
-import {
-    NativeSelect,
-    NumberInput,
-    type NumberInputHandlers,
-} from "@mantine/core";
-import { Minus, Plus } from "lucide-react";
-import type { MutableRefObject } from "react";
-import SettingHelp from "../../shared/SettingHelp";
+import { NativeSelect, NumberInput } from "@mantine/core";
+import type { ReactNode } from "react";
+import { SettingRow } from "../settings/SettingsCard";
 import type {
     numericPreferences,
-    PerformanceDraft,
     PerformancePreferences,
-    resourceLimits,
     ResourceLimitDraft,
+    ResourceLimitKey,
+    resourceLimits,
+    SpeedLimitDraft,
+    speedLimits,
 } from "./performanceApi";
+
+export const RETENTION_UNITS = {
+    minutes: 60,
+    hours: 3600,
+    days: 86400,
+} as const;
+export type RetentionUnit = keyof typeof RETENTION_UNITS;
+
+/** An error below its control, announced when it appears. */
+export function fieldError(message?: string) {
+    return message ? <span role="alert">{message}</span> : undefined;
+}
 
 export function NumericPreferenceField({
     definition,
-    draft,
-    busy,
-    demoMode,
-    steppers,
+    value,
+    disabled,
+    error,
     onChange,
 }: {
     definition: (typeof numericPreferences)[number];
-    draft: PerformanceDraft;
-    busy: boolean;
-    demoMode: boolean;
-    steppers: MutableRefObject<
-        Partial<Record<string, NumberInputHandlers | undefined>>
-    >;
+    value: string;
+    disabled: boolean;
+    error?: string;
     onChange: (value: string) => void;
 }) {
+    const id = "perf-" + definition.key;
     return (
-        <div className="performance-field">
-            <div>
-                <label htmlFor={"perf-" + definition.key}>
-                    {definition.label}
-                </label>
-                <SettingHelp label={definition.label}>
-                    <p>{definition.help}</p>
-                </SettingHelp>
-                <p id={"perf-help-" + definition.key}>{definition.help} </p>
-            </div>
-            <div className="configuration-value number-control">
-                <button
-                    type="button"
-                    className="number-step"
-                    tabIndex={-1}
-                    aria-label={"Decrease " + definition.label}
-                    disabled={
-                        demoMode ||
-                        busy ||
-                        Number(draft[definition.key]) <= definition.min
-                    }
-                    onClick={() =>
-                        steppers.current[definition.key]?.decrement()
-                    }
-                >
-                    <Minus size={16} aria-hidden="true" />
-                </button>
+        <SettingRow
+            label={definition.label}
+            labelFor={id}
+            description="Telegram stores a large file in parts of at most this size."
+            descriptionId={id + "-help"}
+            help={<p>{definition.help}</p>}
+        >
+            <NumberInput
+                hideControls
+                id={id}
+                min={definition.min}
+                max={definition.max}
+                step={definition.unit === 1 ? 1 : 0.25}
+                allowDecimal={definition.unit !== 1}
+                allowNegative={false}
+                aria-label={definition.label}
+                aria-describedby={id + "-help"}
+                required
+                disabled={disabled}
+                error={fieldError(error)}
+                value={value}
+                onChange={(next) => onChange(String(next))}
+            />
+        </SettingRow>
+    );
+}
+
+export function RetentionField({
+    hours,
+    unit,
+    disabled,
+    error,
+    onUnit,
+    onChange,
+}: {
+    /** The draft keeps hours, whichever unit is shown. */
+    hours: string;
+    unit: RetentionUnit;
+    disabled: boolean;
+    error?: string;
+    onUnit: (unit: RetentionUnit) => void;
+    onChange: (hours: string) => void;
+}) {
+    const seconds = RETENTION_UNITS[unit];
+    return (
+        <SettingRow
+            label="Disk cache retention"
+            labelFor="disk-cache-retention"
+            description="Media that nobody opens for this long is removed."
+            descriptionId="disk-cache-retention-help"
+            help={
+                <p>
+                    Opening a file starts the time again. TGDrive may remove
+                    media sooner when the cache or the disk is full. Files in
+                    Telegram and backup archives are not affected, and neither
+                    is the memory cache. Minimum: 1 minute; default: 24 hours (1
+                    day).
+                </p>
+            }
+        >
+            <div className="settings-control-pair">
                 <NumberInput
                     hideControls
-                    handlersRef={(handlers) => {
-                        steppers.current[definition.key] =
-                            handlers ?? undefined;
-                    }}
-                    id={"perf-" + definition.key}
-                    min={definition.min}
-                    max={definition.max}
-                    step={definition.unit === 1 ? 1 : 0.25}
-                    allowDecimal={definition.unit !== 1}
+                    id="disk-cache-retention"
+                    aria-label="Disk cache retention"
+                    aria-describedby="disk-cache-retention-help"
+                    min={60 / seconds}
+                    max={Number.MAX_SAFE_INTEGER / seconds}
+                    step={1}
                     allowNegative={false}
-                    aria-label={definition.label}
                     required
-                    disabled={demoMode || busy}
-                    aria-describedby={"perf-help-" + definition.key}
-                    value={draft[definition.key]}
-                    onChange={(value) => onChange(String(value))}
+                    disabled={disabled}
+                    error={Boolean(error)}
+                    value={
+                        hours.trim()
+                            ? String((Number(hours) * 3600) / seconds)
+                            : ""
+                    }
+                    onChange={(value) =>
+                        onChange(
+                            value === ""
+                                ? ""
+                                : String((Number(value) * seconds) / 3600),
+                        )
+                    }
                 />
-                {definition.unitLabel && (
-                    <span className="number-unit" aria-hidden="true">
-                        {definition.unitLabel}
-                    </span>
-                )}
-                <button
-                    type="button"
-                    className="number-step"
-                    tabIndex={-1}
-                    aria-label={"Increase " + definition.label}
-                    disabled={
-                        demoMode ||
-                        busy ||
-                        Number(draft[definition.key]) >=
-                            (definition.max ?? Infinity)
+                <NativeSelect
+                    aria-label="Disk cache retention unit"
+                    value={unit}
+                    disabled={disabled}
+                    data={[
+                        { value: "minutes", label: "Minutes" },
+                        { value: "hours", label: "Hours" },
+                        { value: "days", label: "Days" },
+                    ]}
+                    onChange={(event) =>
+                        onUnit(event.currentTarget.value as RetentionUnit)
                     }
-                    onClick={() =>
-                        steppers.current[definition.key]?.increment()
-                    }
-                >
-                    <Plus size={16} aria-hidden="true" />
-                </button>
+                />
             </div>
-        </div>
+            {error && (
+                <p className="settings-field-error" role="alert">
+                    {error}
+                </p>
+            )}
+        </SettingRow>
     );
+}
+
+const limitText: Record<ResourceLimitKey, { line: string; help: ReactNode }> = {
+    cache_disk_limit_bytes: {
+        line: "Disk space for recently used media.",
+        help: (
+            <p>
+                Copies of recently used media, so they open faster. Files stay
+                in Telegram. Automatic follows the size of the disk; TGDrive may
+                use less than the limit. Disabled keeps no copies on the disk.
+            </p>
+        ),
+    },
+    cache_memory_limit_bytes: {
+        line: "Server memory for recently used media.",
+        help: (
+            <p>
+                The fastest copies of recently used media, and data on its way
+                to the disk cache. This is a part of the server's memory, not a
+                limit for all of TGDrive. Automatic follows the server; TGDrive
+                may use less than the limit. Disabled keeps no copies in memory.
+            </p>
+        ),
+    },
+    stream_memory_limit_bytes: {
+        line: "Server memory for files that are being sent right now.",
+        help: (
+            <p>
+                Separate from the media memory cache, and not a limit for the
+                total process memory. TGDrive starts with a small part and uses
+                more only when streams have to wait and the server has memory to
+                spare. Unknown memory does not cause growth. After you lower the
+                limit, running streams finish with the memory that they have.
+            </p>
+        ),
+    },
+    max_concurrent_transfers: {
+        line: "Uploads, links and torrents that run at the same time.",
+        help: (
+            <p>
+                Automatic follows the CPU cores of the server. A change applies
+                immediately, without a restart.
+            </p>
+        ),
+    },
+    staging_limit_bytes: {
+        line: "Disk space for unfinished uploads, imports and archives.",
+        help: (
+            <p>
+                Uploads, imports and archives share this space, and new work has
+                to fit in it. Work that has already started keeps its space when
+                you lower the limit.
+            </p>
+        ),
+    },
+    protected_free_bytes: {
+        line: "Left free on the server's disks.",
+        help: (
+            <p>
+                Applies to the disks of the media cache and of unfinished
+                uploads. Space that running uploads have reserved is extra. In
+                Docker or a virtual machine, the reported free space can differ
+                from the real disk. Preview pictures and recovery archives have
+                their own space.
+            </p>
+        ),
+    },
+};
+
+/** The value that Automatic stands for on this server, such as "10 GiB". */
+function automaticLabel(
+    { key, unit, unitLabel }: (typeof resourceLimits)[number],
+    saved: PerformancePreferences,
+) {
+    const automatic =
+        key === "protected_free_bytes"
+            ? undefined
+            : saved.auto_resource_limits?.[key];
+    if (typeof automatic !== "number") return "Automatic";
+    if (unit === 1)
+        return `Automatic: ${automatic} ${automatic === 1 ? unitLabel.replace(/s$/, "") : unitLabel}`;
+    return `Automatic: up to ${(automatic / unit).toLocaleString()} ${unitLabel}`;
 }
 
 export function ResourceLimitField({
     definition,
-    draft,
+    value,
     saved,
-    busy,
-    demoMode,
+    disabled,
+    error,
     onChange,
 }: {
     definition: (typeof resourceLimits)[number];
-    draft: PerformanceDraft;
-    saved: PerformancePreferences | null;
-    busy: boolean;
-    demoMode: boolean;
+    value: ResourceLimitDraft;
+    saved: PerformancePreferences;
+    disabled: boolean;
+    error?: string;
     onChange: (next: ResourceLimitDraft) => void;
 }) {
-    const value = draft[definition.key];
-    const automatic =
-        definition.key === "protected_free_bytes"
-            ? saved?.auto_free_space_reserve
-            : saved?.auto_resource_limits?.[definition.key];
-    const automaticLabel =
-        typeof automatic === "number"
-            ? (definition.unit === 1
-                  ? "Automatic for this server: "
-                  : "Automatic ceiling: ") +
-              (automatic / definition.unit).toLocaleString() +
-              " " +
-              definition.unitLabel
-            : automatic && typeof automatic === "object"
-              ? "Automatic: the larger of " +
-                (automatic.minimum_bytes / definition.unit).toLocaleString() +
-                " " +
-                definition.unitLabel +
-                " and " +
-                automatic.fraction * 100 +
-                "% of the reported volume."
-              : "Automatic limit unavailable.";
-
+    const { key, label, unit, unitLabel, zeroMode } = definition;
+    const id = "limit-mode-" + key;
+    const text = limitText[key];
+    const reserve = saved.auto_free_space_reserve;
     return (
-        <div className="performance-field">
-            <div>
-                <label htmlFor={"limit-mode-" + definition.key}>
-                    {definition.label}
-                </label>
-                <SettingHelp label={definition.label}>
-                    <p>
-                        {definition.key === "stream_memory_limit_bytes"
-                            ? "A ceiling for temporary shared stream buffers, separate from retained RAM cache and total process memory. Automatic sizing starts at a small part of the ceiling and grows only with observed foreground waits and verified headroom. Unknown memory does not cause growth. Owned reservations drain safely after a lower ceiling."
-                            : definition.key === "protected_free_bytes"
-                              ? "Space left free on the reported media-cache and upload volumes. It is separate from outstanding upload reservations. In Docker or a VM, the visible volume may differ from the physical host."
-                              : definition.key === "max_concurrent_transfers"
-                                ? "Simultaneous URL downloads, torrent imports, and upload slots. Automatic follows the CPU cores of the server. Applies immediately without restarting."
-                                : definition.key === "staging_limit_bytes"
-                                  ? "Uploads, imports and archives reserve this temporary disk space. Lowering the limit preserves existing reservations; new work must fit."
-                                  : "Disposable media copies retained for future reads. Automatic selects a resource-based ceiling; custom sets your ceiling; disabled stops retention in this tier. Originals remain in Telegram. Memory cache is part of server RAM."}
-                    </p>
-                </SettingHelp>
-                <p id={"limit-help-" + definition.key}>
-                    {value.mode === "automatic"
-                        ? automaticLabel
-                        : value.mode === "disabled"
-                          ? "This media retention tier is disabled."
-                          : value.mode === "none"
-                            ? "No additional TGDrive free-space reserve."
-                            : definition.key === "protected_free_bytes"
-                              ? "Minimum free space on media-cache and upload volumes."
-                              : definition.unit === 1
-                                ? "Maximum number at the same time."
-                                : "Maximum " +
-                                  definition.unitLabel +
-                                  "; automatic tuning may use less."}
-                </p>
-            </div>
-            <div className="configuration-value resource-limit-controls">
-                <NativeSelect
-                    id={"limit-mode-" + definition.key}
-                    aria-label={definition.label + " mode"}
-                    aria-describedby={"limit-help-" + definition.key}
-                    disabled={demoMode || busy}
-                    value={value.mode}
-                    data={[
-                        { value: "automatic", label: "Automatic" },
-                        {
-                            value: "custom",
-                            label:
-                                definition.key === "protected_free_bytes"
-                                    ? "Custom reserve"
-                                    : "Custom limit",
-                        },
-                        ...(definition.zeroMode
-                            ? [
-                                  {
-                                      value: definition.zeroMode,
-                                      label:
-                                          definition.zeroMode === "disabled"
-                                              ? "Disabled"
-                                              : "No extra reserve",
-                                  },
-                              ]
-                            : []),
-                    ]}
-                    onChange={(event) =>
-                        onChange({
-                            ...value,
-                            mode: event.currentTarget
-                                .value as ResourceLimitDraft["mode"],
-                        })
+        <SettingRow
+            label={label}
+            labelFor={id}
+            description={
+                <>
+                    {text.line}
+                    {key === "protected_free_bytes" && reserve && (
+                        <>
+                            {" "}
+                            Automatic: the larger of{" "}
+                            {(
+                                reserve.minimum_bytes / unit
+                            ).toLocaleString()}{" "}
+                            {unitLabel} and {reserve.fraction * 100}%.
+                        </>
+                    )}
+                </>
+            }
+            descriptionId={id + "-help"}
+            help={text.help}
+        >
+            <NativeSelect
+                id={id}
+                aria-label={label + " mode"}
+                aria-describedby={id + "-help"}
+                disabled={disabled}
+                value={value.mode}
+                data={[
+                    {
+                        value: "automatic",
+                        label: automaticLabel(definition, saved),
+                    },
+                    {
+                        value: "custom",
+                        label:
+                            key === "protected_free_bytes"
+                                ? "Custom reserve"
+                                : "Custom limit",
+                    },
+                    ...(zeroMode
+                        ? [
+                              {
+                                  value: zeroMode,
+                                  label:
+                                      zeroMode === "disabled"
+                                          ? "Disabled"
+                                          : "No extra reserve",
+                              },
+                          ]
+                        : []),
+                ]}
+                onChange={(event) =>
+                    onChange({
+                        ...value,
+                        mode: event.currentTarget
+                            .value as ResourceLimitDraft["mode"],
+                    })
+                }
+            />
+            {value.mode === "custom" && (
+                <NumberInput
+                    hideControls
+                    aria-label={unit === 1 ? label : `${label} (${unitLabel})`}
+                    min={definition.min ?? 0}
+                    max={definition.max}
+                    allowDecimal={unit !== 1}
+                    allowNegative={false}
+                    step={unitLabel === "GiB" ? 0.25 : 1}
+                    suffix={" " + unitLabel}
+                    placeholder={"Enter " + unitLabel}
+                    required
+                    disabled={disabled}
+                    error={fieldError(error)}
+                    value={value.value}
+                    onChange={(amount) =>
+                        onChange({ ...value, value: String(amount) })
                     }
                 />
-                {value.mode === "custom" && (
-                    <NumberInput
-                        aria-label={
-                            definition.unit === 1
-                                ? definition.label
-                                : definition.label +
-                                  " (" +
-                                  definition.unitLabel +
-                                  ")"
-                        }
-                        min={definition.min ?? 0}
-                        max={definition.max}
-                        allowDecimal={definition.unit !== 1}
-                        allowNegative={false}
-                        step={definition.unitLabel === "GiB" ? 0.25 : 1}
-                        suffix={" " + definition.unitLabel}
-                        required
-                        disabled={demoMode || busy}
-                        value={value.value}
-                        onChange={(amount) =>
-                            onChange({ ...value, value: String(amount) })
-                        }
-                    />
-                )}
-            </div>
-        </div>
+            )}
+        </SettingRow>
+    );
+}
+
+export function SpeedLimitField({
+    definition: { key, label },
+    value,
+    disabled,
+    error,
+    onChange,
+}: {
+    definition: (typeof speedLimits)[number];
+    value: SpeedLimitDraft;
+    disabled: boolean;
+    error?: string;
+    onChange: (next: SpeedLimitDraft) => void;
+}) {
+    const id = "speed-mode-" + key;
+    return (
+        <SettingRow
+            label={label}
+            labelFor={id}
+            description={
+                key === "upload_limit_bytes_per_second"
+                    ? "To Telegram and to people who open files."
+                    : "From your devices, links, torrents and Telegram."
+            }
+            descriptionId={id + "-help"}
+        >
+            <NativeSelect
+                id={id}
+                aria-label={label + " limit mode"}
+                aria-describedby={id + "-help"}
+                disabled={disabled}
+                value={value.mode}
+                data={[
+                    { value: "unlimited", label: "Unlimited" },
+                    { value: "custom", label: "Custom limit" },
+                ]}
+                onChange={(event) =>
+                    onChange({
+                        ...value,
+                        mode: event.currentTarget
+                            .value as SpeedLimitDraft["mode"],
+                    })
+                }
+            />
+            {value.mode === "custom" && (
+                <NumberInput
+                    hideControls
+                    aria-label={label + " limit (Mbps)"}
+                    suffix=" Mbps"
+                    placeholder="Enter Mbps"
+                    min={0.008192}
+                    step={1}
+                    decimalScale={6}
+                    allowNegative={false}
+                    required
+                    disabled={disabled}
+                    error={fieldError(error)}
+                    value={value.value}
+                    onChange={(amount) =>
+                        onChange({ ...value, value: String(amount) })
+                    }
+                />
+            )}
+        </SettingRow>
     );
 }

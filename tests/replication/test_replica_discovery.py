@@ -83,7 +83,9 @@ async def test_empty_database_finds_pinned_backup_and_restores_in_one_click(
         assert isinstance(candidate, dict)
         assert candidate["discovered"] and not candidate["complete"]
         assert candidate["channel"] == configured.storage_channel
+        assert found.status()["recovery_started"] is False
         await found.restore_discovered()
+        assert found.status()["recovery_started"] is True
         await found._recover_copy(found.journal.get("recovery"))
         assert journal_record(found.journal, "candidate")["complete"]
         assert found.status()["phase"] == "restart_required"

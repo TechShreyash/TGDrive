@@ -13,6 +13,7 @@ import {
     ChevronDown,
     ChevronUp,
     Clock3,
+    Copy,
     FileUp,
     FolderArchive,
     FolderOpen,
@@ -32,6 +33,7 @@ import TorrentFilePicker from "./TorrentFilePicker";
 import { TransferMetrics } from "./TransferMetrics";
 import {
     projectTransferRow,
+    stageKindOf,
     stagePhaseOf,
     workspaceKindOf,
 } from "./TransferProjection";
@@ -242,9 +244,8 @@ function TransferRowContent({
                 numbers={
                     showsNumbers && (
                         <>
-                            {(row.received ||
-                                row.finished ||
-                                queued ||
+                            {((item.kind !== "copy" &&
+                                (row.received || row.finished || queued)) ||
                                 (!row.waiting && row.meter.bytes)) && (
                                 <span className="transfer-bytes">
                                     {row.received || row.finished || queued
@@ -362,6 +363,7 @@ function rowIcon(item: Transfer, received: boolean, queued: boolean) {
     if (item.state === "awaiting_file") return <Pause size={19} />;
     if (item.state === "cancelled") return <X size={19} />;
     if (queued) return <Clock3 size={19} />;
+    if (stageKindOf(item) === "copy") return <Copy size={19} />;
     if (workspace === "archive") return <Archive size={19} />;
     if (workspace === "extract") return <FolderArchive size={19} />;
     return <Upload size={19} />;

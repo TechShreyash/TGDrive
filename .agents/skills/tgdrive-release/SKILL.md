@@ -24,8 +24,8 @@ Get explicit owner approval before pushing the release branch, pushing the
    - the `tgdrive` project entry in `uv.lock`
    - the Docker image version label in `Dockerfile`
 3. **Verify sync locally:** run `python3 scripts/check_release_version.py`.
-4. **Update user docs** whose settings, defaults, or limits changed.
-5. **Open the release PR (`dev` → `main`).** Name the target version, summary of changes, compatibility notes, and the exact validation actually run.
+4. **Update user docs** whose settings, defaults, or limits changed, and the lines listed in [Switch the guides on release day](../../../docs/release.md#switch-the-guides-on-release-day).
+5. **Open the release PR (`dev` → `main`).** Name the target version, summary of changes, compatibility notes, and the exact validation actually run. Run the CI workflow with suite `all` on the candidate and the [fresh-install smoke checks](../../../docs/release.md#fresh-install-smoke-checks) first.
 6. **Tag the merged `main` commit** (only after `dev` → `main` merges):
 
 ~~~bash
@@ -35,7 +35,7 @@ python3 scripts/check_release_version.py --tag vX.Y.Z
 git tag -a vX.Y.Z -m "Release TGDrive X.Y.Z"
 ~~~
 
-7. **Publish.** When authorized, push the tag and draft/publish the GitHub release per [docs/release.md](../../../docs/release.md), linking the PR, exact commit, and comparison with the previous application tag.
+7. **Publish.** When authorized, push the tag and wait for its CI run and for **Publish image**. Then draft/publish the GitHub release per [docs/release.md](../../../docs/release.md), linking the PR, exact commit, and comparison with the previous application tag.
 
 ## Invariants
 

@@ -33,6 +33,7 @@ export interface TransferApiPort {
         folderUpload?: FolderUploadMetadata,
         client_request_id?: string,
         replaces_upload_id?: string,
+        modified_at?: string,
     ): Promise<UploadSnapshot>;
     uploadHead(
         id: string,

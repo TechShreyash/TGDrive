@@ -64,3 +64,22 @@ print(before - heap.private_bytes())
         [sys.executable, "-c", script], capture_output=True, text=True, check=True
     )
     assert int(result.stdout) > 32 * MIB
+
+
+def test_the_started_program_is_left_out_of_later_cleanups():
+    program = """
+import gc
+from tgdrive.core import heap
+
+class Node: pass
+
+heap.settle()
+kept = gc.get_freeze_count()
+assert kept > 5_000 and len(gc.get_objects()) < kept / 10
+# Later rubbish is still found.
+node = Node()
+node.itself = node
+del node
+assert gc.collect() >= 1 and gc.get_freeze_count() == kept
+"""
+    subprocess.run([sys.executable, "-c", program], check=True)  # noqa: S603

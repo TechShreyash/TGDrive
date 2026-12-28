@@ -48,6 +48,26 @@ function transfer(change: Partial<Transfer> = {}): Transfer {
     };
 }
 
+it("counts the files of a large copy and never shows them as bytes", () => {
+    const copy = { kind: "copy", phase: "copying", current: 500, total: 1200 };
+    const running = fromJob(job({ ...copy, percentage: 42 }));
+    expect(running).toMatchObject({
+        phase: "Copying · 500 of 1,200 files",
+        size: 0,
+        total: 0,
+        reportedPercentage: 42,
+    });
+    const row = transfer({ ...running, kind: "copy", serverStatus: "running" });
+    expect(needsDeviceUpload(row)).toBe(false);
+    expect(summarizeBatches([row], 0)[0]?.totalBytes).toBeUndefined();
+    const [shown] = mergeHistory(
+        [job({ ...copy, status: "completed" })],
+        [],
+        "all",
+    );
+    expect(shown).toMatchObject({ phase: "Copied", size: 0 });
+});
+
 describe("archive transfer presentation", () => {
     it("tracks the output folder and current stage size after a job advances", () => {
         const row = transfer({ destination: "/source", size: 100 });

@@ -1,6 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SpeedCheckReport } from "./SpeedCheck";
+import {
+    groupStages,
+    measuredAgo,
+    reachedShare,
+    SpeedCheckReport,
+} from "./SpeedCheck";
 import {
     mbps,
     measureBrowser,
@@ -111,6 +116,58 @@ describe("measuring the way between browser and server", () => {
             }),
         ).rejects.toThrow("aborted");
     });
+    it("sends smaller tests for a visitor of a demo", async () => {
+        const { fetcher, now, uploads, urls } = server();
+        await measureBrowser({
+            signal: new AbortController().signal,
+            visitor: true,
+            fetcher,
+            now,
+        });
+        expect(uploads).toEqual([256 * 1024, 2 * MIB]);
+        expect(urls).toContain(
+            "/api/v1/speedcheck/browser?size=" + String(8 * MIB),
+        );
+    });
+    it("waits for its turn without counting the wait", async () => {
+        const { fetcher, now, uploads } = server();
+        let refusals = 2;
+        const readings = await measureBrowser({
+            signal: new AbortController().signal,
+            fetcher: async (url, options) =>
+                options?.method === "POST" && refusals-- > 0
+                    ? new Response("{}", {
+                          status: 429,
+                          headers: { "Retry-After": "0.01" },
+                      })
+                    : fetcher(url, options),
+            now,
+        });
+        expect(uploads).toHaveLength(2);
+        expect(readings.upload_mbps).toBeCloseTo(mbps(MIB, 50), 0);
+    });
+    it("leaves a part out when the turn is far away or never comes", async () => {
+        for (const wait of ["200", "0.001"]) {
+            const { fetcher, now } = server();
+            let asked = 0;
+            const readings = await measureBrowser({
+                signal: new AbortController().signal,
+                fetcher: async (url, options) => {
+                    if (!url.includes("size=")) return fetcher(url, options);
+                    asked++;
+                    return new Response("{}", {
+                        status: 429,
+                        headers: { "Retry-After": wait },
+                    });
+                },
+                now,
+            });
+            expect(asked).toBe(wait === "200" ? 1 : 8);
+            expect(readings.download_mbps).toBeUndefined();
+            expect(readings.answer_ms).toBe(10);
+            expect(readings.upload_mbps).toBeGreaterThan(0);
+        }
+    });
     it("uses the middle value", () => {
         expect(median([9, 1, 5])).toBe(5);
         expect(median([])).toBeUndefined();
@@ -159,6 +216,172 @@ describe("speed check requests and result", () => {
         expect(html.match(/How to improve it/g)).toHaveLength(1);
         expect(html).toContain('aria-label="How to improve: MongoDB answer"');
         expect(html).toContain("A small check ran.");
-        expect(html).toContain("/api/v1/speedcheck/report?format=json");
+        expect(html).toContain('/api/v1/speedcheck/report?format=json"');
+        expect(html).toContain("2026-12-27 10:00 UTC");
+
+        const visitor = renderToStaticMarkup(
+            <SpeedCheckReport
+                report={report}
+                measuredAt={Date.now() - 125_000}
+                own={{ answer_ms: 12, download_mbps: undefined }}
+            />,
+        );
+        expect(visitor).toContain("Server measured 2 minutes ago");
+        expect(visitor).toContain('report?format=json&amp;answer_ms=12"');
+    });
+    it("compares one account with all and explains what the speeds mean", () => {
+        const stage = {
+            id: "telegram_upload",
+            label: "Server to Telegram",
+            value: 300,
+            result: "300 Mbps",
+            verdict: "good" as const,
+            target: "40 Mbps or more",
+            detail: "",
+            advice: "",
+            link: "",
+            speeds: [
+                { label: "One account", value: 60, result: "60 Mbps" },
+                { label: "All 11 accounts", value: 300, result: "300 Mbps" },
+            ],
+            accounts: [
+                { label: "Account 1 (bot)", result: "61 Mbps", problem: "" },
+                {
+                    label: "Account 2 (bot)",
+                    result: "No result",
+                    problem: "x1",
+                },
+            ],
+            previous: { result: "120 Mbps", better: true },
+        };
+        const report: SpeedReport = {
+            summary: "Every measured part is fast enough.",
+            finished_at: "",
+            seconds: 60,
+            notes: [],
+            answers: [
+                {
+                    id: "video",
+                    label: "Video without waiting",
+                    result: "4K",
+                    reason: "Needs 25 Mbps, you have 94 Mbps",
+                },
+            ],
+            stages: [
+                stage,
+                {
+                    ...stage,
+                    id: "telegram_download",
+                    speeds: [
+                        { label: "One account", value: 60, result: "60 Mbps" },
+                        {
+                            label: "Both accounts",
+                            value: 600,
+                            result: "600 Mbps",
+                        },
+                    ],
+                    accounts: [],
+                    previous: { result: "900 Mbps", better: false },
+                },
+            ],
+        };
+        const html = renderToStaticMarkup(<SpeedCheckReport report={report} />);
+        // Both ways share one scale: 60, 300 and 600 of 600 Mbps.
+        expect(
+            [...html.matchAll(/pf-speeds-bar.*?width:([\d.]+)%/g)].map(
+                ([, width]) => Number(width),
+            ),
+        ).toEqual([10, 50, 10, 100]);
+        // The bars replace the one that compares with a good value.
+        expect(html).not.toContain("pf-reached");
+        expect(html).toContain("All 11 accounts");
+        expect(html).toMatch(/Better: <\/span>was 120 Mbps/);
+        expect(html).toMatch(/Worse: <\/span>was 900 Mbps/);
+        expect(html.match(/Each account/g)).toHaveLength(1);
+        expect(html).toContain("<small>x1</small>");
+        const means = html.indexOf("What this means for you");
+        expect(means).toBeGreaterThan(html.indexOf("Every measured part"));
+        expect(means).toBeLessThan(html.indexOf("Speed check results"));
+        expect(html).toContain("Needs 25 Mbps, you have 94 Mbps");
+    });
+    it("shows the usual bar and no list for a single account", () => {
+        const report: SpeedReport = {
+            summary: "",
+            finished_at: "",
+            seconds: 60,
+            notes: [],
+            stages: [
+                {
+                    id: "telegram_upload",
+                    label: "Server to Telegram",
+                    value: 20,
+                    result: "20 Mbps",
+                    verdict: "slow",
+                    target: "40 Mbps or more",
+                    detail: "",
+                    advice: "Add a second bot",
+                    link: "",
+                    speeds: [
+                        { label: "One account", value: 20, result: "20 Mbps" },
+                    ],
+                    accounts: [{ label: "Account 1 (bot)", result: "20 Mbps" }],
+                },
+            ],
+        };
+        const html = renderToStaticMarkup(<SpeedCheckReport report={report} />);
+        expect(html).toMatch(/pf-reached.*?width:50%/);
+        expect(html).not.toContain("pf-speeds");
+        expect(html).not.toContain("Each account");
+        expect(html).not.toContain("What this means for you");
+    });
+    it("sends the numbers of a visitor only as parameters", async () => {
+        const urls: string[] = [];
+        vi.stubGlobal("fetch", async (url: string) => {
+            urls.push(url);
+            return Response.json({ phase: "idle" });
+        });
+        const { signal } = new AbortController();
+        await speedCheckApi.state(signal);
+        await speedCheckApi.state(signal, { answer_ms: 5, upload_mbps: 1.5 });
+        expect(urls).toEqual([
+            "/api/v1/speedcheck",
+            "/api/v1/speedcheck?answer_ms=5&upload_mbps=1.5",
+        ]);
+    });
+    it("says how old a shared result is", () => {
+        const minute = 60_000;
+        expect(measuredAgo(minute - 1)).toBe("Server measured just now");
+        expect(measuredAgo(minute)).toBe("Server measured 1 minute ago");
+        expect(measuredAgo(90 * minute)).toBe("Server measured 1 hour ago");
+        expect(measuredAgo(72 * 60 * minute)).toBe(
+            "Server measured 3 days ago",
+        );
+    });
+    it("groups the parts and shows how much of a good value each reached", () => {
+        const stage = (id: string, value: number | null, target: string) => ({
+            id,
+            label: id,
+            value,
+            result: "",
+            verdict: "good" as const,
+            target,
+            detail: "",
+            advice: "",
+            link: "",
+        });
+        expect(
+            groupStages([
+                stage("disk_write", 1, "80 MiB/s or more"),
+                stage("browser_answer", 1, "100 ms or less"),
+                stage("a_new_part", 1, "1 ms or less"),
+            ]).map(({ title, stages }) => [title, stages.length]),
+        ).toEqual([
+            ["Your connection", 1],
+            ["Server", 2],
+        ]);
+        expect(reachedShare(stage("a", 20, "80 MiB/s or more"))).toBe(0.25);
+        expect(reachedShare(stage("a", 900, "1,500 ms or less"))).toBe(1);
+        expect(reachedShare(stage("a", 40, "10 ms or less"))).toBe(0.25);
+        expect(reachedShare(stage("a", null, "10 ms or less"))).toBeNull();
     });
 });

@@ -146,7 +146,7 @@ def expect(response: Response, status: int = 200) -> Response:
     ("path", "limit"),
     [
         ("/healthz", 0),
-        ("/api/v1/nodes?limit=200", 1),
+        ("/api/v1/nodes?limit=200", 0),  # Opened before, and nothing changed.
         ("/api/v1/recent", 1),
         ("/api/v1/status", 0),
         ("/api/v1/transfers/history", 2),
@@ -163,6 +163,16 @@ def test_page_requests_stay_within_their_database_budget(
     drive.assert_within(limit, lambda: expect(drive.client.get(path)))
 
 
+def test_a_folder_after_a_change_needs_one_command(drive: Drive) -> None:
+    def listing() -> Response:
+        return expect(drive.client.get("/api/v1/nodes?limit=200"))
+
+    drive.file("notes.txt")
+    listing()
+    drive.file("new.txt")
+    drive.assert_within(1, listing)
+
+
 def test_changes_stay_within_their_database_budget(drive: Drive) -> None:
     item, other = drive.file("notes.txt"), drive.file("other.txt")
     folder = drive.folder("Papers")
@@ -175,6 +185,7 @@ def test_changes_stay_within_their_database_budget(drive: Drive) -> None:
     drive.assert_within(4, post("folders", {"path": "/", "name": "Pictures"}))
     drive.assert_within(5, post("nodes/rename", {"path": item, "name": "new.txt"}))
     drive.assert_within(7, post("nodes/move", {"paths": [item], "destination": folder}))
+    drive.assert_within(9, post("nodes/copy", {"paths": [item], "destination": "/"}))
     moved = folder + item
     drive.assert_within(4, post("nodes/bulk", {"paths": [moved], "action": "trash"}))
     drive.assert_within(7, post("nodes/bulk", {"paths": [moved], "action": "restore"}))

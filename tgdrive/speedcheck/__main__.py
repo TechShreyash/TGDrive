@@ -23,9 +23,9 @@ POLL_SECONDS = 1.0
 # The app ends a check after about two minutes; this only ends a dead wait.
 LONGEST_SECONDS = 300.0
 NOTICE = (
-    "This takes up to two minutes. It sends up to {size} MiB of random data to your "
-    "storage channel, reads it back and removes it. TGDrive stays usable, but "
-    "transfers can be slower during the check."
+    "This takes up to two minutes. It sends up to 24 MiB of random data to Telegram, "
+    "reads it back and removes it. TGDrive stays usable, but transfers can be slower "
+    "during the check."
 )
 
 
@@ -128,7 +128,7 @@ def parse(arguments: list[str] | None = None) -> argparse.Namespace:
 def main(arguments: list[str] | None = None) -> int:
     options = parse(arguments)
     if not options.no_telegram:
-        print(NOTICE.format(size=6 if options.small else 24), file=sys.stderr)
+        print(NOTICE, file=sys.stderr)
     try:
         with local_token(options.data_dir) as token:
             report = follow(

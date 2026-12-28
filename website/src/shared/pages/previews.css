@@ -253,12 +253,6 @@
     font-size: 12px;
     font-variant-numeric: tabular-nums;
 }
-.pdf-page-count {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
 .pdf-toolbar .inline-actions {
     flex-wrap: nowrap;
     gap: 3px;
@@ -995,8 +989,7 @@
     scrollbar-color: light-dark(#b4bcc6, #4a4f57) transparent;
 }
 
-.pdf-page,
-.reader-page {
+.pdf-page {
     border-radius: 4px;
     box-shadow:
         0 18px 44px -18px light-dark(#141a2366, #000c),

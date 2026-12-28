@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Button, Paper, Switch, TextInput } from "@mantine/core";
-import { Check, Copy, ExternalLink, KeyRound, Laptop, X } from "lucide-react";
+import { Button, TextInput } from "@mantine/core";
+import {
+    Check,
+    Copy,
+    ExternalLink,
+    KeyRound,
+    Laptop,
+    Plug,
+    X,
+} from "lucide-react";
 import {
     api,
     errorMessage,
@@ -10,8 +18,7 @@ import {
 import { copyText } from "../../shared/clipboard";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
 import { formatDate, formatTimestamp } from "../../shared/types";
-import "./BotModeSettings.css";
-import "./WebDavSettings.css";
+import { SettingRow, SettingsCard, SettingSwitch } from "./SettingsCard";
 
 const GUIDE =
     "https://github.com/TechShreyash/TGDrive/blob/main/docs/guides/webdav.md";
@@ -32,8 +39,17 @@ export function passwordDetails(password: AppPassword) {
     ].join(" · ");
 }
 
-export function CopyField({ label, value }: { label: string; value: string }) {
-    const id = useId();
+function CopyValue({
+    id,
+    label,
+    value,
+    disabled,
+}: {
+    id: string;
+    label: string;
+    value: string;
+    disabled?: boolean;
+}) {
     const field = useRef<HTMLInputElement>(null);
     const [state, setState] = useState<"" | "copied" | "failed">("");
     const copy = async () => {
@@ -45,13 +61,13 @@ export function CopyField({ label, value }: { label: string; value: string }) {
         field.current?.select();
     };
     return (
-        <div className="webdav-field">
-            <label htmlFor={id}>{label}</label>
-            <div>
+        <>
+            <div className="webdav-value">
                 <input
                     ref={field}
                     id={id}
                     readOnly
+                    disabled={disabled}
                     value={value}
                     onFocus={(event) => event.target.select()}
                 />
@@ -59,6 +75,7 @@ export function CopyField({ label, value }: { label: string; value: string }) {
                     type="button"
                     className="icon-button"
                     aria-label={`Copy ${label.toLowerCase()}`}
+                    disabled={disabled}
                     onClick={() => void copy()}
                 >
                     {state === "copied" ? (
@@ -75,17 +92,39 @@ export function CopyField({ label, value }: { label: string; value: string }) {
                       ? "Could not copy. The text is selected, so you can copy it yourself."
                       : ""}
             </span>
+        </>
+    );
+}
+
+export function CopyField({ label, value }: { label: string; value: string }) {
+    const id = useId();
+    return (
+        <div className="webdav-field">
+            <label htmlFor={id}>{label}</label>
+            <CopyValue id={id} label={label} value={value} />
         </div>
     );
 }
 
-/** What a program asks for when it connects. */
-function Connection() {
+function CopyRow({
+    label,
+    value,
+    disabled,
+}: {
+    label: string;
+    value: string;
+    disabled: boolean;
+}) {
+    const id = useId();
     return (
-        <>
-            <CopyField label="Address" value={webDavAddress()} />
-            <CopyField label="User name" value={WEBDAV_USER} />
-        </>
+        <SettingRow label={label} labelFor={id} wide>
+            <CopyValue
+                id={id}
+                label={label}
+                value={value}
+                disabled={disabled}
+            />
+        </SettingRow>
     );
 }
 
@@ -100,18 +139,17 @@ export function AppPasswordList({
 }) {
     if (!passwords.length)
         return (
-            <p className="allowed-user-empty">
-                <strong>No app passwords yet.</strong> Create one for each
-                computer or program, so you can revoke it alone. Your website
-                password does not work here.
+            <p className="settings-empty">
+                <strong>No app passwords yet.</strong> Create one to connect.
+                Your website password does not work here.
             </p>
         );
     return (
-        <ul className="allowed-user-list">
+        <ul className="settings-list">
             {passwords.map((password) => (
                 <li key={password.id}>
                     <KeyRound size={18} aria-hidden="true" />
-                    <span className="allowed-user-name">
+                    <span className="settings-list-text">
                         <strong>{password.name}</strong>
                         <span>{passwordDetails(password)}</span>
                     </span>
@@ -148,6 +186,8 @@ export default function WebDavSettings({
     const [revoking, setRevoking] = useState<AppPassword | null>(null);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
+    /** Shows the result beside the control that was used. */
+    const [aboutPasswords, setAboutPasswords] = useState(false);
     const nameField = useRef<HTMLInputElement>(null);
 
     const load = useCallback(async (signal?: AbortSignal) => {
@@ -168,7 +208,12 @@ export default function WebDavSettings({
         return () => controller.abort();
     }, [load]);
 
-    const change = async (action: () => Promise<Settings>, done: string) => {
+    const change = async (
+        action: () => Promise<Settings>,
+        done: string,
+        passwords = true,
+    ) => {
+        setAboutPasswords(passwords);
         setBusy(true);
         setError("");
         setNotice("");
@@ -200,91 +245,116 @@ export default function WebDavSettings({
             return settings;
         }, "");
     };
-    const available = saved?.available && !demoMode;
+    // Visitors of a demo see every control, but only its owner can use them.
+    const locked = demoMode || saved?.available === false;
+    const disabled = busy || locked;
+    const feedback = (
+        <>
+            {!revoking && <ErrorNotice message={error} />}
+            {notice && (
+                <p className="settings-saved" role="status">
+                    {notice}
+                </p>
+            )}
+        </>
+    );
     return (
-        <Paper
-            component="section"
-            id="webdav"
-            className="settings-section preference-section"
-            aria-labelledby="webdav-heading"
-        >
-            <div className="preference-heading" data-hue="blue">
-                <Laptop size={18} aria-hidden="true" />
-                <div>
-                    <h2 id="webdav-heading">WebDAV</h2>
-                    <p className="settings-help">
-                        Open, copy and sync your files with rclone, Windows
-                        Explorer, macOS Finder or a Linux file manager.
+        <section id="webdav" className="settings-stack" aria-label="WebDAV">
+            <SettingsCard
+                title="WebDAV"
+                icon={Laptop}
+                description="Works with Windows Explorer, macOS Finder, Linux file managers and rclone."
+            >
+                {loading && !saved ? (
+                    <p role="status">
+                        <Spinner /> Loading WebDAV settings…
                     </p>
-                </div>
-            </div>
-            {loading && !saved ? (
-                <p role="status">
-                    <Spinner /> Loading WebDAV settings…
-                </p>
-            ) : !saved ? (
-                <Button
-                    variant="subtle"
-                    className="text-button"
-                    onClick={() => void load()}
+                ) : !saved ? (
+                    <Button
+                        variant="default"
+                        className="secondary-button"
+                        onClick={() => void load()}
+                    >
+                        Try Again
+                    </Button>
+                ) : (
+                    <SettingSwitch
+                        label="Allow WebDAV connections"
+                        description={
+                            locked
+                                ? "Only the owner of this demo can connect."
+                                : saved.enabled
+                                  ? "Programs can connect with an app password."
+                                  : "Turn this on to get an address for your programs."
+                        }
+                        checked={saved.enabled}
+                        disabled={disabled}
+                        onChange={(enabled) =>
+                            void change(
+                                () => api.saveWebDavSettings(enabled),
+                                enabled
+                                    ? "WebDAV is on."
+                                    : "WebDAV is off. Connected programs lost access.",
+                                false,
+                            )
+                        }
+                    />
+                )}
+                {!aboutPasswords && feedback}
+            </SettingsCard>
+            {saved && (saved.enabled || locked) && (
+                <SettingsCard
+                    title="Connection"
+                    icon={Plug}
+                    description="Enter these in the program that you connect."
+                    link={
+                        <a
+                            className="settings-link"
+                            href={GUIDE}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            How to connect{" "}
+                            <ExternalLink size={14} aria-hidden="true" />
+                        </a>
+                    }
                 >
-                    Try Again
-                </Button>
-            ) : !available ? (
-                <p className="settings-help">
-                    WebDAV is not available in the public demo.
-                </p>
-            ) : (
-                <>
-                    <div className="bot-upload-encrypt">
-                        <Switch
-                            label="Allow WebDAV connections"
-                            onLabel="ON"
-                            offLabel="OFF"
-                            checked={saved.enabled}
-                            disabled={busy}
-                            onChange={(event) => {
-                                const enabled = event.currentTarget.checked;
-                                void change(
-                                    () => api.saveWebDavSettings(enabled),
-                                    enabled
-                                        ? "WebDAV is on."
-                                        : "WebDAV is off. Connected programs lost access.",
-                                );
-                            }}
-                        />
-                    </div>
-                    {saved.enabled && (
-                        <div className="webdav-connection">
-                            <Connection />
-                            {window.location.protocol === "http:" && (
-                                <p className="settings-help">
-                                    This address is not encrypted. Others on the
-                                    network can read the app password and your
-                                    files. Use HTTPS outside your home network.
-                                </p>
-                            )}
-                            <a
-                                className="inline-link"
-                                href={GUIDE}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                            >
-                                How to connect <ExternalLink size={14} />
-                            </a>
-                        </div>
+                    <CopyRow
+                        label="Address"
+                        value={webDavAddress()}
+                        disabled={locked}
+                    />
+                    <CopyRow
+                        label="User name"
+                        value={WEBDAV_USER}
+                        disabled={locked}
+                    />
+                    {!locked && window.location.protocol === "http:" && (
+                        <p className="settings-warning">
+                            This address is not encrypted. Others on the network
+                            can read the app password and your files. Use HTTPS
+                            outside your home network.
+                        </p>
                     )}
-                    {(saved.enabled || saved.passwords.length > 0) && (
-                        <>
-                            <h3 className="webdav-passwords-heading">
-                                App passwords
-                            </h3>
-                            {!saved.enabled && (
-                                <p className="settings-help">
-                                    These passwords work again when you turn
-                                    WebDAV on.
-                                </p>
-                            )}
+                </SettingsCard>
+            )}
+            {saved &&
+                (saved.enabled || locked || saved.passwords.length > 0) && (
+                    <SettingsCard
+                        title="App passwords"
+                        icon={KeyRound}
+                        description={
+                            saved.enabled || locked
+                                ? "One for each computer or program, so you can revoke it alone."
+                                : "These work again when you turn WebDAV on."
+                        }
+                    >
+                        {locked ? (
+                            <p className="settings-empty">
+                                The owner’s app passwords are hidden in the
+                                public demo.
+                            </p>
+                        ) : (
                             <AppPasswordList
                                 passwords={saved.passwords}
                                 disabled={busy}
@@ -294,63 +364,68 @@ export default function WebDavSettings({
                                     setRevoking(password);
                                 }}
                             />
-                        </>
-                    )}
-                    {saved.enabled && (
-                        <form
-                            className="allowed-user-form"
-                            aria-label="Create an app password"
-                            noValidate
-                            onSubmit={(event) => {
-                                event.preventDefault();
-                                if (!busy) create();
-                            }}
-                        >
-                            <TextInput
-                                ref={nameField}
-                                label="Name"
-                                placeholder="Laptop"
-                                autoComplete="off"
-                                maxLength={64}
-                                value={name}
-                                // Disabling a focused field would drop its focus.
-                                readOnly={busy}
-                                error={
-                                    nameError && (
-                                        <span role="alert">{nameError}</span>
-                                    )
-                                }
-                                onChange={(event) => {
-                                    setName(event.currentTarget.value);
-                                    setNameError("");
-                                    setNotice("");
+                        )}
+                        {(saved.enabled || locked) && (
+                            <form
+                                className="settings-form"
+                                aria-label="Create an app password"
+                                noValidate
+                                onSubmit={(event) => {
+                                    event.preventDefault();
+                                    if (!disabled) create();
                                 }}
-                            />
-                            <Switch
-                                className="webdav-read-only"
-                                label="Read-only"
-                                description="Can open and copy files, but not change them."
-                                checked={readOnly}
-                                disabled={busy}
-                                onChange={(event) =>
-                                    setReadOnly(event.currentTarget.checked)
-                                }
-                            />
-                            <div className="upload-settings-actions">
-                                <Button
-                                    type="submit"
-                                    className="secondary-button"
-                                    disabled={busy}
+                            >
+                                <SettingRow
+                                    label="Name"
+                                    labelFor="webdav-password-name"
+                                    description="The computer or program that will use it."
                                 >
-                                    Create app password
-                                </Button>
-                            </div>
-                        </form>
-                    )}
-                </>
-            )}
-            {!revoking && <ErrorNotice message={error} />}
-            {notice && <p role="status">{notice}</p>}
+                                    <TextInput
+                                        ref={nameField}
+                                        id="webdav-password-name"
+                                        placeholder="Laptop"
+                                        autoComplete="off"
+                                        maxLength={64}
+                                        value={name}
+                                        // Disabling a focused field would drop its focus.
+                                        readOnly={busy}
+                                        disabled={locked}
+                                        error={
+                                            nameError && (
+                                                <span role="alert">
+                                                    {nameError}
+                                                </span>
+                                            )
+                                        }
+                                        onChange={(event) => {
+                                            setName(event.currentTarget.value);
+                                            setNameError("");
+                                            setNotice("");
+                                        }}
+                                    />
+                                </SettingRow>
+                                <SettingSwitch
+                                    label="Read-only"
+                                    description="Can open and copy files, but not change them."
+                                    checked={readOnly}
+                                    disabled={disabled}
+                                    onChange={setReadOnly}
+                                />
+                                <div className="settings-form-actions">
+                                    <Button
+                                        type="submit"
+                                        variant="default"
+                                        className="secondary-button"
+                                        disabled={disabled}
+                                    >
+                                        Create app password
+                                    </Button>
+                                </div>
+                            </form>
+                        )}
+                        {aboutPasswords && feedback}
+                    </SettingsCard>
+                )}
             {created && (
                 <Modal
                     title="Copy your app password"
@@ -363,7 +438,8 @@ export default function WebDavSettings({
                         shows the password only once. If you lose it, revoke it
                         and create another.
                     </p>
-                    <Connection />
+                    <CopyField label="Address" value={webDavAddress()} />
+                    <CopyField label="User name" value={WEBDAV_USER} />
                     <CopyField label="App password" value={created.password} />
                     <div className="dialog-actions">
                         <button
@@ -423,6 +499,6 @@ export default function WebDavSettings({
                     </div>
                 </Modal>
             )}
-        </Paper>
+        </section>
     );
 }

@@ -256,3 +256,26 @@ def test_browser_workflow_patterns_match_tracked_files() -> None:
         if "*" not in target and not (root / target).is_file()
     ]
     assert missing_targets == []
+
+
+def test_every_browser_test_is_chosen_for_some_source_file() -> None:
+    root = Path(__file__).resolve().parents[2]
+    folders = ("website/src", "website/scripts", "tgdrive")
+    sources = [
+        path.relative_to(root).as_posix()
+        for folder in folders
+        for path in (root / folder).rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    ]
+    chosen = subprocess.run(
+        ["bash", "scripts/browser-workflow-tests.sh"],  # noqa: S607 - standard shell
+        cwd=root,
+        input="".join(path + "\0" for path in sources).encode(),
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+    tests = {
+        path.relative_to(root).as_posix()
+        for path in (root / "tests/browser").glob("test_*.py")
+    }
+    assert set(chosen.split("\0")) - {""} == tests

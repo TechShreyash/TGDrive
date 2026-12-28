@@ -349,6 +349,8 @@ export default function AdvancedVideo({
     const waitingForVideo = useRef(true);
     waitingForVideo.current = state.phase !== "ready";
     const [visible, setVisible] = useState(!document.hidden);
+    /** Whether the player shows its picture above the seek bar. */
+    const [atTimeline, setAtTimeline] = useState(false);
     const [statusSurface, setStatusSurface] = useState<ShadowRoot | null>(null);
     useEffect(() => {
         const update = () => setVisible(!document.hidden);
@@ -1242,6 +1244,7 @@ export default function AdvancedVideo({
                 }
                 data-phase={state.phase}
                 data-hidden={!visible}
+                data-behind-picture={atTimeline}
                 data-error={Boolean(playbackError)}
             >
                 <div className="advanced-state-content">
@@ -1510,6 +1513,12 @@ export default function AdvancedVideo({
                 ref={host}
                 className="advanced-player-host"
                 aria-busy={state.phase !== "ready" && !playbackError}
+                onPointerMove={(event) =>
+                    setAtTimeline(
+                        MoviPlayerAdapter.isTimelineEvent(event.nativeEvent),
+                    )
+                }
+                onPointerLeave={() => setAtTimeline(false)}
             />
             {statusSurface ? createPortal(overlays, statusSurface) : overlays}
             {diagnosticsText && (

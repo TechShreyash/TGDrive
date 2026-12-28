@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import re
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +25,7 @@ from tgdrive.core.encryption import crypt
 from tgdrive.recovery.mongo_backup import COLLECTIONS
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.client_pool import ClientPool
+from tgdrive.transfers import copies
 from tgdrive.transfers.manager import TransferManager
 from tgdrive.transfers.remote import RemoteClient
 from tgdrive.transfers.tasks import TransferRegistry
@@ -121,6 +124,10 @@ class Drive:
     def move(self, source: str, target: str, **headers: str) -> Response:
         address = "https://testserver/dav/" + quote(target)
         return self.call("MOVE", source, headers={"Destination": address, **headers})
+
+    def copy(self, source: str, target: str, **headers: str) -> Response:
+        address = "https://testserver/dav/" + quote(target)
+        return self.call("COPY", source, headers={"Destination": address, **headers})
 
     def run[T](self, action: Callable[[], Any]) -> Any:
         assert self.client.portal is not None
@@ -317,16 +324,15 @@ def test_plain_http_works_where_the_website_allows_it(dav: Drive) -> None:
 
 
 @pytest.mark.parametrize("options", [{"demo_mode": True}])
-def test_a_demo_never_offers_webdav(drive: Drive) -> None:
+def test_a_demo_visitor_never_gets_webdav(drive: Drive) -> None:
     assert drive.client.get(SETTINGS).json() == {
         "available": False,
         "enabled": False,
         "passwords": [],
     }
-    drive.runtime.mongo.db.webdav.insert_one(
-        {"_id": "settings", "kind": "settings", "enabled": True}
-    )
     assert drive.client.patch(SETTINGS, json={"enabled": True}).status_code == 403
+    created = drive.client.post(SETTINGS + "/passwords", json={"name": "Visitor"})
+    assert created.status_code == 403
     assert drive.client.request("PROPFIND", "/dav/").status_code == 404
 
 
@@ -349,7 +355,7 @@ def test_read_only_passwords_cannot_change_anything(dav: Drive) -> None:
     options = dav.call("OPTIONS", password=password)
     assert options.headers["DAV"] == "1"
     assert "PUT" not in options.headers["Allow"]
-    for method in ("PUT", "DELETE", "MKCOL", "MOVE", "LOCK", "PROPPATCH", "UNLOCK"):
+    for method in ("PUT", "DELETE", "MKCOL", "MOVE", "COPY", "LOCK", "PROPPATCH"):
         target = {"Destination": "/dav/Other"}
         answer = dav.call(
             method, "Photos", password=password, headers=target, content=b"x"
@@ -361,9 +367,8 @@ def test_read_only_passwords_cannot_change_anything(dav: Drive) -> None:
 def test_methods_that_clients_ask_for(dav: Drive) -> None:
     options = dav.call("OPTIONS")
     assert options.status_code == 200 and options.headers["DAV"] == "1, 2"
-    assert {"PROPFIND", "PUT", "MOVE"} <= set(options.headers["Allow"].split(", "))
-    assert "COPY" not in options.headers["Allow"]
-    assert dav.call("COPY", "a").status_code == 501
+    allowed = set(options.headers["Allow"].split(", "))
+    assert {"PROPFIND", "PUT", "MOVE", "COPY"} <= allowed
     assert dav.call("POST", "a").status_code == 405
 
 
@@ -534,7 +539,9 @@ def test_an_upload_is_complete_for_the_client_before_telegram_has_it(
             dav.call("GET", "report.bin", headers={"If-None-Match": tag}).status_code
             == 304
         )
-        for condition, status in ((tag, 206), ('"other"', 200)):
+        # Another version can have the same date, so a date does not continue a file.
+        date = whole.headers["Last-Modified"]
+        for condition, status in ((tag, 206), ('"other"', 200), (date, 200)):
             headers = {"Range": "bytes=0-9", "If-Range": condition}
             answer = dav.call("GET", "report.bin", headers=headers)
             assert answer.status_code == status
@@ -658,12 +665,10 @@ def test_an_interrupted_upload_leaves_nothing(dav: Drive) -> None:
     assert dav.size("a.txt") == 3
 
 
-def test_the_size_must_be_known_and_true(dav: Drive) -> None:
+def test_an_announced_size_must_be_true(dav: Drive) -> None:
     def chunked(*parts: bytes) -> Iterator[bytes]:
         yield from parts
 
-    answer = dav.call("PUT", "a.bin", content=chunked(b"abc"))
-    assert answer.status_code == 411 and "Content-Length" in answer.text
     # Finder on macOS names the size in this header.
     size = {"X-Expected-Entity-Length": "6"}
     assert (
@@ -719,6 +724,320 @@ def test_conditions_protect_a_file_that_changed(dav: Drive) -> None:
     current = {"If-Match": tag}
     assert dav.call("PUT", "a.txt", headers=current, content=b"2").status_code == 204
     dav.finish()
+
+
+# --------------------------------------------- what rclone and others compare
+
+OC = "{http://owncloud.org/ns}"
+MARCH = "Fri, 13 Mar 2020 12:00:00 GMT"
+MARCH_SECONDS = "1584100800"
+
+
+def date(dav: Drive, path: str) -> str:
+    [item] = dav.list(path, "0")
+    assert (
+        dav.call("HEAD", path).headers["Last-Modified"]
+        == item.props[D + "getlastmodified"]
+    )
+    return item.props[D + "getlastmodified"]
+
+
+def set_property(dav: Drive, path: str, inner: str) -> Item:
+    body = (
+        '<D:propertyupdate xmlns:D="DAV:" xmlns:Z="urn:schemas-microsoft-com:" '
+        'xmlns:oc="http://owncloud.org/ns">'
+        f"<D:set><D:prop>{inner}</D:prop></D:set></D:propertyupdate>"
+    )
+    [item] = items(dav.call("PROPPATCH", path, content=body))
+    return item
+
+
+def checksums(dav: Drive, path: str = "", depth: str = "0") -> list[str | None]:
+    """The answers to the question that rclone asks."""
+    body = (
+        '<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop>'
+        "<d:getlastmodified/><oc:checksums/><oc:permissions/></d:prop></d:propfind>"
+    )
+    answer = dav.call("PROPFIND", path, headers={"Depth": depth}, content=body)
+    assert answer.status_code == 207
+    root = ElementTree.fromstring(answer.content)  # noqa: S314
+    return [
+        row.findtext(f"{D}propstat/{D}prop/{OC}checksums/{OC}checksum")
+        for row in root.iter(D + "response")
+    ]
+
+
+def expected_checksums(content: bytes) -> str:
+    md5 = hashlib.md5(content, usedforsecurity=False).hexdigest()
+    sha1 = hashlib.sha1(content, usedforsecurity=False).hexdigest()
+    return f"MD5:{md5} SHA1:{sha1}"
+
+
+def test_files_keep_the_date_from_the_computer(dav: Drive) -> None:
+    dav.hold()
+    sent = {"X-OC-Mtime": MARCH_SECONDS}
+    created = dav.call("PUT", "a.txt", headers=sent, content=b"abc")
+    assert created.headers["X-OC-Mtime"] == "accepted"
+    assert date(dav, "a.txt") == MARCH
+    dav.finish()
+    assert date(dav, "a.txt") == MARCH
+    [row] = dav.contents()
+    assert row["modified_at"] == "2020-03-13T12:00:00Z"
+    assert row["upload_date"] > "2026"  # My Files still sorts by this one.
+
+    dav.call("MKCOL", "Docs")
+    assert dav.move("a.txt", "Docs/b.txt").status_code == 201
+    assert date(dav, "Docs/b.txt") == MARCH
+    same = {"If-Modified-Since": MARCH}
+    assert dav.call("GET", "Docs/b.txt", headers=same).status_code == 304
+    # An older file can replace a newer one, so only the exact date counts.
+    later = {"If-Modified-Since": "Sat, 14 Mar 2020 12:00:00 GMT"}
+    assert dav.call("GET", "Docs/b.txt", headers=later).status_code == 200
+
+
+def test_a_file_without_a_date_keeps_the_first_one_that_clients_saw(
+    dav: Drive,
+) -> None:
+    dav.hold()
+    answer = dav.call("PUT", "a.txt", content=b"abc")
+    assert "X-OC-Mtime" not in answer.headers
+    before = date(dav, "a.txt")
+    [record] = [r for r in dav.runtime.transfers.registry.list() if not r.terminal]
+    assert record.context["modified_at"]
+    record.created_at -= 100  # As if Telegram took long.
+    dav.finish()
+    assert date(dav, "a.txt") == before
+
+
+@pytest.mark.parametrize(
+    "value", ["-1", "nan", "inf", "1e400", "4102444800", "9" * 60, "soon", "", "0x1"]
+)
+def test_dates_that_cannot_be_true_are_ignored(dav: Drive, value: str) -> None:
+    for name, content in (("a.txt", b"abc"), ("empty.txt", b"")):
+        sent = {"X-OC-Mtime": value}
+        answer = dav.call("PUT", name, headers=sent, content=content)
+        assert answer.status_code == 201 and "X-OC-Mtime" not in answer.headers
+        assert re.search("20[2-9][0-9]", date(dav, name))
+    dav.finish()
+    before = date(dav, "a.txt")
+    refused = set_property(dav, "a.txt", f"<D:lastmodified>{value}</D:lastmodified>")
+    assert refused.missing == [f"403 {D}lastmodified"]
+    windows = "{urn:schemas-microsoft-com:}Win32LastModifiedTime"
+    patch = f"<Z:Win32LastModifiedTime>{value}</Z:Win32LastModifiedTime>"
+    assert set_property(dav, "a.txt", patch).props == {windows: ""}
+    assert date(dav, "a.txt") == before
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        f"<D:lastmodified>{MARCH_SECONDS}</D:lastmodified>",  # rclone
+        f"<D:lastmodified>{MARCH_SECONDS}</D:lastmodified><oc:checksums>"
+        "<oc:checksum>SHA1:1234</oc:checksum></oc:checksums>",
+        f"<D:getlastmodified>{MARCH}</D:getlastmodified>",
+        f"<Z:Win32LastModifiedTime>{MARCH}</Z:Win32LastModifiedTime>"
+        "<Z:Win32FileAttributes>00000020</Z:Win32FileAttributes>",
+        "<D:getlastmodified>2020-03-13T14:00:00+02:00</D:getlastmodified>",
+    ],
+)
+def test_clients_change_only_the_date(dav: Drive, patch: str) -> None:
+    dav.call("PUT", "empty.txt", content=b"")
+    dav.call("PUT", "stored.txt", content=b"abc")
+    dav.finish()
+    dav.hold()
+    dav.call("PUT", "coming.txt", content=b"abc")
+    [known] = checksums(dav, "stored.txt")
+    for name in ("empty.txt", "stored.txt", "coming.txt"):
+        assert set_property(dav, name, patch).missing == []
+        assert date(dav, name) == MARCH
+    dav.finish()
+    assert date(dav, "coming.txt") == MARCH
+    assert len(dav.ledger.requests) == 2  # Nothing was sent to Telegram again.
+    assert checksums(dav, "stored.txt") == [known]
+    assert dav.trash() == []
+
+    async def after_restart() -> list[str]:
+        files = EmptyFiles(lambda: dav.runtime.mongo)
+        await files.load()
+        return [file.modified_at for file in files.inside("root")]
+
+    assert dav.run(after_restart) == ["2020-03-13T12:00:00Z"]
+
+
+def test_a_change_with_an_unknown_property_changes_nothing(dav: Drive) -> None:
+    dav.call("PUT", "a.txt", content=b"abc")
+    dav.call("MKCOL", "Docs")
+    dav.finish()
+    before = date(dav, "a.txt")
+    time = f"<D:lastmodified>{MARCH_SECONDS}</D:lastmodified>"
+    mixed = set_property(dav, "a.txt", time + "<oc:favorite>1</oc:favorite>")
+    assert mixed.missing == [f"403 {OC}favorite", f"424 {D}lastmodified"]
+    assert date(dav, "a.txt") == before
+    assert set_property(dav, "Docs", time).missing == [f"403 {D}lastmodified"]
+
+
+def test_checksums_belong_to_the_content(dav: Drive) -> None:
+    large = b"0123456789abcdef" * (CHUNK_SIZE // 16) + b"the rest"
+    dav.hold()
+    dav.call("PUT", "empty.txt", content=b"")
+    dav.call("PUT", "large.bin", content=large)
+    dav.store.add_file("/", "older.txt", 900, 5)
+    wanted = [expected_checksums(b""), expected_checksums(large), None]
+    for _ in ("on its way", "stored"):
+        # Folders first, then by name; what is not stored comes last.
+        assert checksums(dav, depth="1").count(None) == 2
+        for name, value in zip(
+            ("empty.txt", "large.bin", "older.txt"), wanted, strict=True
+        ):
+            assert checksums(dav, name) == [value]
+        dav.finish()
+    assert OC + "checksums" not in dav.list("large.bin", "0")[0].props
+    # The website's listings do not carry them.
+    assert all("checksums" not in row for row in dav.contents())
+
+
+def test_a_damaged_upload_is_refused(dav: Drive) -> None:
+    dav.call("PUT", "a.txt", content=b"old")
+    dav.finish()
+    wrong = hashlib.sha1(b"other", usedforsecurity=False).hexdigest()
+    for header in (f"SHA1:{wrong}", "MD5:" + "0" * 32):
+        answer = dav.call(
+            "PUT", "a.txt", headers={"OC-Checksum": header}, content=b"new"
+        )
+        assert answer.status_code == 400 and "damaged" in answer.text
+    assert staged(dav) == [] and dav.call("GET", "a.txt").content == b"old"
+    right = hashlib.sha1(b"new", usedforsecurity=False).hexdigest().upper()
+    for header in (f"SHA1:{right}", "ADLER32:00000000"):
+        answer = dav.call(
+            "PUT", "a.txt", headers={"OC-Checksum": header}, content=b"new"
+        )
+        assert answer.status_code == 204
+        dav.finish()
+
+
+@pytest.mark.parametrize(
+    "size", [0, 1, CHUNK_SIZE - 1, CHUNK_SIZE, CHUNK_SIZE + 1, 9 * CHUNK_SIZE + 5]
+)
+def test_programs_can_send_a_file_without_knowing_its_size(
+    dav: Drive, size: int
+) -> None:
+    content = (b"0123456789abcdef" * (size // 16 + 1))[:size]
+
+    def blocks() -> Iterator[bytes]:
+        for start in range(0, size, 100_000):
+            yield content[start : start + 100_000]
+
+    sent = {"X-OC-Mtime": MARCH_SECONDS}
+    created = dav.call("PUT", "stream.bin", headers=sent, content=blocks())
+    assert created.status_code == 201
+    dav.finish()
+    assert dav.size("stream.bin") == size and date(dav, "stream.bin") == MARCH
+    assert dav.call("GET", "stream.bin").content == content
+    assert checksums(dav, "stream.bin") == [expected_checksums(content)]
+    assert staged(dav) == []
+
+
+@pytest.mark.parametrize("options", [{"max_file_size": 10}])
+def test_a_file_of_unknown_size_ends_at_the_limit(dav: Drive) -> None:
+    assert dav.call("PUT", "a.bin", content=iter([b"x" * 10])).status_code == 201
+    answer = dav.call("PUT", "b.bin", content=iter([b"x" * 6, b"x" * 5]))
+    assert answer.status_code == 413
+    dav.finish()
+    assert dav.stored() == {"a.bin": 10} and staged(dav) == []
+
+
+@pytest.mark.parametrize("options", [{"staging_budget_bytes": 2 * CHUNK_SIZE}])
+def test_a_file_of_unknown_size_never_takes_more_than_the_upload_space(
+    dav: Drive,
+) -> None:
+    fits = b"x" * CHUNK_SIZE
+    dav.hold()
+    assert dav.call("PUT", "a.bin", content=iter([fits])).status_code == 201
+    answer = dav.call("PUT", "b.bin", content=iter([fits, b"x"]))
+    assert answer.status_code == 507  # Half of the space is in use.
+    dav.finish()
+    assert dav.names() == ["a.bin"] and staged(dav) == []
+    assert dav.call("PUT", "b.bin", content=iter([fits, b"x"])).status_code == 201
+    dav.finish()
+
+
+@pytest.mark.parametrize("full", ["queue", "space"])
+def test_uploads_wait_until_telegram_has_the_earlier_ones(
+    dav: Drive, monkeypatch, full: str
+) -> None:
+    dav.hold()
+    dav.call("PUT", "a.txt", content=b"abc")
+    manager = dav.runtime.transfers
+    if full == "queue":
+        monkeypatch.setattr(manager.registry, "_max_entries", 1)
+    else:
+        monkeypatch.setattr(dav.runtime.transfers.settings, "staging_budget_bytes", 4)
+    monkeypatch.setattr(writing, "ROOM_WAIT_SECONDS", 0.0)
+    busy = dav.call("PUT", "b.txt", content=b"abc")
+    assert busy.status_code == (429 if full == "queue" else 503)
+    assert int(busy.headers["Retry-After"]) > 0
+
+    monkeypatch.setattr(writing, "ROOM_WAIT_SECONDS", 20.0)
+    waiting = asyncio.Event()
+    checked = writing.asyncio.sleep
+
+    async def sleep(seconds: float) -> None:
+        # The first look found no room. Telegram answers now.
+        if not waiting.is_set():
+            waiting.set()
+            dav.ledger.hold = False
+            dav.ledger.release.set()
+        await checked(min(seconds, 0.01))
+
+    monkeypatch.setattr(
+        writing, "asyncio", SimpleNamespace(**vars(asyncio) | {"sleep": sleep})
+    )
+    assert dav.call("PUT", "b.txt", content=b"abc").status_code == 201
+    assert waiting.is_set()
+    dav.finish()
+    assert dav.stored() == {"a.txt": 3, "b.txt": 3}
+
+
+def test_rclone_cannot_remove_a_file_whose_new_version_failed(dav: Drive) -> None:
+    dav.call("PUT", "a.txt", content=b"old")
+    dav.finish()
+    rclone = {"User-Agent": "rclone/v1.77.0"}
+    damaged = rclone | {"OC-Checksum": "MD5:" + "0" * 32}
+    # rclone deletes the name after a failed upload. The old file must stay.
+    assert dav.call("PUT", "a.txt", headers=damaged, content=b"n").status_code == 400
+    assert dav.call("DELETE", "a.txt", headers=rclone).status_code == 412
+    assert dav.call("GET", "a.txt").content == b"old" and dav.trash() == []
+    # That holds once, and not after an upload that worked.
+    dav.call("PUT", "a.txt", headers=damaged, content=b"n")
+    dav.call("PUT", "a.txt", headers=rclone, content=b"new")
+    dav.finish()
+    assert dav.call("DELETE", "a.txt", headers=rclone).status_code == 204
+    dav.call("PUT", "b.txt", headers=damaged, content=b"n")
+    assert dav.call("DELETE", "b.txt", headers=rclone).status_code == 404
+    # Other programs delete only what their user deletes.
+    dav.call("PUT", "c.txt", content=b"old")
+    dav.call("PUT", "c.txt", headers={"OC-Checksum": "MD5:0"}, content=b"n")
+    assert dav.call("DELETE", "c.txt").status_code == 204
+    dav.finish()
+
+
+def test_clients_see_the_size_of_the_drive_and_no_limit(dav: Drive) -> None:
+    dav.call("PUT", "a.txt", content=b"abc")
+    dav.call("MKCOL", "Docs")
+    dav.finish()
+    body = (
+        '<propfind xmlns="DAV:"><prop><quota-available-bytes/>'
+        "<quota-used-bytes/></prop></propfind>"
+    )
+    for folder in ("", "Docs"):
+        [item] = dav.list(folder, "0", body)
+        assert item.props == {
+            D + "quota-available-bytes": str(2**50),
+            D + "quota-used-bytes": "3",
+        }
+    assert dav.list("a.txt", "0", body)[0].props == {}
+    # Not in an answer to a client that did not ask for it.
+    assert D + "quota-used-bytes" not in dav.list("", "0")[0].props
 
 
 # ------------------------------------------------------------------- names
@@ -868,6 +1187,125 @@ def test_a_stored_file_can_replace_one_that_is_on_its_way(dav: Drive) -> None:
 
 
 # ------------------------------------------------------------- empty files
+
+
+# ------------------------------------------------------------------ copy
+
+
+def test_copying_a_file(dav: Drive) -> None:
+    dav.call("PUT", "a.txt", content=b"first")
+    dav.call("PUT", "b.txt", content=b"second one")
+    dav.call("MKCOL", "Docs")
+    dav.finish()
+    sent = len(dav.ledger.messages)
+    assert dav.copy("a.txt", "Docs/ä copy.txt").status_code == 201
+    assert dav.call("GET", "Docs/ä copy.txt").content == b"first"
+    assert dav.copy("a.txt", "b.txt", Overwrite="F").status_code == 412
+    assert dav.stored() == {"Docs": 0, "a.txt": 5, "b.txt": 10}
+    assert dav.copy("a.txt", "b.txt", Overwrite="T").status_code == 204
+    assert dav.call("GET", "b.txt").content == b"first"
+    assert dav.trash() == [("b.txt", 10)]
+    # A repeated request replaces the first copy with an equal one.
+    assert dav.copy("a.txt", "b.txt").status_code == 204
+    assert dav.stored() == {"Docs": 0, "a.txt": 5, "b.txt": 5}
+    assert len(dav.ledger.messages) == sent
+
+
+def test_copies_keep_the_date_and_the_checksums(dav: Drive) -> None:
+    dav.call("MKCOL", "A")
+    sent = {"X-OC-Mtime": MARCH_SECONDS}
+    for name, content in (("full.txt", b"text"), ("empty.txt", b"")):
+        dav.call("PUT", f"A/{name}", headers=sent, content=content)
+    dav.finish()
+    assert dav.copy("A", "B").status_code == 201
+    assert dav.copy("A/full.txt", "full.txt").status_code == 201
+    assert dav.copy("A/empty.txt", "empty.txt").status_code == 201
+    for path in ("B/full.txt", "B/empty.txt", "full.txt", "empty.txt"):
+        content = b"text" if "full" in path else b""
+        assert date(dav, path) == MARCH
+        assert checksums(dav, path) == [expected_checksums(content)]
+
+
+def test_copies_that_are_not_possible(dav: Drive) -> None:
+    dav.call("MKCOL", "A")
+    dav.call("MKCOL", "A/B")
+    dav.call("PUT", "a.txt", content=b"text")
+    dav.finish()
+    for source, target, status in (
+        ("a.txt", "a.txt", 403),
+        ("A", "A", 403),
+        ("A", "A/B/C", 403),
+        ("A/B", "A", 403),
+        ("", "Root", 403),
+        ("a.txt", "", 403),
+        ("a.txt", "Missing/a.txt", 409),
+        ("a.txt", "A.TXT", 409),
+        ("missing", "new", 404),
+    ):
+        assert dav.copy(source, target).status_code == status, (source, target)
+    assert dav.call("COPY", "A").status_code == 400
+    assert dav.copy("A", "C", Depth="1").status_code == 400
+    assert dav.names() == ["A", "a.txt"]
+
+
+def test_copying_folders(dav: Drive) -> None:
+    dav.call("MKCOL", "A")
+    dav.call("MKCOL", "A/Deep")
+    dav.call("PUT", "A/Deep/file.txt", content=b"text")
+    dav.call("PUT", "A/Deep/empty.txt", content=b"")
+    dav.finish()
+    assert dav.copy("A", "Only", Depth="0").status_code == 201
+    assert dav.names("Only") == []
+    assert dav.copy("A", "Only", Overwrite="F").status_code == 412
+    assert dav.copy("A", "Only", Depth="infinity").status_code == 204
+    assert dav.trash() == [("Only", 0)]
+    assert sorted(dav.names("Only/Deep")) == ["empty.txt", "file.txt"]
+    assert dav.call("GET", "Only/Deep/file.txt").content == b"text"
+    # The copies live on when the original goes.
+    assert dav.call("DELETE", "A").status_code == 204
+    assert dav.call("GET", "Only/Deep/file.txt").content == b"text"
+    assert dav.copy("Only/Deep/empty.txt", "new.txt").status_code == 201
+    assert dav.size("new.txt") == 0
+
+
+def test_a_very_large_folder_copy_goes_on_without_its_client(
+    dav: Drive, monkeypatch
+) -> None:
+    dav.call("MKCOL", "A")
+    for index in range(3):
+        dav.call("PUT", f"A/{index}.txt", content=b"text")
+    dav.call("MKCOL", "B")
+    dav.finish()
+    monkeypatch.setattr(copies, "ITEMS_AT_ONCE", 1)
+    # While its client waits, it ends like a small one.
+    assert dav.copy("A", "C").status_code == 201
+    assert dav.names("C") == ["0.txt", "1.txt", "2.txt"]
+    held = threading.Event()
+    add = dav.store.add_copied_page
+    monkeypatch.setattr(
+        dav.store, "add_copied_page", lambda *args: held.wait(10) and add(*args)
+    )
+    monkeypatch.setattr(writing, "COPY_WAIT_SECONDS", 0.05)
+    assert dav.copy("A", "B").status_code == 202
+    assert dav.copy("A", "B").status_code == 202  # Waits for the same job again.
+    assert dav.names("B") == []
+    held.set()
+    dav.finish()
+    assert dav.names("B") == ["0.txt", "1.txt", "2.txt"]
+    assert dav.names() == ["A", "B", "C"]
+
+
+def test_a_file_that_is_on_its_way_is_copied_when_it_is_stored(
+    dav: Drive, monkeypatch
+) -> None:
+    dav.hold()
+    dav.call("PUT", "a.txt", content=b"text")
+    monkeypatch.setattr(writing, "FOLDER_WAIT_SECONDS", 0.05)
+    busy = dav.copy("a.txt", "b.txt")
+    assert busy.status_code == 503 and "Retry-After" in busy.headers
+    dav.finish()
+    assert dav.copy("a.txt", "b.txt").status_code == 201
+    assert dav.stored() == {"a.txt": 4, "b.txt": 4}
 
 
 def test_empty_files_exist_for_clients_and_survive_a_restart(dav: Drive) -> None:

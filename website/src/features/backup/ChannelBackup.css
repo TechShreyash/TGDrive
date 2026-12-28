@@ -1,9 +1,65 @@
+/* Backups page: one card for each question. The copy is on the left, its
+   action on the right, and everything else uses the whole width below. */
+.backup-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 16px 24px;
+    min-width: 0;
+    padding: 18px 20px;
+    border: 1px solid var(--line-subtle);
+    border-radius: 16px;
+    background: light-dark(var(--surface), var(--surface-subtle));
+}
+.backup-card > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+    margin: 0;
+}
+.backup-card > :is(.backup-card-copy, .storage-protection-heading) {
+    grid-area: 1 / 1;
+}
+.backup-card > :is(.channel-backup-actions, .storage-overview-actions) {
+    grid-area: 1 / 2;
+    margin: 0;
+}
+.backup-card h3 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.35;
+}
+.backup-card-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+}
+.backup-card
+    :is(.backup-card-copy > p, .backup-card-footer > p, .backup-card-note) {
+    max-width: 90ch;
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.5;
+}
+.backup-card .backup-card-copy > p {
+    margin-top: 4px;
+}
 .channel-backup {
     min-width: 0;
 }
+.channel-backup:not(.settings-section) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+}
+.channel-backup:not(.settings-section) > .channel-backup-heading {
+    margin-top: 8px;
+}
 .channel-backup-heading {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: 16px;
 }
@@ -11,13 +67,17 @@
     min-width: 0;
 }
 .channel-backup-heading h2 {
-    margin: 0 0 8px;
+    margin: 0 0 2px;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 24px;
 }
 .channel-backup-heading p {
     margin: 0;
-    max-width: 70ch;
+    max-width: 90ch;
     color: var(--muted);
-    line-height: 1.6;
+    font-size: 13px;
+    line-height: 1.5;
 }
 .channel-backup .icon-button {
     flex: 0 0 auto;
@@ -28,6 +88,47 @@
     align-items: center;
     gap: 8px;
     margin: 20px 0 16px;
+}
+.backup-card .channel-backup-phase {
+    gap: 6px;
+    margin: 0;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background: var(--hover);
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 20px;
+}
+.backup-card .channel-backup-phase:has(svg:not(.spinner)) {
+    background: var(--success-soft);
+    color: var(--success);
+}
+.backup-card .channel-backup-phase[data-phase="error"] {
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+.channel-backup-phase strong {
+    font-weight: 600;
+}
+.backup-card .channel-backup-channels {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    gap: 14px 24px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line-subtle);
+}
+.channel-backup-channels dd {
+    font-family: var(--mantine-font-family-monospace, ui-monospace, monospace);
+    user-select: text;
+}
+.backup-card
+    > :is(
+        .channel-backup-form,
+        .channel-backup-progress,
+        .channel-backup-candidate
+    ) {
+    padding-top: 16px;
+    border-top: 1px solid var(--line-subtle);
 }
 .channel-backup-channels,
 .channel-backup-candidate dl {
@@ -51,9 +152,8 @@
     overflow-wrap: anywhere;
     font-variant-numeric: tabular-nums;
 }
-.channel-backup-confirmation p,
-.channel-backup-key-help {
-    margin: 10px 0;
+.channel-backup-confirmation p {
+    margin: 0;
     color: var(--muted);
     font-size: 13px;
     line-height: 1.6;
@@ -147,10 +247,6 @@
     min-width: 0;
     box-sizing: border-box;
 }
-.channel-backup-optional {
-    color: var(--muted);
-    font-size: 13px;
-}
 .channel-backup-checkbox {
     display: flex;
     align-items: flex-start;
@@ -166,18 +262,80 @@
     height: 18px;
     accent-color: var(--action);
 }
+.backup-card
+    > :is(
+        .channel-backup-feedback,
+        .channel-backup-form,
+        .channel-backup-loading,
+        .channel-backup-progress
+    ) {
+    margin: 0;
+}
+
+/* Disclosures: a quiet line that opens in place */
 .channel-backup-details {
     margin-top: 20px;
-    padding-top: 16px;
-    border-top: 1px solid var(--line);
+    padding-top: 4px;
+    border-top: 1px solid var(--line-subtle);
+}
+.channel-backup-details > summary,
+.channel-backup-restore > summary {
+    display: flex;
+    align-items: center;
+    gap: 4px 12px;
+    min-height: 44px;
+    font-weight: 600;
+    list-style: none;
+    cursor: pointer;
 }
 .channel-backup-details > summary {
-    cursor: pointer;
-    font-weight: 600;
-    padding-block: 8px;
+    font-size: 14px;
 }
-.channel-backup-details[open] > summary {
-    margin-bottom: 12px;
+.channel-backup-restore > summary {
+    font-size: 15px;
+}
+.channel-backup-restore > summary small {
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 400;
+}
+:is(.channel-backup-details, .channel-backup-restore)
+    > summary::-webkit-details-marker {
+    display: none;
+}
+:is(.channel-backup-details, .channel-backup-restore) > summary::after {
+    content: "";
+    flex: none;
+    width: 8px;
+    height: 8px;
+    margin-inline: auto 4px;
+    border-right: 2px solid var(--muted);
+    border-bottom: 2px solid var(--muted);
+    transform: translateY(-2px) rotate(45deg);
+    transition: transform var(--dur-2) var(--ease-out);
+}
+:is(.channel-backup-details, .channel-backup-restore)[open] > summary::after {
+    transform: translateY(2px) rotate(-135deg);
+}
+.channel-backup-restore > p {
+    max-width: 90ch;
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+    line-height: 1.6;
+}
+.backup-card.channel-backup-restore {
+    display: block;
+    padding-block: 6px;
+}
+.backup-card.channel-backup-restore[open] {
+    padding-bottom: 18px;
+}
+.backup-card > .channel-backup-details {
+    margin-top: 0;
+}
+.backup-card > .channel-backup-details + .channel-backup-details {
+    margin-top: -12px;
 }
 .channel-backup-candidate {
     margin-top: 20px;
@@ -206,8 +364,11 @@
     overflow-wrap: anywhere;
 }
 .channel-backup-guide {
-    display: inline-block;
-    margin-top: 20px;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    margin-top: 8px;
+    padding-inline: 0;
 }
 @media (max-width: 720px) {
     .channel-backup-fields {
@@ -216,15 +377,29 @@
     .channel-backup-actions {
         gap: 8px;
     }
-    .channel-backup button,
-    .channel-backup .text-button,
-    .channel-backup summary {
+    .channel-backup :is(button, .text-button, .secondary-button, summary) {
         min-height: 44px;
     }
-    .channel-backup-actions > .primary-button,
+    .channel-backup-actions > :is(.primary-button, .secondary-button),
     .channel-backup-form > .primary-button {
         width: 100%;
         justify-content: center;
+    }
+    .backup-card {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 14px;
+        padding: 16px;
+    }
+    .backup-card > :is(.channel-backup-actions, .storage-overview-actions) {
+        grid-area: auto / 1;
+    }
+    .channel-backup-restore > summary {
+        flex-wrap: wrap;
+        padding-block: 8px;
+    }
+    .channel-backup-restore > summary small {
+        flex: 1 0 100%;
+        order: 1;
     }
     .channel-backup-report li {
         grid-template-columns: minmax(0, 1fr);

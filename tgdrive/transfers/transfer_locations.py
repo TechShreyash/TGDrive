@@ -2,6 +2,9 @@
 
 from tgdrive.core.errors import DriveError, TrashedItemError
 
+# These jobs can add many items, so they have a folder and no single file.
+FOLDER_RESULTS = {"torrent", "extract", "copy"}
+
 
 def location_record(node, path, chain, *, stored):
     is_item = stored and node["_id"] != "root"
@@ -24,7 +27,7 @@ def locate_transfer(store, job):
             job.get("id"),
             job.get("destination", "/"),
             completed=job.get("status") == "completed"
-            and job.get("kind") not in {"torrent", "extract"},
+            and job.get("kind") not in FOLDER_RESULTS,
         )
     except DriveError as error:
         return unavailable_location(error)
@@ -49,7 +52,7 @@ def enrich_locations(store, jobs):
                     job.get("id"),
                     job.get("destination", "/"),
                     job.get("status") == "completed"
-                    and job.get("kind") not in {"torrent", "extract"},
+                    and job.get("kind") not in FOLDER_RESULTS,
                 )
                 for job in jobs
             ]

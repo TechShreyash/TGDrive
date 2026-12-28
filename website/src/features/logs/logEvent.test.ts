@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
     eventFacts,
+    eventSentences,
     eventTitle,
     isProblem,
+    rowFacts,
     searchText,
     technicalDetails,
     type LogEvent,
@@ -46,6 +48,30 @@ describe("a log event", () => {
         expect(eventTitle(folder)).toBe("Films");
         expect(eventFacts(folder)).toEqual(["1 KB"]);
         expect(technicalDetails(folder)).toContainEqual(["Events", "40"]);
+    });
+
+    it("keeps the row short and the full sentences below it", () => {
+        const upload = event({ filename: "a.txt", details: { size: 1024 } });
+        expect(rowFacts(upload)).toEqual(["1 KB"]);
+        expect(eventSentences(upload)).toBe("The file was uploaded.");
+        const folder = event({
+            summary: "40 files were uploaded.",
+            details: { count: 40, destination: "Films" },
+        });
+        expect(rowFacts(folder)).toEqual(["40 files were uploaded."]);
+        expect(eventSentences(folder)).toBe("");
+        const cancelled = event({ filename: "a.txt", outcome: "Cancelled" });
+        expect(rowFacts(cancelled)).toEqual(["Cancelled"]);
+        const failed = event({
+            filename: "a.txt",
+            outcome: "Failed",
+            summary: "The upload failed.",
+            next_step: "start a new upload.",
+        });
+        expect(rowFacts(failed)).toEqual([]);
+        expect(eventSentences(failed)).toBe(
+            "The upload failed. Start a new upload.",
+        );
     });
 
     it("gives no speed for a failure and calls an outage by its length", () => {

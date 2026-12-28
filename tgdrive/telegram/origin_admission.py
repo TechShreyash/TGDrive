@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Iterable
@@ -28,6 +29,16 @@ class OriginAdmissionQueue:
         self._durations: deque[float] = deque(maxlen=128)
         self._load_history: deque[dict[str, Any]] = deque(maxlen=120)
         self._last_load_sample = 0.0
+        # Who is next per lane. Every waiter asks after each change, and the answer
+        # stays the same until the queue changes or a waiting upload grows old.
+        self._next: dict[tuple[Any, ...], object] = {}
+        self._next_expires = math.inf
+        self._named_waiters: bool | None = None
+
+    def _changed(self) -> None:
+        self._next.clear()
+        self._named_waiters = None
+        self._next_expires = math.inf
 
     @property
     def mean_duration(self) -> float | None:
@@ -74,9 +85,11 @@ class OriginAdmissionQueue:
             "fair_group": fair_group,
         }
         self._waiters.append(row)
+        self._changed()
         return row
 
     def promote(self, row: dict[str, Any], priority: str) -> None:
+        self._changed()
         row["priority"] = priority
         if row in self._waiters:
             self._waiters.remove(row)
@@ -84,6 +97,7 @@ class OriginAdmissionQueue:
 
     def remove(self, ticket: object) -> None:
         self._waiters = [row for row in self._waiters if row["ticket"] is not ticket]
+        self._changed()
 
     def admitted(
         self,
@@ -93,6 +107,7 @@ class OriginAdmissionQueue:
         priority: str,
         download: bool,
     ) -> None:
+        self._changed()
         own = next(row for row in self._waiters if row["ticket"] is ticket)
         self._active[ticket] = {
             "request_id": own["request_id"],
@@ -114,6 +129,7 @@ class OriginAdmissionQueue:
             )
 
     def released(self, ticket: object, elapsed: float) -> None:
+        self._changed()
         self._active.pop(ticket, None)
         if not self._active and not self._waiters:
             self._last_group = object()
@@ -145,10 +161,12 @@ class OriginAdmissionQueue:
         uploads_per_bot: int,
         channel_cooldown_until: float,
     ) -> Callable[[Any], bool]:
-        """Cache the winner per interchangeable lane for this admission attempt."""
-        active_groups = Counter(row["fair_group"] for row in self._active.values())
-        named_waiters = any(row["name"] for row in self._waiters)
-        first_by_lane: dict[tuple[Any, ...], object] = {}
+        """Tell whether somebody else goes first on a candidate account."""
+        if time.monotonic() >= self._next_expires:
+            self._changed()
+        if self._named_waiters is None:
+            self._named_waiters = any(row["name"] for row in self._waiters)
+        named_waiters = self._named_waiters
 
         def earlier_origin_for(candidate: Any) -> bool:
             if len(self._waiters) <= 1:
@@ -165,33 +183,39 @@ class OriginAdmissionQueue:
                 can_read,
                 can_upload,
             )
-            if lane in first_by_lane:
-                return first_by_lane[lane] is not ticket
-            ready = [
-                row
-                for row in self._waiters
-                if row["kind"] in (None, candidate.kind)
-                and row["name"] in (None, candidate.name)
-                and (can_read if row["download"] else can_upload)
-            ]
-            if not ready:
-                return False
-            ranks = fair_group_ranks(
-                (row["fair_group"] for row in ready),
-                self._last_group,
-            )
-            first = min(
-                ready,
-                key=lambda row: (
-                    self._rank(row),
-                    active_groups[row["fair_group"]],
-                    ranks[row["fair_group"]],
-                ),
-            )
-            first_by_lane[lane] = first["ticket"]
-            return first["ticket"] is not ticket
+            if lane not in self._next:
+                self._next[lane] = self._first_in(*lane)
+            first = self._next[lane]
+            return first is not None and first is not ticket
 
         return earlier_origin_for
+
+    def _first_in(
+        self, kind: str, name: str | None, can_read: bool, can_upload: bool
+    ) -> object | None:
+        """The ticket that goes first on such an account, if any can use it."""
+        ready = [
+            row
+            for row in self._waiters
+            if row["kind"] in (None, kind)
+            and row["name"] in (None, name)
+            and (can_read if row["download"] else can_upload)
+        ]
+        if not ready:
+            return None
+        for row in ready:
+            if (left := self.moves_up_in(row)) is not None:
+                self._next_expires = min(self._next_expires, time.monotonic() + left)
+        active_groups = Counter(row["fair_group"] for row in self._active.values())
+        ranks = fair_group_ranks((row["fair_group"] for row in ready), self._last_group)
+        return min(
+            ready,
+            key=lambda row: (
+                self._rank(row),
+                active_groups[row["fair_group"]],
+                ranks[row["fair_group"]],
+            ),
+        )["ticket"]
 
     def ordered(self) -> list[dict[str, Any]]:
         ranks = fair_group_ranks(

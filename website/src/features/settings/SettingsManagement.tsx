@@ -907,7 +907,7 @@ export default function SettingsManagement({
                         )}
                         {!draft && !premiumOpen && blocked && (
                             <p className="management-caption connection-readiness">
-                                {blockedReason}{" "}
+                                <span>{blockedReason}</span>
                                 <button
                                     type="button"
                                     className="inline-link"

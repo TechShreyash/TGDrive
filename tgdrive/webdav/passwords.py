@@ -68,10 +68,8 @@ def _digest(password: str) -> str:
 class WebDavAccess:
     """Whether WebDAV is on, and who may use it. Requests read only memory."""
 
-    def __init__(self, backend: Callable[[], Any], *, available: bool) -> None:
+    def __init__(self, backend: Callable[[], Any]) -> None:
         self._backend = backend
-        # False in demo mode, where visitors share the server with the owner.
-        self.available = available
         self._enabled = False
         self._passwords: dict[str, AppPassword] = {}
         self._loaded = False
@@ -111,7 +109,7 @@ class WebDavAccess:
 
     @property
     def enabled(self) -> bool:
-        return self.available and self._enabled
+        return self._enabled
 
     async def _write(self, *args: Any, **kwargs: Any) -> None:
         backend = self._backend()
@@ -128,8 +126,6 @@ class WebDavAccess:
             ) from None
 
     async def snapshot(self) -> dict[str, Any]:
-        if not self.available:
-            return {"available": False, "enabled": False, "passwords": []}
         await self.load()
         rows = sorted(self._passwords.values(), key=lambda row: row.created_at)
         return {
@@ -138,16 +134,7 @@ class WebDavAccess:
             "passwords": [row.shown() for row in rows],
         }
 
-    def _require_available(self) -> None:
-        if not self.available:
-            raise SettingsProblem(
-                "WebDAV is not available in demo mode.",
-                code="WEBDAV_UNAVAILABLE",
-                status=409,
-            )
-
     async def set_enabled(self, enabled: bool) -> None:
-        self._require_available()
         await self.load()
         async with self._lock:
             if not enabled:
@@ -162,7 +149,6 @@ class WebDavAccess:
 
     async def create(self, name: str, *, read_only: bool) -> tuple[AppPassword, str]:
         """Save a new password; only this answer ever contains it."""
-        self._require_available()
         await self.load()
         async with self._lock:
             if len(self._passwords) >= MAX_PASSWORDS:
@@ -189,7 +175,6 @@ class WebDavAccess:
         return row, password
 
     async def revoke(self, identity: str) -> None:
-        self._require_available()
         await self.load()
         async with self._lock:
             # First in memory: requests in progress stop now.

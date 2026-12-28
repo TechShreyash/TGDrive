@@ -347,7 +347,8 @@ export function useCatalogActions({
             } else {
                 reloadMetadata();
             }
-            if (dialog.type === "move") listing.deselect(dialog.items);
+            if (dialog.type === "move" || dialog.type === "copy")
+                listing.deselect(dialog.items);
             if (dialog.type !== "download-link")
                 setDialog((current) => (current === dialog ? null : current));
         },

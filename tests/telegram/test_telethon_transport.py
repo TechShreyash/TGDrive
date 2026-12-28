@@ -17,6 +17,7 @@ from telethon.errors import (
     FilerefUpgradeNeededError,
 )
 
+from tgdrive.core import encryption
 from tgdrive.media import media_scheduler
 from tgdrive.media.media_scheduler import MediaScheduler
 from tgdrive.telegram import clients
@@ -232,6 +233,40 @@ def transport_client(native: Any) -> Client:
         ]
     )
     return client
+
+
+@pytest.mark.asyncio
+async def test_an_unpublished_upload_sends_encrypted_parts_and_no_message(
+    tmp_path: Path,
+) -> None:
+    requests = []
+
+    class Transport:
+        async def __call__(self, request):
+            requests.append(request)
+            return True
+
+    client = Client.__new__(Client)
+    client.native = cast(Any, Transport())
+    client._media_scheduler = MediaScheduler()
+    client.configure_transport(upload_pipeline=2, request_limit=8, parts_per_second=48)
+    staged = tmp_path / "file.bin"
+    staged.write_bytes(b"a" * (2 * MIB))
+    done = []
+    nonce = encryption.new_nonce()
+    size = 3 * MIB // 2
+    await client.send_unpublished(
+        staged, size=size, nonce=nonce, progress=lambda sent, _: done.append(sent)
+    )
+    # No request that would make a message of the parts.
+    assert {type(request) for request in requests} == {
+        functions.upload.SaveFilePartRequest
+    }
+    sent = b"".join(
+        request.bytes for request in sorted(requests, key=lambda item: item.file_part)
+    )
+    assert sent == encryption.crypt(nonce, 0, b"a" * size)
+    assert done[-1] == size
 
 
 @pytest.mark.asyncio

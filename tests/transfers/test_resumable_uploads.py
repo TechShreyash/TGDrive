@@ -62,6 +62,8 @@ class Manager:
         destination_id=None,
         folder_upload=None,
         sha256=None,
+        checksums=None,
+        modified_at=None,
     ):
         binding = self.store.upload_destination(
             destination, directory_id=destination_id

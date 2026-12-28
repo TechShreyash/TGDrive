@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -152,7 +153,7 @@ def test_same_login_form_grants_only_the_passwords_signed_access(
             "demo_mode": True,
             "demo_admin": False,
             "demo_read_only": True,
-            "demo_open": False,
+            "demo_open": True,
         }
         with pytest.raises(InvalidSession, match="revoked"):
             client.app.state.sessions.verify(token)
@@ -368,3 +369,57 @@ def test_demo_credentials_survive_validated_settings_copy_for_replica_startup():
     original = Settings(_env_file=None, **settings_values(DEMO_ADMIN_PASSWORD=ADMIN))
     copied = Settings(_env_file=None, **original.model_dump(by_alias=True))
     assert copied.demo_admin_password == original.demo_admin_password
+
+
+def test_demo_owner_uses_webdav_and_visitors_see_no_password_names(tmp_path):
+    webdav = "/api/v1/settings/webdav"
+    with auth_client(tmp_path) as (client, _settings, _runtime):
+        assert sign_in(client, ADMIN).status_code == 200
+        assert (
+            client.patch(webdav, json={"enabled": True}, headers=ORIGIN).status_code
+            == 200
+        )
+        created = client.post(
+            webdav + "/passwords",
+            json={"name": "Private laptop", "read_only": False},
+            headers=ORIGIN,
+        )
+        assert created.status_code == 201, created.text
+        assert client.get(webdav).json()["available"] is True
+        login = ("tgdrive", created.json()["password"])
+        client.cookies.clear()
+        listed = client.request("PROPFIND", "/dav/", auth=login, headers={"Depth": "0"})
+        assert listed.status_code == 207
+        assert sign_in(client, VISITOR).status_code == 200
+        assert client.get(webdav).json() == {
+            "available": False,
+            "enabled": True,
+            "passwords": [],
+        }
+        # A visitor's session never opens this address.
+        assert client.request("PROPFIND", "/dav/").status_code == 401
+
+
+def test_demo_owner_can_restore_backups_and_clear_the_cache(tmp_path):
+    with auth_client(tmp_path) as (client, _settings, runtime):
+        runtime.preloads = SimpleNamespace(clear=AsyncMock())
+        runtime.replica.control = asyncio.Lock()
+        runtime.replica.restore_discovered = AsyncMock(return_value={"phase": "done"})
+        runtime.replica.status = Mock(return_value={"file_restore_allowed": True})
+        requests = (
+            ("/api/v1/replica/restore", None),
+            ("/api/v1/preloads/clear", {}),
+        )
+        assert sign_in(client, VISITOR).status_code == 200
+        assert client.get("/api/v1/replica").json()["file_restore_allowed"] is False
+        for path, body in (*requests, ("/api/v1/replica/import", None)):
+            refused = client.post(path, json=body, headers=ORIGIN)
+            assert refused.status_code == 403
+        assert sign_in(client, ADMIN).status_code == 200
+        assert client.get("/api/v1/replica").json()["file_restore_allowed"] is True
+        for path, body in requests:
+            answer = client.post(path, json=body, headers=ORIGIN)
+            assert answer.status_code == 200, answer.text
+        # The file type is checked next, so the demo itself refuses nothing.
+        imported = client.post("/api/v1/replica/import", json={}, headers=ORIGIN)
+        assert imported.status_code == 415

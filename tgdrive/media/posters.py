@@ -64,6 +64,9 @@ def _checked(content, sidecar, max_bytes: int) -> TypeGuard[bytes]:
     )
 
 
+_PART_FIELDS = ("message_id", "size", "sha256", "document_id", "nonce")
+
+
 async def read_sidecar(
     *, directory, channel_id, sidecar, max_bytes: int
 ) -> Thumbnail | None:
@@ -98,11 +101,13 @@ async def _load_sidecar(
     await authorize()
     if stored is not None:
         return stored
-    # A virtual single part retains checksum and immutable document-id checks.
+    # A virtual single part retains checksum and immutable document-id checks. The
+    # reader refuses other fields, such as the grid of a storyboard.
+    part = {key: sidecar[key] for key in _PART_FIELDS if key in sidecar}
     source = {
         "message_id": sidecar["message_id"],
         "size": sidecar["size"],
-        "parts": [{"index": 0, "offset": 0, **sidecar}],
+        "parts": [{"index": 0, "offset": 0, **part}],
     }
     if name:
         source.update(name=name, purpose=purpose)

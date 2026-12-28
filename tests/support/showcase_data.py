@@ -22,6 +22,7 @@ from starlette.datastructures import MutableHeaders
 
 from tgdrive.core.governor import BYTES, CONCURRENCY, GIB, INTERVAL_SECONDS, decide
 from tgdrive.media.media_reader import BLOCK
+from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.transfers.tasks import TransferStatus
 from tgdrive.web.share_links import token_factory
 
@@ -133,6 +134,25 @@ async def seed(runtime, settings):
                 else None,
             )
         )
+    # Logs shows several restarts as one row for each message.
+    if logs := registry.owner_logs:
+        logs.record_system(
+            SystemOperation.ACCOUNT_WAIT, "Warning", details={"wait": 40, "seconds": 40}
+        )
+        for _ in range(3):
+            logs.record_system(
+                SystemOperation.APP_STOP, "Completed", details={"version": "2.3.0"}
+            )
+            logs.record_system(
+                SystemOperation.APP_START,
+                "Completed",
+                details={"version": "2.3.0", "seconds": 3},
+            )
+            logs.record_system(
+                SystemOperation.AUTOMATIC_TUNING,
+                "Completed",
+                details={"uploads": 6, "downloads": 12, "disk_cache": 4 * GIB},
+            )
     demo_jobs = []
     pending = deque()
     for index, phase in enumerate(["uploading", "downloading", "queued", "queued"]):

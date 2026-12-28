@@ -201,153 +201,142 @@ export default function StorageView({
         <div className="storage-page page-body">
             {demoMode && <DemoModeNotice />}
             <section
-                className="settings-section storage-protection"
+                className="backup-card storage-protection"
                 aria-labelledby="drive-backup-heading"
             >
-                <div className="storage-overview">
-                    <div className="storage-protection-heading">
-                        <div
-                            className="storage-protection-icon"
-                            data-state={
-                                protectedDrive
-                                    ? "protected"
+                <div className="storage-protection-heading">
+                    <div
+                        className="storage-protection-icon"
+                        data-state={
+                            protectedDrive
+                                ? "protected"
+                                : attention
+                                  ? "attention"
+                                  : "neutral"
+                        }
+                        aria-hidden="true"
+                    >
+                        {protectedDrive ? (
+                            <ShieldCheck size={22} />
+                        ) : attention ? (
+                            <AlertCircle size={22} />
+                        ) : (
+                            <Database size={22} />
+                        )}
+                    </div>
+                    <div>
+                        <h2 id="drive-backup-heading">MongoDB catalog</h2>
+                        <p
+                            className={
+                                "drive-backup-state " +
+                                (protectedDrive
+                                    ? "connection-ready"
                                     : attention
-                                      ? "attention"
-                                      : "neutral"
+                                      ? "danger-text"
+                                      : "")
                             }
-                            aria-hidden="true"
+                            role="status"
                         >
-                            {protectedDrive ? (
-                                <ShieldCheck size={24} />
-                            ) : attention ? (
-                                <AlertCircle size={24} />
-                            ) : (
-                                <Database size={24} />
-                            )}
-                        </div>
-                        <div>
-                            <h2 id="drive-backup-heading">MongoDB catalog</h2>
-                            <p
-                                className={
-                                    "drive-backup-state " +
-                                    (protectedDrive
-                                        ? "connection-ready"
-                                        : attention
-                                          ? "danger-text"
-                                          : "")
-                                }
-                                role="status"
-                            >
-                                {(loading ||
-                                    backingUp ||
-                                    recovery?.state === "pending") && (
-                                    <Spinner />
-                                )}
-                                {label}
-                            </p>
-                        </div>
-                    </div>
-                    <div className="storage-overview-facts">
-                        <p className="backup-confirmation-date">
-                            <span>Last Confirmed Telegram Backup: </span>
-                            <strong>
-                                {lastBackup &&
-                                !Number.isNaN(lastBackup.getTime())
-                                    ? formatTimestamp(confirmedDate)
-                                    : "Not confirmed yet"}
-                            </strong>
-                            {lastTrigger && <span>{lastTrigger}</span>}
-                        </p>
-                        {standalone?.retry_pending && (
-                            <p className="storage-backup-schedule">
-                                <span>Backup publication</span>
-                                <strong>Retry pending</strong>
-                                {standalone.retry_after != null && (
-                                    <span>
-                                        Retry after{" "}
-                                        {formatTimestamp(
-                                            standalone.retry_after,
-                                        )}
-                                    </span>
-                                )}
-                            </p>
-                        )}
-                        {!standalone?.retry_pending &&
-                            nextEligibleAt != null && (
-                                <p className="storage-backup-schedule">
-                                    <span>Next scheduled backup</span>
-                                    <strong>
-                                        {nextEligibleAt <= Date.now() / 1000
-                                            ? "Eligible now"
-                                            : formatTimestamp(nextEligibleAt)}
-                                    </strong>
-                                </p>
-                            )}
-                        {independent?.enabled && (
-                            <p className="storage-independent-state">
-                                <span>Independent backup</span>
-                                <strong
-                                    data-state={
-                                        confirmedIndependent
-                                            ? "protected"
-                                            : independentAttention
-                                              ? "attention"
-                                              : "neutral"
-                                    }
-                                >
-                                    {independentState}
-                                </strong>
-                            </p>
-                        )}
-                    </div>
-                    <div className="storage-overview-actions">
-                        <button
-                            type="button"
-                            className="primary-button"
-                            disabled={
-                                demoMode ||
+                            {(loading ||
                                 backingUp ||
-                                loading ||
-                                refreshAction.refreshing ||
-                                unreadable ||
-                                !status
-                            }
-                            aria-busy={backingUp}
-                            onClick={() => void backUp()}
-                        >
-                            {backingUp ? (
-                                <Spinner />
-                            ) : (
-                                <CloudUpload size={16} aria-hidden="true" />
-                            )}
-                            {backingUp ? "Backing up…" : "Back Up Now"}
-                        </button>
-                        <button
-                            type="button"
-                            className="secondary-button"
-                            disabled={
-                                loading || backingUp || refreshAction.refreshing
-                            }
-                            aria-busy={refreshAction.refreshing}
-                            onClick={() => void refreshStatus()}
-                        >
-                            {refreshAction.refreshing ? (
-                                <Spinner />
-                            ) : (
-                                <RefreshCw size={16} aria-hidden="true" />
-                            )}
-                            {refreshAction.refreshing
-                                ? "Refreshing…"
-                                : "Check Again"}
-                        </button>
+                                (recovery?.state === "pending" &&
+                                    !attention)) && <Spinner />}
+                            {label}
+                        </p>
                     </div>
                 </div>
-                <p className="backup-safety-note">
-                    MongoDB stores your catalog. Files stay in Telegram. Keep
-                    local files until uploads finish.
-                </p>
+                <div className="storage-overview-actions">
+                    <button
+                        type="button"
+                        className="primary-button"
+                        disabled={
+                            demoMode ||
+                            backingUp ||
+                            loading ||
+                            refreshAction.refreshing ||
+                            unreadable ||
+                            !status
+                        }
+                        aria-busy={backingUp}
+                        onClick={() => void backUp()}
+                    >
+                        {backingUp ? (
+                            <Spinner />
+                        ) : (
+                            <CloudUpload size={16} aria-hidden="true" />
+                        )}
+                        {backingUp ? "Backing up…" : "Back Up Now"}
+                    </button>
+                    <button
+                        type="button"
+                        className="secondary-button"
+                        disabled={
+                            loading || backingUp || refreshAction.refreshing
+                        }
+                        aria-busy={refreshAction.refreshing}
+                        onClick={() => void refreshStatus()}
+                    >
+                        {refreshAction.refreshing ? (
+                            <Spinner />
+                        ) : (
+                            <RefreshCw size={16} aria-hidden="true" />
+                        )}
+                        {refreshAction.refreshing
+                            ? "Refreshing…"
+                            : "Check Again"}
+                    </button>
+                </div>
+                <div className="storage-overview-facts">
+                    <p className="backup-confirmation-date">
+                        <span>Last Confirmed Telegram Backup: </span>
+                        <strong>
+                            {lastBackup && !Number.isNaN(lastBackup.getTime())
+                                ? formatTimestamp(confirmedDate)
+                                : "Not confirmed yet"}
+                        </strong>
+                        {lastTrigger && <span>{lastTrigger}</span>}
+                    </p>
+                    {standalone?.retry_pending && (
+                        <p className="storage-backup-schedule">
+                            <span>Backup publication</span>
+                            <strong>Retry pending</strong>
+                            {standalone.retry_after != null && (
+                                <span>
+                                    Retry after{" "}
+                                    {formatTimestamp(standalone.retry_after)}
+                                </span>
+                            )}
+                        </p>
+                    )}
+                    {!standalone?.retry_pending && nextEligibleAt != null && (
+                        <p className="storage-backup-schedule">
+                            <span>Next scheduled backup</span>
+                            <strong>
+                                {nextEligibleAt <= Date.now() / 1000
+                                    ? "Eligible now"
+                                    : formatTimestamp(nextEligibleAt)}
+                            </strong>
+                        </p>
+                    )}
+                    {independent?.enabled && (
+                        <p className="storage-independent-state">
+                            <span>Independent backup</span>
+                            <strong
+                                data-state={
+                                    confirmedIndependent
+                                        ? "protected"
+                                        : independentAttention
+                                          ? "attention"
+                                          : "neutral"
+                                }
+                            >
+                                {independentState}
+                            </strong>
+                        </p>
+                    )}
+                </div>
                 {independent?.enabled && !confirmedIndependent && (
-                    <p role="status" className="backup-safety-note">
+                    <p role="status" className="backup-card-note">
                         {backupChannelNotice(recovery!)}
                     </p>
                 )}
@@ -382,7 +371,7 @@ export default function StorageView({
                         </Alert>
                     ))}
                 {error && status && (
-                    <p className="backup-safety-note">
+                    <p className="backup-card-note">
                         Last checked {formatTimestamp(checkedAt / 1000)}. Trying
                         again…
                     </p>
@@ -399,15 +388,21 @@ export default function StorageView({
                             : "")
                     }
                 />
-                <a
-                    className="inline-link backup-guide-link"
-                    href="https://github.com/TechShreyash/TGDrive/blob/main/docs/backup-recovery.md"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                >
-                    Backup and recovery guide
-                    <ExternalLink size={14} aria-hidden="true" />
-                </a>
+                <div className="backup-card-footer">
+                    <p>
+                        MongoDB stores your catalog. Files stay in Telegram.
+                        Keep local files until uploads finish.
+                    </p>
+                    <a
+                        className="inline-link backup-guide-link"
+                        href="https://github.com/TechShreyash/TGDrive/blob/main/docs/backup-recovery.md"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                    >
+                        Backup and recovery guide
+                        <ExternalLink size={14} aria-hidden="true" />
+                    </a>
+                </div>
             </section>
             <ChannelBackup demoMode={demoMode} onNotice={onNotice} />
         </div>

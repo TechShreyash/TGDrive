@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import math
 import secrets
 import time
@@ -48,6 +49,8 @@ HEAD_WAIT_SECONDS = 30
 # waited longer than active viewers normally take to finish a block.
 STALLED_SECONDS = 60
 PATIENCE_SECONDS = 2
+# A silent or lost connection is retried this long before a download breaks off.
+READ_RETRY_SECONDS = 90
 
 
 class Checksum(Protocol):
@@ -422,6 +425,10 @@ def pooled_block_identity(
     return None
 
 
+# Timeouts and lost connections pass. Wrong contents do not.
+_TEMPORARY_ERRORS = (TimeoutError, ConnectionError)
+
+
 async def _close_iterator(iterator: object) -> None:
     aclose = getattr(iterator, "aclose", None)
     if callable(aclose):
@@ -531,12 +538,19 @@ async def stream_pooled_media(
 
     async def fetch_remote(index: int) -> bytes:
         previous: TelegramMediaClient | None = None
+        give_up = time.monotonic() + READ_RETRY_SECONDS
+
+        def is_last(attempt: int, *, temporary: bool) -> bool:
+            return attempt >= 2 and not (temporary and time.monotonic() < give_up)
+
         probe = (
             getattr(pool, "has_fast_download_alternative", None)
             if transfer and not background
             else None
         )
-        for attempt in range(3):
+        for attempt in itertools.count():
+            if attempt > 2:
+                await asyncio.sleep(1)  # Only a longer problem gets here.
             preferred = client if index == offset and attempt == 0 else None
             # On a cold head the validated account already owns this reference.
             # A hint only breaks ties between equally available eligible slots.
@@ -583,7 +597,7 @@ async def stream_pooled_media(
                     # account may lack the message, so a bot confirms it.
                     active_cache.messages.forget(account, channel, message_id)
                     previous = account
-                    if attempt == 2 or pool.kind_of(account) != "user":
+                    if attempt >= 2 or pool.kind_of(account) != "user":
                         raise
                 except Exception as error:
                     info = classify_media_error(pool, error)
@@ -591,21 +605,21 @@ async def stream_pooled_media(
                         await pool.defer_client(
                             account.name, time.time() + max(1, info.seconds)
                         )
-                        if attempt == 2:
+                        if is_last(attempt, temporary=True):
                             raise
                         continue
                     active_cache.messages.forget(account, channel, message_id)
                     if not is_retryable_media_error(pool, error):
                         raise
                     problem = await pool.report_failure(account, error)
-                    if attempt == 2:
+                    if is_last(attempt, temporary=isinstance(error, _TEMPORARY_ERRORS)):
                         if problem is not None:
                             raise problem from None
                         raise
                     # A temporary failure should not monopolize the next window.
                     bindings.pop(id(account), None)
                     await pool.defer_client(account.name, time.time() + 2)
-        raise OSError("No Telegram account could read this block")
+        raise AssertionError("Every attempt returns, raises or continues")
 
     async def remote(index: int) -> bytes:
         block = block_identity_for(pool, message, index)

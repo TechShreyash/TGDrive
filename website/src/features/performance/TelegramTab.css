@@ -1,0 +1,125 @@
+/* Telegram tab. One to twenty accounts share one grid with the other cards. */
+.pf-telegram .pf-tile {
+    min-height: 112px;
+}
+.pf-telegram-no-meter {
+    height: 8px;
+    margin-block: auto 18px;
+}
+.pf-telegram-heading {
+    margin: 12px 0 -4px;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.4;
+}
+.pf-accounts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+    gap: var(--pf-gap);
+}
+.pf-account {
+    gap: 12px;
+}
+/* A Telegram name can have 64 letters. The details hold a long one in full. */
+.pf-account .pf-card-head h3 {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.pf-account-load {
+    display: grid;
+    gap: 7px;
+}
+.pf-account-load p {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 26px;
+    margin: 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+.pf-account-load strong {
+    color: var(--ink);
+    font-weight: 600;
+}
+.pf-account-no-meter {
+    height: 8px;
+}
+.pf-account summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 28px;
+    margin-inline-start: -3px;
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 13px;
+    list-style: none;
+    cursor: pointer;
+}
+.pf-account summary:hover {
+    color: var(--ink);
+}
+.pf-account summary::-webkit-details-marker {
+    display: none;
+}
+.pf-account details[open] > summary > svg {
+    transform: rotate(90deg);
+}
+.pf-account details .pf-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 16px;
+    padding-top: 8px;
+}
+.pf-account details .pf-facts dd {
+    font-size: 13.5px;
+}
+
+/* Only drawn while something waits */
+.pf-queue {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+}
+.pf-queue :is(th, td) {
+    padding: 7px 12px 7px 0;
+    text-align: start;
+    vertical-align: top;
+}
+.pf-queue thead th {
+    padding-top: 0;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+.pf-queue td small {
+    margin-inline-start: 8px;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+.pf-queue :is(th, td):first-child {
+    width: 56px;
+}
+.pf-queue th:nth-child(2) {
+    width: 40%;
+}
+
+@media (max-width: 760px) {
+    .pf-telegram .pf-tile {
+        min-height: 100px;
+    }
+    .pf-account summary {
+        min-height: 40px;
+    }
+    .pf-queue td small {
+        display: block;
+        margin: 0;
+    }
+    .pf-queue :is(th, td):first-child {
+        width: 44px;
+    }
+}

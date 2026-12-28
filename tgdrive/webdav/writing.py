@@ -1,4 +1,4 @@
-"""PUT, MKCOL, DELETE, MOVE, and the answers that Windows and macOS need to write."""
+"""PUT, MKCOL, DELETE, MOVE, COPY, and what Windows and macOS need to write."""
 
 from __future__ import annotations
 
@@ -6,8 +6,10 @@ import asyncio
 import logging
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from datetime import UTC, datetime
 from typing import Any
 from unicodedata import normalize
 from weakref import WeakValueDictionary
@@ -22,11 +24,21 @@ from tgdrive.core.concurrency import (
     owned_write,
 )
 from tgdrive.core.errors import DuplicateNameError, InvalidNameError
+from tgdrive.storage.catalog_copies import copy_id
+from tgdrive.storage.client_facts import client_time, stored_time
 from tgdrive.storage.store import ROOT_ID, _name_key, _normalize_name
 from tgdrive.telegram.client_pool import current_upload_limit
-from tgdrive.transfers.uploads import CHUNK_SIZE, ResumableUploads
+from tgdrive.transfers.copies import copy_items
+from tgdrive.transfers.manager import TransferManager
+from tgdrive.transfers.tasks import (
+    TransferCapacityError,
+    TransferRecord,
+    TransferStatus,
+)
+from tgdrive.transfers.uploads import CHUNK_SIZE, UploadError
 from tgdrive.web.file_bandwidth import paced_body
 from tgdrive.webdav.call import Call, Refused, request_body
+from tgdrive.webdav.empty import TooManyEmptyFiles
 from tgdrive.webdav.paths import destination_names, href
 from tgdrive.webdav.pending import StillBusy, upload_details
 from tgdrive.webdav.view import (
@@ -43,6 +55,7 @@ from tgdrive.webdav.xml import (
     patched,
     read_elements,
     read_proppatch,
+    refused_properties,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,7 +64,25 @@ logger = logging.getLogger(__name__)
 STALLED_SECONDS = 120.0
 # How long a folder may wait for uploads inside it before the client must try again.
 FOLDER_WAIT_SECONDS = 20.0
+# How long an upload waits for earlier ones that still use the space or the queue.
+# Proxies end a request after 60 seconds without an answer.
+ROOM_WAIT_SECONDS = 50.0
+ROOM_CHECK_SECONDS = 0.25
+# rclone asks for the removal of a failed upload after one second.
+FAILED_UPLOAD_SECONDS = 15.0
+MAX_FAILED_UPLOADS = 1000
+# Clients and proxies give up after about a minute without an answer.
+COPY_WAIT_SECONDS = 50.0
 LOCK_SECONDS = 3600
+
+
+def _is_rclone(request: Request) -> bool:
+    return request.headers.get("user-agent", "").startswith("rclone/")
+
+
+def _time_answer(modified_at: str | None) -> dict[str, str]:
+    """Tell the client that it need not send the date again."""
+    return {} if modified_at is None else {"X-OC-Mtime": "accepted"}
 
 
 def storable_name(name: str) -> str:
@@ -74,20 +105,62 @@ def _one_inside_the_other(first: Sequence[str], second: Sequence[str]) -> bool:
     )
 
 
-def body_size(request: Request) -> int:
-    """The announced size of a file. Space is reserved for it before the first byte."""
+def body_size(request: Request) -> int | None:
+    """The announced size of a file, or None if the client does not know it yet."""
     headers = request.headers
     # macOS sends the size in a header of its own beside a chunked body.
     value = headers.get("content-length") or headers.get("x-expected-entity-length")
     if value is None:
-        if "transfer-encoding" not in headers:
-            return 0
-        raise Refused(
-            411, "Send the file size (Content-Length). Unknown sizes are not accepted."
-        )
+        return None if "transfer-encoding" in headers else 0
     if not (value.isascii() and value.isdigit()) or len(value) > 18:
         raise Refused(400, "The file size is not a number.")
     return int(value)
+
+
+def client_checksums(request: Request) -> dict[str, str]:
+    """What the client says that it sends, for example ``SHA1:…`` from rclone."""
+    found = {}
+    for value in request.headers.get("oc-checksum", "").lower().split():
+        kind, _, digest = value.partition(":")
+        found[kind] = digest
+    return found
+
+
+class _Body:
+    """The bytes of an upload, kept only until the next chunk is complete."""
+
+    def __init__(self, call: Call) -> None:
+        self._blocks = self._read(call)
+        self._waiting = bytearray()
+
+    async def _read(self, call: Call) -> AsyncIterator[bytes]:
+        bandwidth = getattr(call.runtime, "bandwidth", None)
+        budget = bandwidth.download if bandwidth is not None else None
+        stream = aiter(call.request.stream())
+        while True:
+            try:
+                async with asyncio.timeout(STALLED_SECONDS):
+                    part = await anext(stream, None)
+            except TimeoutError:
+                raise Refused(408, "The upload stopped.") from None
+            if part is None:
+                return
+            async for block in paced_body(part, budget):
+                yield block
+
+    async def fill(self, count: int) -> int:
+        """Wait for this many bytes. Fewer mean that the body has ended."""
+        while len(self._waiting) < count:
+            block = await anext(self._blocks, None)
+            if block is None:
+                break
+            self._waiting += block
+        return len(self._waiting)
+
+    def take(self, count: int) -> bytearray:
+        taken, self._waiting = self._waiting, self._waiting[count:]
+        del taken[count:]
+        return taken
 
 
 def _check_target(place: Place, *, overwrite_folder: bool = False) -> str:
@@ -109,15 +182,18 @@ class DriveWriter:
     def __init__(
         self,
         view: DriveView,
-        uploads: ResumableUploads,
+        manager: TransferManager,
         receivers: Callable[[], ResizableSemaphore],
     ) -> None:
         self.view = view
         self.store = view.store
         self.pending = view.pending
         self.empty = view.empty
-        self.uploads = uploads
+        self.manager = manager
+        self.uploads = manager.uploads
         self.receivers = receivers
+        # Uploads of rclone that failed a moment ago, and when.
+        self._failed: OrderedDict[tuple[str, ...], float] = OrderedDict()
         # Two changes of one name take turns; others never wait for each other.
         self._names: WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
             WeakValueDictionary()
@@ -136,6 +212,15 @@ class DriveWriter:
     # ----------------------------------------------------------------- files
 
     async def put(self, call: Call) -> Response:
+        try:
+            answer = await self._put(call)
+        except BaseException:
+            self._note_failed_upload(call)
+            raise
+        self._failed.pop(self._failed_key(call), None)
+        return answer
+
+    async def _put(self, call: Call) -> Response:
         request = call.request
         if "content-range" in request.headers:
             raise Refused(400, "Send the whole file, not a part of it.")
@@ -146,18 +231,24 @@ class DriveWriter:
         place = await self.view.find(call.names)
         folder = _check_target(place)
         self._check_conditions(request, place.entry)
+        modified_at = client_time(request.headers.get("x-oc-mtime"))
         if size == 0:
             if await request_body(request):
-                raise Refused(411, "Send the file size (Content-Length).")
-            return await self._put_empty(folder, name)
+                raise Refused(400, "The upload is longer than its announced size.")
+            return await self._put_empty(folder, name, modified_at=modified_at)
         settings = self.uploads.settings
         limit = await current_upload_limit(
             settings, getattr(call.runtime, "pool", None)
         )
-        if size > limit:
+        if size is not None and size > limit:
             raise Refused(413, f"The file is larger than the limit of {limit} bytes.")
-        item = await self.uploads.create_async(
-            name, _folder_path(folder), size, webdav=True
+        item = await self._open_upload(
+            name,
+            _folder_path(folder),
+            min(CHUNK_SIZE, limit) if size is None else size,
+            # Always with a date. The upload date would change when Telegram has the
+            # file, and programs would take that for a change.
+            modified_at or stored_time(datetime.now(UTC)),
         )
         accepted = False
 
@@ -181,7 +272,12 @@ class DriveWriter:
                 return before.entry, record
 
         try:
-            await self._receive(call, item["id"], size)
+            if size is not None:
+                await self._receive(call, item["id"], size)
+            elif not await self._receive_unsized(call, item["id"], limit):
+                await self._abandon(item["id"])
+                return await self._put_empty(folder, name, modified_at=modified_at)
+            self._check_received(request, item["id"])
             replaced, record = await accept()
         except BaseException:
             if not accepted:
@@ -189,7 +285,65 @@ class DriveWriter:
             raise
         return Response(
             status_code=201 if replaced is None else 204,
-            headers={"ETag": f'"{record.id}"'},
+            headers={"ETag": f'"{record.id}"'} | _time_answer(modified_at),
+        )
+
+    async def _open_upload(
+        self, name: str, folder: str, size: int, modified_at: str
+    ) -> dict[str, Any]:
+        """Reserve space, and wait for it if earlier uploads still use it.
+
+        Clients send small files much faster than Telegram takes them. Waiting here
+        slows them down. A refusal would make rclone give up on the file.
+        """
+        deadline = time.monotonic() + ROOM_WAIT_SECONDS
+        while True:
+            try:
+                return await self.uploads.create_async(
+                    name, folder, size, modified_at=modified_at, webdav=True
+                )
+            except TransferCapacityError:
+                if time.monotonic() >= deadline:
+                    raise
+            except UploadError as error:
+                if error.status != 507 or not self.uploads.reservations():
+                    raise  # Waiting would not free any space.
+                if time.monotonic() >= deadline:
+                    raise Refused(
+                        503, str(error), headers={"Retry-After": "15"}
+                    ) from None
+            await asyncio.sleep(ROOM_CHECK_SECONDS)
+
+    def _check_received(self, request: Request, upload_id: str) -> None:
+        """Refuse a file that changed between the client and this server."""
+        wanted = client_checksums(request)
+        received = self.uploads.received_checksums(upload_id) or {}
+        for kind in wanted.keys() & received.keys():
+            if wanted[kind] != received[kind]:
+                raise Refused(
+                    400,
+                    f"The file arrived damaged: its {kind.upper()} checksum does not "
+                    "match. Send it again.",
+                )
+
+    # rclone deletes the name after every upload that failed, to remove a part of the
+    # file. TGDrive never keeps a part, so this would move the earlier file to Trash.
+
+    @staticmethod
+    def _failed_key(call: Call) -> tuple[str, ...]:
+        return (call.password.id, *(normalize("NFC", name) for name in call.names))
+
+    def _note_failed_upload(self, call: Call) -> None:
+        if _is_rclone(call.request):
+            self._failed[self._failed_key(call)] = time.monotonic()
+            while len(self._failed) > MAX_FAILED_UPLOADS:
+                self._failed.popitem(last=False)
+
+    def _follows_failed_upload(self, call: Call) -> bool:
+        failed_at = self._failed.pop(self._failed_key(call), None)
+        return (
+            failed_at is not None
+            and time.monotonic() - failed_at < FAILED_UPLOAD_SECONDS
         )
 
     async def _replaced(self, folder: str, name: str, before: Place) -> list[str]:
@@ -217,7 +371,12 @@ class DriveWriter:
             raise Refused(412, "The file has changed.")
 
     async def _put_empty(
-        self, folder: str, name: str, *, replace: bool = True
+        self,
+        folder: str,
+        name: str,
+        *,
+        replace: bool = True,
+        modified_at: str | None = None,
     ) -> Response:
         async with self._hold((folder, name)):
             before = await self.view.find_in(folder, name)
@@ -225,58 +384,65 @@ class DriveWriter:
             if before.entry is not None and (
                 isinstance(before.entry, EmptyEntry) or not replace
             ):
-                return Response(status_code=204, headers={"ETag": before.entry.etag})
+                if modified_at is not None and isinstance(before.entry, EmptyEntry):
+                    await self.empty.set_modified(before.entry.id, modified_at)
+                return Response(
+                    status_code=204,
+                    headers={"ETag": before.entry.etag} | _time_answer(modified_at),
+                )
             # A stored file can hide an empty one, which is then used again.
-            file = self.empty.named(folder, name) or await self.empty.add(folder, name)
+            file = self.empty.named(folder, name)
+            if file is None:
+                file = await self.empty.add(folder, name, modified_at)
+            elif modified_at is not None:
+                await self.empty.set_modified(file.id, modified_at)
             if before.entry is not None:
                 await self._remove(before.entry)
         return Response(
             status_code=201 if before.entry is None else 204,
-            headers={"ETag": f'"{file.id}"'},
+            headers={"ETag": f'"{file.id}"'} | _time_answer(modified_at),
         )
 
     async def _receive(self, call: Call, upload_id: str, size: int) -> None:
         """Stage the body in the same checked chunks as a browser upload."""
-        bandwidth = getattr(call.runtime, "bandwidth", None)
-        budget = bandwidth.download if bandwidth is not None else None
-
-        async def blocks() -> AsyncIterator[bytes]:
-            stream = aiter(call.request.stream())
-            while True:
-                try:
-                    async with asyncio.timeout(STALLED_SECONDS):
-                        part = await anext(stream, None)
-                except TimeoutError:
-                    raise Refused(408, "The upload stopped.") from None
-                if part is None:
-                    return
-                async for block in paced_body(part, budget):
-                    yield block
-
-        source = blocks()
-        rest = bytearray()
+        body = _Body(call)
         offset = 0
         while offset < size:
             wanted = min(CHUNK_SIZE, size - offset)
             # Memory is limited by the number of chunks received at the same time.
             async with self.receivers():
-                while len(rest) < wanted:
-                    block = await anext(source, None)
-                    if block is None:
-                        raise Refused(400, "The upload ended before the whole file.")
-                    rest += block
-                body, rest = rest, rest[wanted:]
-                del body[wanted:]
+                if await body.fill(wanted) < wanted:
+                    raise Refused(400, "The upload ended before the whole file.")
                 call.check_access()
-                await self.uploads.append(upload_id, offset, body)
+                await self.uploads.append(upload_id, offset, body.take(wanted))
             offset += wanted
-        if not rest:
-            async for block in source:
-                rest += block
-                if rest:
-                    break
-        if rest:
+        if await body.fill(1):
             raise Refused(400, "The upload is longer than its announced size.")
+
+    async def _receive_unsized(self, call: Call, upload_id: str, limit: int) -> int:
+        """Stage a body whose end nobody knows; return its size.
+
+        Space is reserved while the bytes arrive, never for the whole limit at once.
+        """
+        body = _Body(call)
+        offset = 0
+        while True:
+            async with self.receivers():
+                waiting = await body.fill(CHUNK_SIZE + 1)
+                ended = waiting <= CHUNK_SIZE
+                if offset + waiting > limit:
+                    raise Refused(
+                        413, f"The file is larger than the limit of {limit} bytes."
+                    )
+                if not waiting:
+                    return offset  # Only an empty body: a chunk leaves a byte here.
+                wanted = min(waiting, CHUNK_SIZE)
+                call.check_access()
+                await self.uploads.resize(upload_id, offset + wanted, ended=ended)
+                await self.uploads.append(upload_id, offset, body.take(wanted))
+            offset += wanted
+            if ended:
+                return offset
 
     async def _abandon(self, upload_id: str) -> None:
         """Remove what arrived of an interrupted upload and free its space."""
@@ -368,6 +534,8 @@ class DriveWriter:
             raise Refused(404, "There is nothing with this name.")
         if entry.id == ROOT_ID or entry.parent_id is None:
             raise Refused(403, "The whole drive cannot be deleted.")
+        if self._follows_failed_upload(call) and not entry.folder:
+            raise Refused(412, "The upload failed, so TGDrive keeps the earlier file.")
         async with self._hold((entry.parent_id, entry.name)):
             entry = (await self.view.find(call.names)).entry
             if entry is None:
@@ -376,13 +544,15 @@ class DriveWriter:
             await self._forget_empty(entry)
         return Response(status_code=204)
 
-    async def move(self, call: Call) -> Response:
+    async def _target(self, call: Call) -> tuple[Place, Entry, str, bool]:
+        """What MOVE or COPY takes, its new folder and name, and if it may replace."""
+        method = call.request.method
         header = call.request.headers.get("destination")
         if header is None:
-            raise Refused(400, "MOVE needs a Destination.")
+            raise Refused(400, f"{method} needs a Destination.")
         target = destination_names(header)
         if not call.names or not target:
-            raise Refused(403, "The whole drive cannot be moved or replaced.")
+            raise Refused(403, "The whole drive cannot be moved, copied or replaced.")
         if _one_inside_the_other(call.names, target):
             raise Refused(403, "A folder cannot replace itself or go into itself.")
         name = storable_name(target[-1])
@@ -394,6 +564,11 @@ class DriveWriter:
         if folder is None or not folder.folder:
             raise Refused(409, "The destination folder does not exist.")
         assert source.parent_id is not None
+        return source, folder, name, overwrite
+
+    async def move(self, call: Call) -> Response:
+        source, folder, name, overwrite = await self._target(call)
+        assert source.parent_id is not None and source.entry is not None
         async with self._hold((source.parent_id, source.entry.name), (folder.id, name)):
             entry = (await self.view.find(call.names)).entry
             if entry is None:
@@ -458,15 +633,146 @@ class DriveWriter:
         else:
             await self.pending.trash(entry.id)
 
+    # ------------------------------------------------------------------ copy
+
+    async def copy(self, call: Call) -> Response:
+        """Copy in the drive, without any bytes through this server or Telegram.
+
+        Only a very large folder takes longer than clients wait for an answer. Its
+        job goes on without them, and a client that asks again waits for it again.
+        """
+        depth = call.request.headers.get("depth", "infinity").strip().lower()
+        if depth not in {"0", "infinity"}:
+            raise Refused(400, "COPY needs Depth 0 or infinity.")
+        _, folder, name, overwrite = await self._target(call)
+        entry = await self._stored(call.names)
+        async with self._hold((folder.id, name)):
+            before = await self.view.find_in(folder.id, name)
+            replaced = before.entry
+            if replaced is not None and replaced.id == entry.id:
+                raise Refused(403, "An item cannot be copied onto itself.")
+            _check_target(before, overwrite_folder=True)
+            if replaced is not None and not overwrite:
+                raise Refused(412, "The destination already exists.")
+            if replaced is not None and replaced.folder:
+                await self._uploads_inside(replaced.id)
+            job = None
+            if isinstance(entry, EmptyEntry) or (entry.folder and depth == "0"):
+                if replaced is not None:
+                    await self._remove(replaced)
+                    await self._forget_empty(replaced)
+                if entry.folder:
+                    await owned_write(
+                        self.store.create_folder, _folder_path(folder.id), name
+                    )
+                else:
+                    await self.empty.add(folder.id, name, stored_time(entry.modified))
+            else:
+                job = await self._copy(
+                    entry, folder.id, name, replace=replaced is not None
+                )
+                if job is None or job.status is TransferStatus.COMPLETED:
+                    if isinstance(replaced, (PendingEntry, EmptyEntry)):
+                        await self._displace(replaced)
+                    elif replaced is not None:
+                        await self._forget_empty(replaced)
+        if job is not None and job.status is not TransferStatus.COMPLETED:
+            if job.terminal:
+                raise Refused(409, job.error or "The copy did not finish.")
+            return Response("The copy continues. Transfers shows its progress.", 202)
+        return Response(status_code=201 if replaced is None else 204)
+
+    async def _stored(self, names: list[str]) -> Entry:
+        """The item as soon as Telegram has all of it."""
+        deadline = time.monotonic() + FOLDER_WAIT_SECONDS
+        while isinstance(entry := (await self.view.find(names)).entry, PendingEntry):
+            if time.monotonic() >= deadline:
+                raise StillBusy
+            await asyncio.sleep(0.2)
+        if entry is None:
+            raise Refused(404, "There is nothing with this name.")
+        if entry.folder:
+            await self._uploads_inside(entry.id)
+        return entry
+
+    async def _copy(
+        self, entry: Entry, folder: str, name: str, *, replace: bool
+    ) -> TransferRecord | None:
+        """Copy a stored item. The answer is its job if it is a very large one."""
+        wanted = {
+            "copy_items": [entry.id],
+            "destination_id": folder,
+            "copy_name": name,
+        }
+        jobs = self.manager.registry.list() if entry.folder else []
+        job = next(
+            (
+                record
+                for record in jobs
+                if not record.terminal and wanted.items() <= record.context.items()
+            ),
+            None,
+        )
+        if job is None:
+            copy = await copy_items(
+                self.manager,
+                ["/" + entry.id],
+                _folder_path(folder),
+                name=name,
+                replace=replace,
+            )
+            job = copy.job
+            if entry.folder:
+                await self._copy_empty(copy.id, entry.id)
+        if job is not None and job.task is not None:
+            await asyncio.wait({job.task}, timeout=COPY_WAIT_SECONDS)
+        return job
+
+    async def _copy_empty(self, copy: str, folder: str) -> None:
+        """Copy the empty files in a folder, which are not in the catalog."""
+        files = self.empty.all()
+        if not files:
+            return
+        paths = await asyncio.to_thread(
+            self.store.resolve_ids, {file.parent_id for file in files}
+        )
+        for file in files:
+            if folder in paths.get(file.parent_id, "").split("/"):
+                with suppress(TooManyEmptyFiles):
+                    parent = copy_id(copy, file.parent_id)
+                    await self.empty.add(parent, file.name, file.modified_at)
+
     # ------------------------------------------------- what file managers need
 
     async def proppatch(self, call: Call) -> Response:
-        names = read_proppatch(await request_body(call.request))
+        change = read_proppatch(await request_body(call.request))
         entry = (await self.view.find(call.names)).entry
         if entry is None:
             raise Refused(404, "There is nothing with this name.")
+        # A change of properties succeeds completely or not at all.
+        refused = refused_properties(change, folder=entry.folder)
+        if change.modified_at is not None and not refused and not entry.folder:
+            await self._set_modified(call, entry, change.modified_at)
         address = href(call.names, folder=entry.folder)
-        return Response(patched(address, names), 207, media_type=CONTENT_TYPE)
+        content = patched(address, change.names, refused)
+        return Response(content, 207, media_type=CONTENT_TYPE)
+
+    async def _set_modified(self, call: Call, entry: Entry, modified_at: str) -> None:
+        """Keep the date of a file, wherever its bytes are at the moment."""
+        assert entry.parent_id is not None
+        async with self._hold((entry.parent_id, entry.name)):
+            current = (await self.view.find(call.names)).entry
+            if current is None or current.folder:
+                raise Refused(404, "There is nothing with this name.")
+            if isinstance(current, EmptyEntry):
+                await self.empty.set_modified(current.id, modified_at)
+            elif not (
+                isinstance(current, PendingEntry)
+                and await self.pending.set_modified(current.id, modified_at)
+            ):
+                await owned_write(
+                    self.store.set_modified, "/" + current.id, modified_at
+                )
 
     async def lock(self, call: Call) -> Response:
         """Say yes. Windows and macOS write only to servers with locks.

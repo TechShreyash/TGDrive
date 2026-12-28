@@ -60,6 +60,7 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
+from tgdrive.storage.client_facts import client_facts
 from tgdrive.storage.deletion_batches import continued_deletions
 from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.portable_catalog import COUNTER_FIELDS, PortableCatalog
@@ -859,6 +860,7 @@ def _database_nodes(rows):
             for key in ("poster", "thumbnail", "storyboard", "preview_failures"):
                 if row.get(key) is not None:
                     values[key] = row[key]
+            values |= client_facts(row)
         values["part_count"] = len(values.get("parts") or [None])
         yield PortableCatalog.node_document(
             row["_id"], row["parent_id"], row["name"], row["kind"], **values

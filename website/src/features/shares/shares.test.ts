@@ -3,7 +3,7 @@ import { api, ApiError } from "../../shared/api";
 import type { Share } from "../../shared/types";
 import { makeItem } from "../files/listingTestHarness";
 import { shareExpired, shareUrl } from "./shareLinks";
-import { currentShareLocation } from "./SharesView";
+import { currentShareLocation, expiryNotice } from "./SharesView";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -47,6 +47,36 @@ describe("shared link expiry", () => {
             shareExpired({ ...base, expires_at: "2020-01-01T00:00:00Z" }),
         ).toBe(true);
         expect(shareExpired({ ...base, expires_at: null })).toBe(false);
+    });
+});
+
+describe("the expiry column", () => {
+    const now = Date.parse("2026-12-28T12:00:00Z");
+    const notice = (expires_at: string | null) =>
+        expiryNotice(
+            { path: "/file", created_at: "2026-01-01T00:00:00Z", expires_at },
+            now,
+        );
+
+    it.each([
+        ["2026-12-31T12:00:00Z", "3 days left"],
+        ["2026-12-29T13:00:00Z", "1 day left"],
+        ["2026-12-29T11:00:00Z", "23 hours left"],
+        ["2026-12-28T12:20:00Z", "Under 1 hour left"],
+    ])("counts down a link that ends at %s", (end, text) => {
+        expect(notice(end)).toEqual({ state: "soon", text });
+    });
+
+    it("shows a plain date until then, and says when a link has ended", () => {
+        expect(notice(null)).toEqual({ state: "none", text: "No expiry" });
+        expect(notice("2027-01-15T12:00:00Z")).toEqual({
+            state: "later",
+            text: expect.stringMatching(/^(?!Expired).*2027/),
+        });
+        expect(notice("2026-12-28T12:00:00Z")).toEqual({
+            state: "ended",
+            text: expect.stringMatching(/^Expired .*2026/),
+        });
     });
 });
 

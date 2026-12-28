@@ -462,7 +462,7 @@ def test_ui_polish_batched_visual_states(
                 expect(page.locator(".connection-management input")).to_have_count(0)
             elif route == "storage":
                 expect(
-                    page.get_by_role("heading", name="TGDrive library", exact=True)
+                    page.get_by_role("heading", name="Your drive", exact=True)
                 ).to_have_count(0)
                 expect(
                     page.get_by_role("progressbar", name="Reserved Upload Staging")

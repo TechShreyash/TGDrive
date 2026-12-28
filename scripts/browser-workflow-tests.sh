@@ -20,6 +20,12 @@ while IFS= read -r -d '' path; do
             if [[ -f "$path" ]]; then
                 printf '%s\0' "$path"
             fi ;;
+        website/src/features/settings/MainBotCard*|tgdrive/telegram/bot_*.py|tgdrive/settings/bot_settings.py)
+            printf '%s\0' tests/browser/test_browser_main_bot.py ;;&
+        website/src/features/settings/WebDavSettings*|tgdrive/webdav/*)
+            printf '%s\0' tests/browser/test_browser_webdav.py ;;&
+        tgdrive/web/app.py)
+            printf '%s\0' tests/browser/test_browser_{auth_and_settings,demo_access,demo_mode}.py ;;
         website/src/features/settings/BotModeSettings*|tgdrive/settings/bot_settings.py|tgdrive/telegram/bot_*.py)
             printf '%s\0' tests/browser/test_browser_bot_settings.py ;;
         website/src/features/settings/*|tgdrive/settings/managed_settings.py|\
@@ -82,7 +88,7 @@ while IFS= read -r -d '' path; do
             printf '%s\0' tests/browser/test_browser_performance_ui.py tests/browser/test_performance_ui.py ;;
         website/src/features/logs/*|tgdrive/observability/*log*.py)
             printf '%s\0' tests/browser/test_browser_owner_logs.py ;;
-        website/src/features/performance/PerformancePanel*|website/src/features/performance/PerformanceOverviewTab*|website/src/features/performance/MetricChart*|tgdrive/observability/performance_api.py|tgdrive/observability/resource_metrics.py)
+        website/src/features/performance/PerformancePanel*|website/src/features/performance/PerformanceOverviewTab*|website/src/features/performance/kit/*|tgdrive/observability/performance_api.py|tgdrive/observability/resource_metrics.py)
             printf '%s\0' tests/browser/test_browser_history_ui.py ;;&
         website/src/features/performance/PerformanceSettings*|tgdrive/settings/performance_preferences.py)
             printf '%s\0' tests/browser/test_browser_cache_controls.py ;;&

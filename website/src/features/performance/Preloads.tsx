@@ -87,10 +87,7 @@ export function CacheCoverage({
                 <span className="cached-file-meta">
                     {complete
                         ? formatBytes(file.size)
-                        : formatByteProgress(ready, file.size) +
-                          " cached · " +
-                          percent +
-                          "%"}
+                        : formatByteProgress(ready, file.size) + " cached"}
                 </span>
             </div>
             <span className="cache-ready-state" data-complete={complete}>
@@ -120,6 +117,9 @@ export function CacheCoverage({
                     />
                 ))}
             </svg>
+            {!complete && (
+                <span className="cache-coverage-percent">{percent}%</span>
+            )}
         </div>
     );
 }
@@ -208,15 +208,18 @@ export function currentPreloadJobs(jobs: PreloadJob[]): PreloadJob[] {
         return true;
     });
 }
-/** Say why a file is only partly cached, using its latest preload outcome. */
-export function partialCacheNote(job?: PreloadJob): string {
+/**
+ * Say why a file is only partly cached when its latest preload explains it.
+ * Parts kept from normal use are explained once above the list instead.
+ */
+export function partialCacheNote(job?: PreloadJob): string | undefined {
     if (job?.state === "failed")
         return "To try again, choose Preload file from its menu in My Files.";
     if (job?.state === "cancelled")
         return "The last preload was cancelled. Bytes cached so far stay available.";
     if (job?.state === "ready" && job.target_bytes >= job.size)
         return "Some cached bytes have since expired or made room for other files.";
-    return "Only recently used parts are cached. Preload the file to cache all of it.";
+    return undefined;
 }
 function jobLabel(job: PreloadJob) {
     return job.state === "ready"
@@ -234,10 +237,13 @@ function jobLabel(job: PreloadJob) {
 export default function Preloads({
     onError,
     onNotice,
+    demoMode = false,
     query = "",
 }: {
     onError?: (message: string) => void;
     onNotice?: (message: string, error?: boolean) => void;
+    /** Visitors of a public demo see the cache but cannot clear it. */
+    demoMode?: boolean;
     query?: string;
 }) {
     const [snapshot, setSnapshot] = useState<PreloadSnapshot | null>(null);
@@ -479,6 +485,13 @@ export default function Preloads({
                         aria-labelledby="cached-files-heading"
                     >
                         <h3 id="cached-files-heading">Cached entries</h3>
+                        {readyCount < files.length && (
+                            <p className="preload-inventory-help">
+                                Partial entries hold the parts used recently. To
+                                cache a whole file, choose Preload file from its
+                                menu in My Files.
+                            </p>
+                        )}
                         <div className="preload-inventory-toolbar">
                             <div
                                 className="preload-filters"
@@ -540,6 +553,7 @@ export default function Preloads({
                                 <button
                                     className="secondary-button"
                                     disabled={
+                                        demoMode ||
                                         !!busy ||
                                         refreshing ||
                                         (!files.length && !hasActiveJobs)
@@ -549,7 +563,11 @@ export default function Preloads({
                                         setClearing({});
                                     }}
                                     aria-label="Clear Cache"
-                                    title="Clear all cached entries"
+                                    title={
+                                        demoMode
+                                            ? "Only the owner can clear the cache"
+                                            : "Clear all cached entries"
+                                    }
                                 >
                                     {busy === "clear" ? (
                                         <Spinner />
@@ -577,6 +595,10 @@ export default function Preloads({
                                         const job = pending.find(
                                             (job) => job.file_id === file.id,
                                         );
+                                        const note =
+                                            !cachedFileComplete(file) &&
+                                            file.purpose !== "poster" &&
+                                            partialCacheNote(latest);
                                         return (
                                             <li
                                                 className="cached-file"
@@ -651,7 +673,9 @@ export default function Preloads({
                                                     <button
                                                         className="icon-button"
                                                         disabled={
-                                                            !!busy || refreshing
+                                                            demoMode ||
+                                                            !!busy ||
+                                                            refreshing
                                                         }
                                                         aria-label={
                                                             "Evict cached bytes for " +
@@ -659,7 +683,11 @@ export default function Preloads({
                                                                 file,
                                                             )
                                                         }
-                                                        title="Clear cached bytes"
+                                                        title={
+                                                            demoMode
+                                                                ? "Only the owner can clear the cache"
+                                                                : "Clear cached bytes"
+                                                        }
                                                         onClick={() => {
                                                             setClearError("");
                                                             setClearing({
@@ -690,20 +718,11 @@ export default function Preloads({
                                                         {job.error}
                                                     </p>
                                                 )}
-                                                {!cachedFileComplete(file) &&
-                                                    file.purpose !== "poster" &&
-                                                    ![
-                                                        "queued",
-                                                        "preparing",
-                                                    ].includes(
-                                                        latest?.state ?? "",
-                                                    ) && (
-                                                        <p className="cached-file-note">
-                                                            {partialCacheNote(
-                                                                latest,
-                                                            )}
-                                                        </p>
-                                                    )}
+                                                {note && (
+                                                    <p className="cached-file-note">
+                                                        {note}
+                                                    </p>
+                                                )}
                                             </li>
                                         );
                                     })}

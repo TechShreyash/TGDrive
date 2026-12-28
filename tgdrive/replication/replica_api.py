@@ -31,6 +31,7 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
+from tgdrive.web.demo_access import is_demo_restricted
 
 
 class ConfigureReplica(PrivateModel):
@@ -91,7 +92,10 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
     @app.get("/api/v1/replica", dependencies=admin)
     async def status(request: Request, response: Response):
         response.headers["Cache-Control"] = "no-store"
-        return await asyncio.to_thread(service(request).status)
+        result = await asyncio.to_thread(service(request).status)
+        if is_demo_restricted(request):
+            return result | {"file_restore_allowed": False}
+        return result
 
     @app.post(
         "/api/v1/replica/configure",
@@ -174,8 +178,6 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
 
     @app.post("/api/v1/replica/import", dependencies=admin)
     async def import_file(request: Request):
-        if settings.demo_mode:
-            raise HTTPException(403, "Backup restore is disabled in demo mode")
         if (
             request.headers.get("content-type", "").split(";", 1)[0]
             != "application/octet-stream"
@@ -300,8 +302,6 @@ def register_replica_routes(app, settings, require_admin, get_runtime):
     @app.post("/api/v1/replica/restore", dependencies=admin)
     async def restore_discovered(request: Request):
         """One-click restore of the backup found in the storage channel."""
-        if settings.demo_mode:
-            raise HTTPException(403, "Backup restore is disabled in demo mode")
         current = service(request)
         async with current.control:
             return await invoke(current.restore_discovered())

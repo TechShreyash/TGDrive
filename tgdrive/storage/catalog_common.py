@@ -37,7 +37,14 @@ LIGHT_NODE_PROJECTION = {
     "thumbnail.nonce": 0,
     "storyboard": 0,
     "preview_failures": 0,
+    "checksums": 0,
     "tokens": 0,
+}
+# WebDAV clients compare files by checksum. Nobody else needs them in a listing.
+CHECKSUM_PROJECTION = {
+    field: value
+    for field, value in LIGHT_NODE_PROJECTION.items()
+    if field != "checksums"
 }
 BATCH_SIZE = 1000
 RECORD_RETENTION = timedelta(days=7)
@@ -165,7 +172,11 @@ def ensure_visible(chain: list[dict[str, Any]], include_trashed: bool = False) -
 
 
 def node_record(
-    row: dict[str, Any], full_path: str, *, message: bool = False
+    row: dict[str, Any],
+    full_path: str,
+    *,
+    message: bool = False,
+    checksums: bool = False,
 ) -> dict[str, Any]:
     result = dict(
         id=row["_id"],
@@ -179,12 +190,16 @@ def node_record(
         result["starred"] = True
     if row["kind"] == "file":
         result["part_count"] = row["part_count"]
+        if row.get("modified_at") is not None:
+            result["modified_at"] = row["modified_at"]
         if row.get("thumbnail"):
             result["thumbnail_version"] = row["thumbnail"]["sha256"][:16]
     if message:
         result["message_id"] = row["message_id"]
         if row.get("sha256") is not None:
             result["sha256"] = row["sha256"]
+    if checksums and row.get("checksums"):
+        result["checksums"] = row["checksums"]
     return result
 
 
@@ -201,6 +216,7 @@ _CHAIN_FIELDS = (
     "trashed",
     "starred",
     "upload_date",
+    "modified_at",
     "part_count",
 )
 

@@ -95,7 +95,7 @@ def test_encrypted_original_can_play_and_seek_across_parts(server, desktop):
     [
         ("connections", "SettingsManagement", "Storage Clients"),
         ("storage", "StorageView", "MongoDB catalog"),
-        ("performance", "PerformancePanel", "TGDrive library"),
+        ("performance", "PerformancePanel", "Your drive"),
         ("settings&section=cache", "PerformanceSettings", "Cache and preloading"),
         ("settings&section=regional", "PerformanceSettings", "Regional settings"),
     ],
@@ -139,7 +139,7 @@ def test_first_settings_open_loads_bot_imports(server, desktop):
     settings = page.get_by_role("navigation", name="Settings sections")
     settings.get_by_role("link", name="Transfer limits", exact=True).click()
     expect(
-        page.get_by_role("heading", name="Uploads and Telegram", exact=True)
+        page.get_by_role("heading", name="Transfer limits", exact=True)
     ).to_be_visible()
     settings.get_by_role("link", name="Bot imports", exact=True).click()
     expect(

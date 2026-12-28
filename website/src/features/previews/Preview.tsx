@@ -1041,6 +1041,14 @@ function PreviewContent({
                             <dt>Added</dt>
                             <dd>{formatDate(item.upload_date)}</dd>
                         </div>
+                        {item.modified_at &&
+                            formatDate(item.modified_at) !==
+                                formatDate(item.upload_date) && (
+                                <div>
+                                    <dt>Modified</dt>
+                                    <dd>{formatDate(item.modified_at)}</dd>
+                                </div>
+                            )}
                     </dl>
                 </section>
             ) : (

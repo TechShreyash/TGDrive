@@ -55,12 +55,6 @@
 .folder-upload-action {
     white-space: nowrap;
 }
-.transfer-item-path {
-    display: block;
-    color: var(--muted);
-    font-size: 12px;
-    overflow-wrap: anywhere;
-}
 
 .folder-upload-destination {
     margin: 0 0 12px;

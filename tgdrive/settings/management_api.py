@@ -90,7 +90,11 @@ def register_management_routes(app, settings, *, require_admin, get_runtime):
     @app.exception_handler(SettingsProblem)
     async def settings_problem(_request: Request, error: SettingsProblem):
         return JSONResponse(
-            {"detail": str(error), "code": error.code}, status_code=error.status
+            {"detail": str(error), "code": error.code},
+            status_code=error.status,
+            headers={"Retry-After": str(error.retry_after)}
+            if error.retry_after
+            else None,
         )
 
     @app.get("/api/v1/settings", dependencies=admin)

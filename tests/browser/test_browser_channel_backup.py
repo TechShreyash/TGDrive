@@ -377,6 +377,47 @@ def test_unconfirmed_telegram_backup_explains_how_to_check_again(
     capture(page, f"recovery-unconfirmed-{width}.png")
 
 
+def test_a_found_backup_offers_a_restore_and_nothing_to_resume(server, desktop):
+    _, page = desktop
+    page.set_viewport_size({"width": 1440, "height": 760})
+    assert page.request.post(
+        server.url + "/__test__/replica/recovery-only", headers=CONTROL
+    ).ok
+
+    def found(route):
+        response = route.fetch()
+        status = response.json()
+        status.update(
+            phase="paused",
+            error=None,
+            recovery_started=False,
+            recovery_candidate={
+                "revision": 1284,
+                "files": 2316,
+                "bytes": 418 * 1024**3,
+                "channel": status["source_channel"],
+                "complete": False,
+                "has_database": True,
+                "source_is_backup": False,
+                "discovered": True,
+                "created_at": "2026-12-28T09:24:11+00:00",
+            },
+        )
+        route.fulfill(response=response, json=status)
+
+    page.route("**/api/v1/replica", found)
+    login(page, server.url)
+    section = page.get_by_role("region", name="Recover your drive", exact=True)
+    expect(section.locator(".channel-backup-phase")).to_have_text("No recovery started")
+    expect(
+        section.get_by_role("button", name="Restore drive", exact=True)
+    ).to_be_enabled()
+    expect(
+        section.get_by_role("button", name="Resume recovery", exact=True)
+    ).to_have_count(0)
+    capture(page, "storage-recovery.png")
+
+
 @pytest.mark.parametrize(
     "catalog_only,width,theme", [(False, 320, "light"), (True, 390, "dark")]
 )
@@ -634,7 +675,7 @@ def test_demo_file_restore_is_disabled_without_disabling_private_backup_exports(
     section.get_by_text("Restore backup", exact=True).click()
     expect(
         section.get_by_text(
-            "Recovery-file restore is unavailable in demo mode.", exact=False
+            "Only the owner of this demo can restore a recovery file.", exact=False
         )
     ).to_be_visible()
     expect(

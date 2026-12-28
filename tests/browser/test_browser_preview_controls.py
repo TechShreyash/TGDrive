@@ -349,7 +349,9 @@ def test_video_fullscreen_buttons_share_player_surface(server, desktop):
 
 def test_settings_discard_icon_has_shared_gap(server, desktop):
     _, page = desktop
-    login(page, server.url + "/?view=settings&section=regional")
+    login(page, server.url + "/?view=settings&section=transfers")
+    # The bar with this button is only there while a change is unsaved.
+    page.get_by_label("File split size (MiB)", exact=True).fill("512")
     button = page.get_by_role("button", name="Discard changes", exact=True)
     expect(button).to_be_visible()
     assert (

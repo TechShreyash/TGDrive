@@ -75,6 +75,27 @@ export function eventFacts(event: LogEvent): string[] {
     return facts;
 }
 
+/**
+ * What stands beside the title in a row. The icon, the area and a filename
+ * already say that a file was uploaded, so that sentence waits in the details.
+ */
+export function rowFacts(event: LogEvent): string[] {
+    const facts = eventFacts(event);
+    if (isProblem(event) || event.summary === eventTitle(event)) return facts;
+    if ((event.details?.count ?? 1) > 1 && event.summary)
+        return [event.summary, ...facts];
+    return event.outcome === "Cancelled" ? ["Cancelled", ...facts] : facts;
+}
+
+/** The sentences that the row does not show: below it, or in its details. */
+export function eventSentences(event: LogEvent): string {
+    const { summary, next_step: next } = event;
+    const step = next && next.charAt(0).toUpperCase() + next.slice(1);
+    const shown =
+        summary === eventTitle(event) || rowFacts(event).includes(summary!);
+    return [shown ? null : summary, step].filter(Boolean).join(" ");
+}
+
 /** Everything that helps to find the same work in the container log. */
 export function technicalDetails(event: LogEvent): [string, string][] {
     const details = event.details ?? {};

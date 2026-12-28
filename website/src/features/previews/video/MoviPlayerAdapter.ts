@@ -447,13 +447,19 @@ export class MoviPlayerAdapter {
         return typeof event.detail === "string" ? event.detail : undefined;
     }
 
+    static isTimelineEvent(event: Event): boolean {
+        return event
+            .composedPath()
+            .some(
+                (node) =>
+                    node instanceof Element &&
+                    node.matches(".movi-progress-bar, [part~=progress-bar]"),
+            );
+    }
+
     static isSeekIntentEvent(event: Event): boolean {
         const path = event.composedPath();
-        const timeline = path.some(
-            (node) =>
-                node instanceof Element &&
-                node.matches(".movi-progress-bar, [part~=progress-bar]"),
-        );
+        const timeline = MoviPlayerAdapter.isTimelineEvent(event);
         const key =
             event instanceof KeyboardEvent &&
             ["ArrowLeft", "ArrowRight", "Home", "End", "j", "l"].includes(

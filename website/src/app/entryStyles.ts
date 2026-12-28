@@ -58,7 +58,6 @@ import "../shared/refresh.css";
 import "../shared/pages/monitor.css";
 import "../shared/pages/settings.css";
 import "../shared/pages/connections.css";
-import "../shared/pages/storage.css";
 import "../shared/pages/dialogs.css";
 import "../shared/pages/previews.css";
 import "../shared/pages/motion.css";

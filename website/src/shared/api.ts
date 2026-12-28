@@ -273,6 +273,7 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
             folderUpload?: FolderUploadMetadata,
             client_request_id?: string,
             replaces_upload_id?: string,
+            modified_at?: string,
         ) =>
             send<UploadSnapshot>("/api/v1/uploads", {
                 name,
@@ -280,6 +281,7 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
                 total_size,
                 client_request_id,
                 replaces_upload_id,
+                modified_at,
                 ...(folderUpload ? { folder_upload: folderUpload } : {}),
             }),
         uploadHead: async (
@@ -714,6 +716,23 @@ export const api = {
                 allow_public_exposure,
             }),
         ),
+    /** Copies are there at once, unless there are too many for one request. */
+    copy: async (
+        paths: string[],
+        destination: string,
+        allow_public_exposure = false,
+    ) => {
+        let continues = false;
+        await inParts(paths, async (part) => {
+            const { job } = await request<{ job: Job | null }>(
+                "/api/v1/nodes/copy",
+                { paths: part, destination, allow_public_exposure },
+            );
+            continues ||= job !== null;
+            return {};
+        });
+        return { continues };
+    },
     shares: async (signal?: AbortSignal) => {
         const shares: Share[] = [];
         const params = new URLSearchParams({ limit: "200" });

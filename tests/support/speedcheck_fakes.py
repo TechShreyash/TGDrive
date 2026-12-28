@@ -11,6 +11,7 @@ from typing import Any
 from tgdrive.core import encryption
 
 MIB = 1024 * 1024
+PART = MIB // 2
 
 
 class FakeTelegram:
@@ -20,7 +21,9 @@ class FakeTelegram:
         self.messages: dict[int, bytes] = {}
         self.requests: dict[tuple[str, int], int] = {}
         self.captions: set[str] = set()
-        self.uploaded = 0
+        # Bytes that became a message, and bytes of uploads that ended before that.
+        self.uploaded = self.unpublished = 0
+        self.downloaded = 0
         self.deletions_fail = False
         # Deletions wait here until a test lets them continue.
         self.may_delete = asyncio.Event()
@@ -61,6 +64,30 @@ class FakeAccount:
     async def stop(self) -> None:
         self.is_connected = False
 
+    async def _upload(
+        self,
+        size: int,
+        progress: Callable[[int, int], object] | None,
+    ) -> None:
+        if self.error is not None:
+            raise self.error
+        for done in range(PART, size + 1, PART):
+            await asyncio.sleep(self.seconds_per_mib / 2)
+            if progress is not None:
+                progress(done, size)
+
+    async def send_unpublished(
+        self,
+        path: Path,
+        *,
+        size: int,
+        nonce: str,
+        progress: Callable[[int, int], object] | None = None,
+    ) -> None:
+        assert nonce and path.stat().st_size >= size
+        await self._upload(size, progress)
+        self.telegram.unpublished += size
+
     async def send_staged(
         self,
         channel: int,
@@ -69,8 +96,8 @@ class FakeAccount:
         file_name: str,
         random_id: int,
         caption: str,
-        offset: int,
         size: int,
+        offset: int = 0,
         generate_thumbnail: bool,
         progress: Callable[[int, int], object] | None = None,
         before_dispatch: Callable[[], Awaitable[None]] | None = None,
@@ -79,12 +106,7 @@ class FakeAccount:
         assert not generate_thumbnail
         content = path.read_bytes()[offset : offset + size]
         assert len(content) == size
-        if self.error is not None:
-            raise self.error
-        for done in range(MIB, size + 1, MIB):
-            await asyncio.sleep(self.seconds_per_mib)
-            if progress is not None:
-                progress(done, size)
+        await self._upload(size, progress)
         if before_dispatch is not None:
             await before_dispatch()
         identity = self.telegram.publish(
@@ -110,7 +132,9 @@ class FakeAccount:
             content = bytes(len(content))
         for index in range(limit):
             await asyncio.sleep(self.seconds_per_mib)
-            yield content[index * MIB : (index + 1) * MIB]
+            block = content[index * MIB : (index + 1) * MIB]
+            self.telegram.downloaded += len(block)
+            yield block
 
     async def delete_messages(self, channel: int, message_ids: list[int]) -> None:
         self.telegram.deleting.set()

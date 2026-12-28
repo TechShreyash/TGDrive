@@ -24,7 +24,7 @@ from tgdrive.core.concurrency import await_owned
 from tgdrive.core.runtime import drive_admission
 from tgdrive.core.system_resources import cpu_snapshot, memory_snapshot
 from tgdrive.settings.managed_settings import SettingsProblem
-from tgdrive.speedcheck import server_parts
+from tgdrive.speedcheck import last_result, server_parts
 from tgdrive.speedcheck.cleanup_record import (
     TEMPORARY_FOLDER,
     CleanupRecord,
@@ -47,21 +47,27 @@ REACTION_INTERVAL = 0.05
 # Test messages of an earlier check, looked for again after these pauses.
 RETRY_PAUSES = (30.0, 60.0, 300.0, 1800.0)
 CLOSE_SECONDS = 8.0
+# Visitors of a public demo share one small server. Until this long after a check,
+# they get its result instead of a new check.
+VISITOR_PAUSE_SECONDS = 300.0
 
 
 @dataclass(frozen=True, slots=True)
 class Sizes:
     disk: int
     cache: int
-    telegram_file: int
+    # The most that one Telegram account moves at a time.
+    telegram: int
 
     @property
     def largest(self) -> int:
-        return max(self.disk, self.telegram_file)
+        return max(self.disk, self.telegram)
 
 
-NORMAL = Sizes(disk=32 * MIB, cache=16 * MIB, telegram_file=8 * MIB)
-SMALL = Sizes(disk=8 * MIB, cache=4 * MIB, telegram_file=2 * MIB)
+# With eleven accounts or more, both checks send the same amount to Telegram: less
+# than this for each account would mostly measure how a transfer starts.
+NORMAL = Sizes(disk=32 * MIB, cache=16 * MIB, telegram=8 * MIB)
+SMALL = Sizes(disk=8 * MIB, cache=4 * MIB, telegram=2 * MIB)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +76,8 @@ class Options:
     small: bool = False
     # Readings of the browser that started the check, by part.
     browser: tuple[tuple[str, float], ...] = ()
+    # A visitor of a public demo, who joins a running or recent check.
+    visitor: bool = False
 
 
 class _Paused(Exception):
@@ -89,11 +97,14 @@ class SpeedCheck:
         self._step = self._detail = ""
         self._done = self._steps = 0
         self._started = 0.0
+        self._ended: float | None = None
+        self._measured = 0.0
         self._delays: list[float] = []
         self._closing = self._cleaning = False
         # An earlier cleanup and a new check use the same record and folders.
         self._leftovers_lock = asyncio.Lock()
         self.report: Report | None = None
+        self._last: last_result.LastResult | None = None
 
     # --------------------------------------------------------------- state
 
@@ -116,7 +127,20 @@ class SpeedCheck:
                 round(time.monotonic() - self._started, 1) if self.running else None
             ),
             "report": self.report,
+            "report_age_seconds": (
+                round(time.monotonic() - self._measured)
+                if self.report is not None
+                else None
+            ),
         }
+
+    @property
+    def _shared(self) -> bool:
+        """Whether a visitor gets the current check instead of a new one."""
+        return self.running or (
+            self._ended is not None
+            and time.monotonic() - self._ended < VISITOR_PAUSE_SECONDS
+        )
 
     async def start(self, options: Options) -> dict[str, Any]:
         """Begin a check, or say why it cannot run now."""
@@ -128,6 +152,8 @@ class SpeedCheck:
                 status=409,
             )
         # No await from here to the new task, so two requests cannot both start.
+        if options.visitor and self._shared:
+            return self.snapshot()
         if self.running:
             raise SettingsProblem(
                 "A speed check is already running.",
@@ -183,6 +209,7 @@ class SpeedCheck:
         reaction = asyncio.create_task(self._watch_reaction())
         try:
             self.report = await self._measure(options)
+            self._measured = time.monotonic()
             phase = "finished"
             logger.info("Speed check finished: %s", self.report["slowest"])
         except asyncio.CancelledError:
@@ -202,13 +229,29 @@ class SpeedCheck:
             self._cleaning = True
             self._step = "Removing the test files"
             try:
+                if phase == "finished":
+                    await self._remember()
                 await self._clean_up()
             finally:
                 self._phase, self._step = phase, ""
+                self._ended = time.monotonic()
+
+    async def _remember(self) -> None:
+        assert self.report is not None
+        try:
+            await asyncio.to_thread(
+                last_result.save,
+                self._settings.resolved_data_dir,
+                self.report,
+                self._last,
+            )
+        except OSError as error:  # The page still has the result.
+            logger.warning("Speed check result not saved: %s", type(error).__name__)
 
     async def _measure(self, options: Options) -> Report:
         settings = self._settings
         data_dir, cache_dir = settings.resolved_data_dir, settings.resolved_cache_dir
+        self._last = await asyncio.to_thread(last_result.load, data_dir)
         # Messages of an earlier check must be gone before new ones are sent.
         async with self._leftovers_lock:
             leftovers = (
@@ -239,8 +282,12 @@ class SpeedCheck:
             )
             stages += await self._measure_parts(parts)
         stages += self._reaction()
+        if self._last is not None and not busy:
+            kind = "small" if small else "full"
+            last_result.compare(stages, self._last.values.get(kind, {}))
         if small:
-            notes.append("A small check ran. Its speeds are less exact.")
+            who = "A visitor started this small check" if options.visitor else ""
+            notes.append(f"{who or 'A small check ran'}. Its speeds are less exact.")
         if busy:
             notes.append(
                 "Uploads, downloads or playback ran at the same time. The results "
@@ -325,13 +372,18 @@ class SpeedCheck:
                 self._settings.storage_channel,
                 self._record,
                 files,
-                file_bytes=sizes.telegram_file,
+                largest=sizes.telegram,
                 available_memory=memory_snapshot()["available_bytes"],
                 limits=self._speed_limits(),
+                split_mib=getattr(self._settings, "upload_split_mib", 0),
             )
             parts += [
                 ("Sending to Telegram", ("telegram_upload",), check.upload),
-                ("Reading from Telegram", ("telegram_download",), check.download),
+                (
+                    "Reading from Telegram",
+                    ("telegram_download", "telegram_first_block"),
+                    check.download,
+                ),
             ]
         return parts
 

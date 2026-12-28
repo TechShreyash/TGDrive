@@ -34,6 +34,7 @@ from tgdrive.transfers.history_store import TransferHistoryStore
 from tgdrive.transfers.lifecycle import (
     ARCHIVE_KINDS,
     BotIntake,
+    CopyJob,
     DeletionIntent,
     DeviceUpload,
     TransferLifecycle,
@@ -472,10 +473,12 @@ class TransferRecord:
 
     @property
     def staged_upload(self) -> bool:
-        """An upload whose bytes are complete on this server, so it can repeat."""
+        """A transfer that can repeat with what this server and Telegram have."""
         if self.ordinary_upload:
             return True
         lc = self.lifecycle
+        if isinstance(lc, CopyJob):
+            return True
         if isinstance(lc, UrlImport):
             return bool(lc.local_path and lc.size)
         return isinstance(lc, WorkspaceJob) and (
@@ -662,6 +665,9 @@ class TransferRecord:
         if isinstance(lc, DeletionIntent):
             stage_kind = "delete"
             workspace_kind = None
+        elif isinstance(lc, CopyJob):
+            stage_kind = "copy"
+            workspace_kind = None
         elif isinstance(lc, BotIntake):
             stage_kind = "bot_intake"
             workspace_kind = None
@@ -845,8 +851,11 @@ class TransferRecord:
             "speed_bytes_per_second": speed,
             "eta_seconds": eta,
         }
-        if isinstance(lc, DeletionIntent) and phase == "deleting" and self.current:
-            # A large folder is removed in batches, counted in items.
+        if (
+            (isinstance(lc, DeletionIntent) and phase == "deleting")
+            or isinstance(lc, CopyJob)
+        ) and self.current:
+            # Large folders are handled in batches, counted in items.
             result["percentage"] = min(100, 100 * self.current / max(1, self.total))
         result.update(
             self._structural_stage(
@@ -1093,7 +1102,7 @@ class TransferRegistry:
             and not record.ordinary_upload
             and not record.bot_import
             and record.workspace_job_kind is None
-            and not isinstance(lifecycle, DeletionIntent)
+            and not isinstance(lifecycle, (DeletionIntent, CopyJob))
             and (
                 record.status is TransferStatus.RUNNING
                 or record.phase == "interrupted"
@@ -1522,7 +1531,7 @@ class TransferRegistry:
         kind = record.context.get("kind")
         kind = (
             kind
-            if kind in {"upload", "remote", "torrent", "delete", "receiving"}
+            if kind in {"upload", "remote", "torrent", "delete", "receiving", "copy"}
             else "transfer"
         )
         now = time.time()
@@ -1673,6 +1682,7 @@ class TransferRegistry:
                 "extract",
                 "pdf_password",
                 "delete",
+                "copy",
             }
             and record.status
             not in {TransferStatus.COMPLETED, TransferStatus.CANCELLED}

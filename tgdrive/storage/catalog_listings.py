@@ -26,6 +26,7 @@ from tgdrive.core.errors import (
     ValidationError,
 )
 from tgdrive.storage.catalog_common import (
+    CHECKSUM_PROJECTION,
     LIGHT_NODE_PROJECTION,
     CatalogGraph,
     Chain,
@@ -67,6 +68,7 @@ _SEARCH_FIELDS = dict.fromkeys(
         "kind",
         "size",
         "upload_date",
+        "modified_at",
         "parent_id",
         "trashed",
         "starred",
@@ -180,11 +182,12 @@ class CatalogListingsDomain:
 
     @staticmethod
     def _listing_item(
-        row: dict[str, Any], path: str, *, shared: bool
+        row: dict[str, Any], path: str, *, shared: bool, checksums: bool = False
     ) -> dict[str, Any]:
-        item = node_record(row, path)
+        item = node_record(row, path, checksums=checksums)
         if shared:
             item.pop("starred", None)
+            item.pop("modified_at", None)
         return item
 
     def _listing_folder_record(
@@ -312,14 +315,17 @@ class CatalogListingsDomain:
         ordering: list[tuple[str, int]],
         limit: int,
         count: dict[str, Any] | None,
+        projection: dict[str, int],
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
         """Rows of each query in page order, and counts, in one trip."""
+        if not selections and count is None:
+            return [], {}
         parts = [
             [
                 {"$match": query},
                 {"$sort": dict(ordering)},
                 {"$limit": limit},
-                {"$project": LIGHT_NODE_PROJECTION},
+                {"$project": projection},
             ]
             for query in selections
         ]
@@ -360,6 +366,7 @@ class CatalogListingsDomain:
         share_token: str | None = None,
         share_unlock=None,
         around: str | None = None,
+        checksums: bool = False,
     ) -> dict[str, Any]:
         fields = {
             "name": "name_key",
@@ -394,6 +401,7 @@ class CatalogListingsDomain:
                 share_token=share_token,
                 share_unlock=share_unlock,
                 around=around,
+                checksums=checksums,
             ),
             shared=share_token is not None,
             # A jump counts first, and the page must fit that count.
@@ -415,6 +423,7 @@ class CatalogListingsDomain:
         share_token: str | None,
         share_unlock,
         around: str | None,
+        checksums: bool,
     ) -> dict[str, Any]:
         node, resolved_path, chain, home = self._listing_folder(
             path, share_token=share_token, share_unlock=share_unlock
@@ -442,6 +451,19 @@ class CatalogListingsDomain:
                 ]
             return rest
 
+        # No version means that a change is being saved right now.
+        version = self._session.version()
+        cache = None if version is None else self._session.cache()
+        key = (node["_id"], group)
+        if totals is None and cache is not None:
+            totals = cache.counts(key, version=version)
+
+        def counted(found: dict[str, int]) -> tuple[int, int]:
+            result = found.get("folder", 0), sum(found.values())
+            if cache is not None:
+                cache.remember(version, counts=(key, result))
+            return result
+
         start = position
         earlier = 0
         if around is not None:
@@ -455,14 +477,25 @@ class CatalogListingsDomain:
                 beyond(*start, earlier=True), session=self._session.session
             )
 
-        if offset:
-            counts = {
-                row["_id"]: row["n"]
-                for row in self._session.db.nodes.aggregate(
-                    self._count_stages(query), session=self._session.session
-                )
-            }
-            folders, total = counts.get("folder", 0), sum(counts.values())
+        # ``around`` names one item, so nobody asks for the same page twice.
+        opened = (*key, field, direction, position, offset, limit, checksums)
+        page = (
+            cache.page(opened, version=version)
+            if cache is not None and around is None
+            else None
+        )
+        if page is not None:
+            rows = list(page[0])
+            folders, total = totals or page[1]
+        elif offset:
+            folders, total = totals or counted(
+                {
+                    row["_id"]: row["n"]
+                    for row in self._session.db.nodes.aggregate(
+                        self._count_stages(query), session=self._session.session
+                    )
+                }
+            )
             rows = self._rows_at(query, ordering, offset, limit + 1, folders, total)
         else:
             files = dict(query, kind="file")
@@ -473,11 +506,29 @@ class CatalogListingsDomain:
                 selections = [beyond(*start, inclusive=around is not None)]
                 if start[0] == "folder":
                     selections.append(files)
+            if totals is not None and start is None:
+                # Leave out a kind that this page cannot show.
+                folders, total = totals
+                selections = [
+                    selection
+                    for selection, needed in zip(
+                        selections,
+                        (folders > 0, total > folders and folders <= limit),
+                        strict=True,
+                    )
+                    if needed
+                ]
             # The first page counts the folder and its cursor carries the result.
             rows, counts = self._page_rows(
-                selections, ordering, limit + 1, query if totals is None else None
+                selections,
+                ordering,
+                limit + 1,
+                query if totals is None else None,
+                CHECKSUM_PROJECTION if checksums else LIGHT_NODE_PROJECTION,
             )
-            folders, total = totals or (counts.get("folder", 0), sum(counts.values()))
+            folders, total = totals or counted(counts)
+        if page is None and cache is not None and around is None:
+            cache.remember(version, page=(opened, (tuple(rows), (folders, total))))
         more = len(rows) > limit
         del rows[limit:]
         following = None
@@ -489,7 +540,10 @@ class CatalogListingsDomain:
         result: dict[str, Any] = {
             "items": [
                 self._listing_item(
-                    row, _join_path(resolved_path, row["_id"]), shared=home is not None
+                    row,
+                    _join_path(resolved_path, row["_id"]),
+                    shared=home is not None,
+                    checksums=checksums,
                 )
                 for row in rows
             ],

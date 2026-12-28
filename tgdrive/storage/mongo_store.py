@@ -24,6 +24,7 @@ from tgdrive.storage.catalog_common import (
     LIGHT_NODE_PROJECTION as _LIGHT,
 )
 from tgdrive.storage.catalog_common import CatalogGraph, chain_path
+from tgdrive.storage.catalog_copies import CatalogCopyDomain, CopiedPage
 from tgdrive.storage.catalog_deletions import CatalogDeletionDomain
 from tgdrive.storage.catalog_listings import (
     CatalogListingsDomain,
@@ -82,6 +83,7 @@ class MongoStore:
         self._deletions = CatalogDeletionDomain(
             self._catalog_session, self._graph, self._tree
         )
+        self._copies = CatalogCopyDomain(self._catalog_session, self._graph, self._tree)
         self._totals = CatalogTotals(self._catalog_session)
         self._catalog_session.totals_incomplete = self._totals.recount_soon
         if metadata.get("totals_pending"):
@@ -409,6 +411,7 @@ class MongoStore:
         share_token=None,
         share_unlock=None,
         around=None,
+        checksums=False,
     ):
         """One indexed page of a folder; folders first, then the sort field."""
         return self._listings.list_page(
@@ -422,6 +425,7 @@ class MongoStore:
             share_token=share_token,
             share_unlock=share_unlock,
             around=around,
+            checksums=checksums,
         )
 
     def get_file(
@@ -587,6 +591,25 @@ class MongoStore:
 
     def place(self, path, folder, name, *, replace=False):
         return self._tree.place(path, folder, name, replace=replace)
+
+    # ------------------------------------------------------------------ copy
+
+    def check_copy(self, paths, destination):
+        """The items to copy and their new folder, or why this is not possible."""
+        return self._copies.check(paths, destination)
+
+    def copy_files(self, item_ids) -> int:
+        return self._copies.files(item_ids)
+
+    def add_copies(self, job_id, item_ids, parent_id, name=None, **options):
+        """Copy items in one change; see ``CatalogCopyDomain.add``."""
+        return self._copies.add(job_id, item_ids, parent_id, name, **options)
+
+    def add_copied_page(self, job_id, folder_id, after, roots) -> CopiedPage:
+        return self._copies.add_page(job_id, folder_id, after, roots)
+
+    def finish_copy(self, job_id, item_id, parent_id, name):
+        return self._copies.finish(job_id, item_id, parent_id, name)
 
     def find_named(self, names: Sequence[str]) -> NamedPlace:
         return self._names.find(names)
@@ -788,6 +811,8 @@ class MongoStore:
         identity: str | None = None,
         replaces: Sequence[str] = (),
         trashed: bool = False,
+        modified_at: str | None = None,
+        checksums: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         return self._tree.add_file(
             parent_path,
@@ -805,7 +830,12 @@ class MongoStore:
             identity=identity,
             replaces=replaces,
             trashed=trashed,
+            modified_at=modified_at,
+            checksums=checksums,
         )
+
+    def set_modified(self, path: str, modified_at: str) -> None:
+        self._tree.set_modified(path, modified_at)
 
     def set_file_previews(
         self,

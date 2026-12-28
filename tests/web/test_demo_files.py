@@ -308,6 +308,11 @@ def test_direct_visitor_mutations_reject_before_catalog_or_job_changes(visitor, 
             "/api/v1/nodes/move",
             {"paths": [sample_path], "destination": "/"},
         ),
+        "copy-in": (
+            "POST",
+            "/api/v1/nodes/copy",
+            {"paths": [outside_path], "destination": child_path},
+        ),
         "bulk-trash": (
             "POST",
             "/api/v1/nodes/bulk",
@@ -333,6 +338,23 @@ def test_direct_visitor_mutations_reject_before_catalog_or_job_changes(visitor, 
     assert store.export() == before
     assert runtime.transfers.registry.list() == []
     runtime.transfers.inspect_remote.assert_not_called()
+
+
+def test_a_visitor_copies_no_more_than_one_request_adds(visitor, monkeypatch):
+    client, store, runtime, child, *_ = visitor
+    body = {"paths": [path(child)], "destination": "/"}
+    before = store.statistics()
+    monkeypatch.setattr("tgdrive.transfers.copies.ITEMS_AT_ONCE", 0)
+    response = client.post("/api/v1/nodes/copy", json=body, headers=ORIGIN)
+    assert (response.status_code, response.json()["code"]) == (
+        403,
+        "DEMO_MODE_READ_ONLY",
+    )
+    assert store.statistics() == before
+    assert runtime.transfers.registry.list() == []
+    monkeypatch.undo()
+    response = client.post("/api/v1/nodes/copy", json=body, headers=ORIGIN)
+    assert response.status_code == 200, response.text
 
 
 def test_browser_upload_is_rejected_before_transfer_or_request_claim(visitor):

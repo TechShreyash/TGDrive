@@ -21,6 +21,7 @@ import { Toggle, ToggleGroup } from "@ui-sdk/react/toggle";
 import {
     Check,
     ChevronDown,
+    Copy,
     ListFilter,
     Clock,
     Search,
@@ -778,7 +779,7 @@ export default function FileBrowser({
                                 />
                             )}
                             <span className="selection-count" role="status">
-                                {chosen.length} selected
+                                {chosen.length} <span>selected</span>
                             </span>
                             <button
                                 ref={doneSelectingButton}
@@ -869,6 +870,25 @@ export default function FileBrowser({
                                         }
                                     >
                                         <Move size={16} /> <span>Move</span>
+                                    </button>
+                                    <button
+                                        className="text-button file-bulk-action"
+                                        disabled={
+                                            loading ||
+                                            Boolean(error) ||
+                                            !chosen.length
+                                        }
+                                        aria-label="Copy"
+                                        title="Copy"
+                                        onClick={() =>
+                                            showDialog({
+                                                type: "copy",
+                                                items: chosen,
+                                            })
+                                        }
+                                    >
+                                        <Copy size={16} aria-hidden="true" />{" "}
+                                        <span>Copy</span>
                                     </button>
                                     <button
                                         className="text-button file-bulk-action"

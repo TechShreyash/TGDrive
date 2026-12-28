@@ -2,15 +2,14 @@ import { Tabs, TabsList, TabsTab } from "@ui-sdk/react/tabs";
 import { useCallback, useRef, useState } from "react";
 import { errorMessage } from "../../shared/api";
 import { ErrorNotice, Spinner } from "../../shared/components";
-import { formatTimestamp } from "../../shared/types";
+import { formatTime, formatTimestamp } from "../../shared/types";
 import { isFresh, useFreshnessClock } from "../../shared/useFreshnessClock";
 import { usePolledResource } from "../../shared/usePolledResource";
-import AutomaticTuningTab from "./AutomaticTuningTab";
-import "./Performance.css";
-import "./PerformanceAccounts.css";
 import PerformanceOverviewTab from "./PerformanceOverviewTab";
-import ServerResourcesTab from "./ServerResourcesTab";
-import TelegramAccountsTab from "./TelegramAccountsTab";
+import ServerTab from "./ServerTab";
+import SpeedCheckTab from "./SpeedCheck";
+import TelegramTab from "./TelegramTab";
+import { Pill } from "./kit/Kit";
 import { newestSharedSample, withEarlierSamples } from "./liveSnapshot";
 import { performanceApi, type PerformanceSnapshot } from "./performanceApi";
 import { sampleDeadline } from "./performanceReadings";
@@ -34,9 +33,9 @@ export default function PerformancePanel({
     const snapshot = reading?.snapshot;
     const [error, setError] = useState("");
     const [loading, setLoading] = useState(true);
-    const [view, setView] = useState("server");
-    const resourcesTab = useRef<HTMLButtonElement>(null);
-    const accountsTab = useRef<HTMLButtonElement>(null);
+    const [view, setView] = useState("overview");
+    const serverTab = useRef<HTMLButtonElement>(null);
+    const telegramTab = useRef<HTMLButtonElement>(null);
 
     const loaded = useRef<PerformanceSnapshot>(undefined);
     const loadSnapshot = useCallback(async (signal: AbortSignal) => {
@@ -147,70 +146,48 @@ export default function PerformancePanel({
 
     return (
         <Tabs
-            className="performance-page page-body"
+            className="pf page-body"
             id="performance"
             value={view}
             onValueChange={(value) => {
                 if (value) setView(value);
             }}
         >
-            <div className="performance-section-heading performance-toolbar">
-                <TabsList
-                    className="performance-view-tabs"
-                    aria-label="Performance views"
-                >
-                    <TabsTab value="server">Overview</TabsTab>
-                    <TabsTab
-                        value="storage"
-                        ref={resourcesTab}
-                        aria-label="Server resources"
-                    >
-                        <span className="performance-wide-label">
-                            Server resources
-                        </span>
-                        <span className="performance-phone-label">
-                            Resources
-                        </span>
+            <div className="pf-toolbar">
+                <TabsList className="pf-tabs" aria-label="Performance views">
+                    <TabsTab value="overview">Overview</TabsTab>
+                    <TabsTab value="speed">Speed check</TabsTab>
+                    <TabsTab value="server" ref={serverTab}>
+                        Server
                     </TabsTab>
-                    <TabsTab value="tuning">Tuning</TabsTab>
-                    <TabsTab value="telegram" ref={accountsTab}>
-                        Accounts
+                    <TabsTab value="telegram" ref={telegramTab}>
+                        Telegram
                     </TabsTab>
                 </TabsList>
                 {snapshot && (
-                    <details
-                        className="performance-update"
-                        data-stale={!snapshotCurrent}
-                        open={!snapshotCurrent}
-                    >
-                        <summary>
-                            {snapshotCurrent
-                                ? "Live · every 5s"
-                                : "Last loaded snapshot"}
-                        </summary>
-                        <span>{formatTimestamp(reportedAt)}</span>
-                    </details>
+                    <span title={formatTimestamp(reportedAt)}>
+                        <Pill tone={snapshotCurrent ? "ok" : "warn"}>
+                            {snapshotCurrent || reportedAt == null
+                                ? "Live"
+                                : "Last reading " + formatTime(reportedAt)}
+                        </Pill>
+                    </span>
                 )}
             </div>
             {loading && (
-                <p className="performance-loading" role="status">
+                <p className="pf-loading" role="status">
                     <Spinner /> Loading server performance…
                 </p>
             )}
             <ErrorNotice
                 message={
                     error && snapshot
-                        ? "Showing the last loaded snapshot. " + error
+                        ? "Showing the last readings. " + error
                         : error
                 }
             />
-            <TelegramAccountsTab
-                snapshot={snapshot}
-                snapshotCurrent={snapshotCurrent}
-            />
             <PerformanceOverviewTab
-                active={view === "server"}
-                demoMode={demoMode}
+                active={view === "overview"}
                 snapshot={snapshot}
                 current={current}
                 snapshotCurrent={snapshotCurrent}
@@ -219,26 +196,27 @@ export default function PerformancePanel({
                 drive={drive}
                 onAccounts={() => {
                     setView("telegram");
-                    accountsTab.current?.focus();
+                    telegramTab.current?.focus();
                 }}
-                onResources={() => {
-                    setView("storage");
-                    resourcesTab.current?.focus();
+                onServer={() => {
+                    setView("server");
+                    serverTab.current?.focus();
                 }}
             />
-            <ServerResourcesTab
+            <SpeedCheckTab active={view === "speed"} demoMode={demoMode} />
+            <ServerTab
                 snapshot={snapshot}
-                error={error}
                 snapshotCurrent={snapshotCurrent}
                 resourcesCurrent={resourcesCurrent}
                 reservationsCurrent={reservationsCurrent}
                 stagingDiskCurrent={stagingDiskCurrent}
                 lastReservationSampledAt={lastReservationSampledAt}
+                tuningCurrent={tuningCurrent}
                 maxFileSize={maxFileSize}
             />
-            <AutomaticTuningTab
-                tuning={snapshot?.tuning}
-                current={tuningCurrent}
+            <TelegramTab
+                snapshot={snapshot}
+                snapshotCurrent={snapshotCurrent}
             />
         </Tabs>
     );

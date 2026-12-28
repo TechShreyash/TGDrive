@@ -5,25 +5,28 @@ import {
     useState,
     type FormEvent,
 } from "react";
+import { Button, TextInput } from "@mantine/core";
 import {
+    Database,
     ExternalLink,
-    RefreshCw,
-    PlayCircle,
-    Upload,
+    Gauge,
     Globe,
+    PlayCircle,
+    RefreshCw,
+    RotateCcw,
+    Upload,
 } from "lucide-react";
-import {
-    Button,
-    Fieldset,
-    NumberInput,
-    NativeSelect,
-    TextInput,
-    Switch,
-    type NumberInputHandlers,
-} from "@mantine/core";
 import { ApiError, errorMessage } from "../../shared/api";
 import { ErrorNotice, Spinner } from "../../shared/components";
+import DemoModeNotice from "../../shared/DemoModeNotice";
 import { useManualRefresh } from "../../shared/useManualRefresh";
+import BotModeSettings from "../settings/BotModeSettings";
+import {
+    SettingRow,
+    SettingsCard,
+    SettingSwitch,
+} from "../settings/SettingsCard";
+import WebDavSettings from "../settings/WebDavSettings";
 import {
     numericPreferences,
     speedLimits,
@@ -33,25 +36,69 @@ import {
     performanceDraft,
     performanceCategoryDraft,
     performanceCategoryKeys,
-    InvalidTimezoneError,
     type PerformanceCategory,
     type PerformanceDraft,
     type PerformancePreferences,
-    type ResourceLimitDraft,
+    type ResourceLimitKey,
 } from "./performanceApi";
-import "./Performance.css";
-import DemoModeNotice from "../../shared/DemoModeNotice";
-import ThumbnailSettings from "./ThumbnailSettings";
-import SettingHelp from "../../shared/SettingHelp";
-import BotModeSettings from "../settings/BotModeSettings";
-import WebDavSettings from "../settings/WebDavSettings";
 import {
+    fieldError,
     NumericPreferenceField,
     ResourceLimitField,
+    RetentionField,
+    SpeedLimitField,
+    type RetentionUnit,
 } from "./PerformanceSettingsFields";
+import { settingChanges } from "./settingChanges";
+import SettingsSaveBar from "./SettingsSaveBar";
+import ThumbnailSettings from "./ThumbnailSettings";
 import TimezonePreview from "./TimezonePreview";
+import "./Performance.css";
 
-const RETENTION_UNITS = { minutes: 60, hours: 3600, days: 86400 } as const;
+const SECTIONS: Record<
+    PerformanceCategory,
+    { title: string; description: string }
+> = {
+    cache: {
+        title: "Cache and preloading",
+        description:
+            "Keep recently used media on the server, so it opens faster.",
+    },
+    transfers: {
+        title: "Transfer limits",
+        description:
+            "How fast files move, how many at once, and how much space they may use.",
+    },
+    "bot-imports": {
+        title: "Bot imports",
+        description:
+            "Who can send files to your Telegram bot, and how they are saved.",
+    },
+    webdav: {
+        title: "Use TGDrive from a computer",
+        description:
+            "Open your files in Windows Explorer, macOS Finder and other programs.",
+    },
+    regional: {
+        title: "Regional settings",
+        description: "The timezone for dates and share expiry.",
+    },
+};
+const SAVED_NOTICES: Partial<Record<PerformanceCategory, string>> = {
+    cache: "Cache settings saved.",
+    transfers:
+        "Transfer settings saved. Running transfers use the new speeds and limits, and keep the file parts that they planned.",
+    regional: "Timezone saved for this installation.",
+};
+/** Sections with drafts that wait for Save. The others save each change at once. */
+const DRAFT_SECTIONS: { section: PerformanceCategory; tab: string }[] = [
+    { section: "cache", tab: "Cache" },
+    { section: "transfers", tab: "Transfer limits" },
+    { section: "regional", tab: "Timezone" },
+];
+
+/** Unsaved changes of a closed Settings page, until it opens again. */
+let keptChanges: Partial<PerformanceDraft> = {};
 
 export default function PerformanceSettings({
     onSaved,
@@ -69,16 +116,17 @@ export default function PerformanceSettings({
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
-    const [timezoneError, setTimezoneError] = useState("");
+    /** Why a value cannot be saved, shown at its field after Save. */
+    const [fieldErrors, setFieldErrors] = useState<
+        Partial<Record<keyof PerformanceDraft, string>>
+    >({});
+    const [rejections, setRejections] = useState(0);
     const [notice, setNotice] = useState("");
     const [conflict, setConflict] = useState(false);
-    const [retentionUnit, setRetentionUnit] =
-        useState<keyof typeof RETENTION_UNITS>("hours");
+    const [retentionUnit, setRetentionUnit] = useState<RetentionUnit>("hours");
     const latestLoad = useRef(0);
     const timezoneField = useRef<HTMLInputElement>(null);
-    const steppers = useRef<
-        Partial<Record<string, NumberInputHandlers | undefined>>
-    >({});
+    const formRef = useRef<HTMLFormElement>(null);
     const { refreshing, run } = useManualRefresh(
         onNotice ||
             ((message, failed) => {
@@ -90,12 +138,13 @@ export default function PerformanceSettings({
         const request = ++latestLoad.current;
         if (!manual) setLoading(true);
         setError("");
-        setTimezoneError("");
+        setFieldErrors({});
         try {
             const value = await performanceApi.settings(signal);
             if (signal?.aborted || request !== latestLoad.current) return false;
             setSaved(value);
-            setDraft(performanceDraft(value));
+            setDraft({ ...performanceDraft(value), ...keptChanges });
+            keptChanges = {};
             setConflict(false);
             setNotice("");
             return true;
@@ -122,12 +171,20 @@ export default function PerformanceSettings({
     useEffect(() => {
         setNotice("");
         setError("");
-        setTimezoneError("");
+        setFieldErrors({});
+        // The row of sections scrolls on a small phone.
+        document
+            .querySelector('.settings-sections [aria-current="page"]')
+            ?.scrollIntoView({ block: "nearest", inline: "nearest" });
     }, [category]);
     useEffect(() => {
-        if (category === "regional" && timezoneError && !busy)
-            timezoneField.current?.focus();
-    }, [category, timezoneError, busy]);
+        if (busy || !rejections) return;
+        const field = formRef.current?.querySelector<HTMLElement>(
+            '[aria-invalid="true"]',
+        );
+        field?.closest("details")?.setAttribute("open", "");
+        field?.focus();
+    }, [rejections, busy]);
     useEffect(() => {
         const viewport = window.visualViewport;
         if (
@@ -172,8 +229,12 @@ export default function PerformanceSettings({
                 if (!shrinking) return;
 
                 const input = field.getBoundingClientRect();
-                if (input.bottom > bottom - 8)
-                    workspace.scrollTop += input.bottom - bottom + 8;
+                const saveBar =
+                    form?.querySelector<HTMLElement>(".settings-save")
+                        ?.offsetHeight ?? 0;
+                const end = bottom - saveBar - 8;
+                if (input.bottom > end)
+                    workspace.scrollTop += input.bottom - end;
                 else if (input.top < top + 8)
                     workspace.scrollTop += input.top - top - 8;
             });
@@ -185,27 +246,96 @@ export default function PerformanceSettings({
             form?.style.removeProperty("margin-block-end");
         };
     }, [category]);
-    let changed = false;
-    if (saved && draft) {
-        try {
-            changed =
-                Object.keys(
-                    performanceChanges(
-                        performanceCategoryDraft(draft, saved, category),
-                        saved,
-                    ),
-                ).length > 0;
-        } catch {
-            changed = true;
-        }
-    }
+    const draftChanges = (section: PerformanceCategory) =>
+        saved && draft ? settingChanges(draft, saved, section) : [];
+    const changes = draftChanges(category);
+    const waiting = DRAFT_SECTIONS.filter(
+        ({ section }) => section !== category && draftChanges(section).length,
+    );
+    const unsaved = !demoMode && changes.length + waiting.length > 0;
+    useEffect(() => {
+        if (!unsaved) return;
+        const warn = (event: BeforeUnloadEvent) => {
+            event.preventDefault();
+            event.returnValue = "";
+        };
+        window.addEventListener("beforeunload", warn);
+        return () => window.removeEventListener("beforeunload", warn);
+    }, [unsaved]);
+    const unsavedChanges = useRef<Partial<PerformanceDraft>>({});
+    useEffect(() => {
+        unsavedChanges.current =
+            unsaved && saved && draft
+                ? Object.fromEntries(
+                      DRAFT_SECTIONS.flatMap(({ section }) =>
+                          settingChanges(draft, saved, section),
+                      ).map(({ key }) => [key, draft[key]]),
+                  )
+                : {};
+    }, [unsaved, saved, draft]);
+    useEffect(
+        () => () => {
+            keptChanges = { ...keptChanges, ...unsavedChanges.current };
+        },
+        [],
+    );
+    const changed = !demoMode && changes.length > 0;
+    useEffect(() => {
+        // The bar with Save appears over the page; keep the control in use clear.
+        const control = document.activeElement;
+        if (changed && formRef.current?.contains(control))
+            control?.scrollIntoView({ block: "nearest" });
+    }, [changed]);
+
+    const edit = (change: Partial<PerformanceDraft>) => {
+        setDraft((current) => current && { ...current, ...change });
+        setFieldErrors((current) => {
+            const next = { ...current };
+            for (const key of Object.keys(change) as (keyof PerformanceDraft)[])
+                delete next[key];
+            return next;
+        });
+        setError("");
+        setNotice("");
+    };
+    /** Puts the values of this section back to those of a saved policy. */
+    const loadValues = (policy: Parameters<typeof performanceDraft>[0]) => {
+        const values = performanceDraft(policy);
+        edit(
+            Object.fromEntries(
+                performanceCategoryKeys(category).map((key) => [
+                    key,
+                    values[key],
+                ]),
+            ),
+        );
+    };
+    const restoreDefaults = () => {
+        if (!saved?.defaults || !draft) return;
+        loadValues(saved.defaults);
+        const next = performanceCategoryDraft(
+            performanceDraft(saved.defaults),
+            saved,
+            category,
+        );
+        if (!settingChanges(next, saved, category).length)
+            setNotice("This section already uses the default values.");
+    };
     const save = async (event: FormEvent) => {
         event.preventDefault();
-        if (demoMode || !saved || !draft) return;
-        setBusy(true);
+        if (demoMode || busy || conflict || !saved || !draft || !changes.length)
+            return;
         setError("");
-        setTimezoneError("");
         setNotice("");
+        const invalid = changes.filter((change) => change.error);
+        setFieldErrors(
+            Object.fromEntries(invalid.map(({ key, error }) => [key, error])),
+        );
+        if (invalid.length) {
+            setRejections((current) => current + 1);
+            return;
+        }
+        setBusy(true);
         try {
             const value = await performanceApi.save(
                 performanceChanges(
@@ -227,30 +357,20 @@ export default function PerformanceSettings({
                 )
                     Object.assign(next, { [key]: refreshed[key] });
             setDraft(next);
-            setNotice(
-                category === "cache"
-                    ? "Cache settings saved."
-                    : category === "transfers"
-                      ? "Transfer settings saved. Speed limits and concurrency apply to ongoing transfers; existing files keep their split plan."
-                      : "Timezone saved for this installation.",
-            );
+            setNotice(SAVED_NOTICES[category] ?? "");
             setConflict(false);
             onSaved?.(value);
         } catch (cause) {
             if (
                 category === "regional" &&
-                cause instanceof InvalidTimezoneError
-            ) {
-                setTimezoneError(cause.message);
-                timezoneField.current?.focus();
-            } else if (
-                category === "regional" &&
                 cause instanceof ApiError &&
                 cause.status === 422
             ) {
-                setTimezoneError(
-                    "Choose an IANA timezone supported by this server, such as UTC.",
-                );
+                setFieldErrors({
+                    timezone:
+                        "Choose an IANA timezone supported by this server, such as UTC.",
+                });
+                setRejections((current) => current + 1);
             } else {
                 setError(errorMessage(cause));
             }
@@ -259,84 +379,57 @@ export default function PerformanceSettings({
             setBusy(false);
         }
     };
-    const field = (definition: (typeof numericPreferences)[number]) => {
-        if (!draft) return null;
+    const disabled = demoMode || busy;
+    const limitField = (key: ResourceLimitKey) => {
+        const definition = resourceLimits.find((item) => item.key === key);
         return (
-            <NumericPreferenceField
-                key={definition.key}
-                definition={definition}
-                draft={draft}
-                busy={busy}
-                demoMode={demoMode}
-                steppers={steppers}
-                onChange={(value) => {
-                    setDraft((current) =>
-                        current
-                            ? { ...current, [definition.key]: value }
-                            : current,
-                    );
-                    setNotice("");
-                }}
-            />
+            draft &&
+            saved &&
+            definition && (
+                <ResourceLimitField
+                    key={key}
+                    definition={definition}
+                    value={draft[key]}
+                    saved={saved}
+                    disabled={disabled}
+                    error={fieldErrors[key]}
+                    onChange={(next) => edit({ [key]: next })}
+                />
+            )
         );
     };
-    const limitField = (definition: (typeof resourceLimits)[number]) => {
-        if (!draft) return null;
-        return (
-            <ResourceLimitField
-                key={definition.key}
-                definition={definition}
-                draft={draft}
-                saved={saved}
-                busy={busy}
-                demoMode={demoMode}
-                onChange={(next: ResourceLimitDraft) => {
-                    setDraft((current) =>
-                        current
-                            ? { ...current, [definition.key]: next }
-                            : current,
-                    );
-                    setNotice("");
-                }}
-            />
-        );
-    };
+    const drafted = DRAFT_SECTIONS.some(({ section }) => section === category);
     return (
         <section
-            className="settings-section performance-settings"
+            className="performance-settings"
             aria-labelledby="performance-settings-heading"
         >
-            {demoMode && <DemoModeNotice />}
-            <div className="performance-section-heading">
+            {demoMode && (
+                <DemoModeNotice>
+                    Public demo: settings are read-only.
+                </DemoModeNotice>
+            )}
+            <div className="settings-head">
                 <div>
                     <h2 id="performance-settings-heading">
-                        {
-                            {
-                                cache: "Cache and preloading",
-                                transfers: "Uploads and Telegram",
-                                "bot-imports": "Bot imports",
-                                webdav: "Use TGDrive from a computer",
-                                regional: "Regional settings",
-                            }[category]
-                        }
+                        {SECTIONS[category].title}
                     </h2>
-                    <p>
-                        {
-                            {
-                                cache: "Automatic tuning stays within your media cache limits.",
-                                transfers:
-                                    "Control aggregate file speeds, temporary storage and Telegram file splitting.",
-                                "bot-imports":
-                                    "Choose who can send files to your Telegram bot and how those files are saved.",
-                                webdav: "Give programs on your computers access to your files.",
-                                regional:
-                                    "Choose the timezone used for dates and share expiry across this installation.",
-                            }[category]
-                        }
-                    </p>
+                    <p>{SECTIONS[category].description}</p>
                 </div>
+                {drafted && saved && (
+                    <Button
+                        type="button"
+                        className="text-button"
+                        variant="subtle"
+                        leftSection={<RotateCcw size={15} aria-hidden="true" />}
+                        disabled={disabled || conflict || !saved.defaults}
+                        onClick={restoreDefaults}
+                    >
+                        Restore defaults
+                    </Button>
+                )}
                 <a
-                    className="inline-link"
+                    className="settings-link"
                     href={
                         saved?.documentation_url ||
                         "https://github.com/TechShreyash/TGDrive/blob/main/docs/configuration.md"
@@ -344,516 +437,205 @@ export default function PerformanceSettings({
                     target="_blank"
                     rel="noopener noreferrer"
                 >
-                    Configuration guide <ExternalLink size={14} />
+                    Configuration guide{" "}
+                    <ExternalLink size={14} aria-hidden="true" />
                 </a>
             </div>
+            {!demoMode && waiting.length > 0 && (
+                <p className="settings-waiting">
+                    Changes in {waiting.map(({ tab }) => tab).join(" and ")} are
+                    not saved yet.
+                </p>
+            )}
             {category === "bot-imports" ? (
-                <div className="settings-card-grid">
-                    <BotModeSettings demoMode={demoMode} onNotice={onNotice} />
-                </div>
+                <BotModeSettings demoMode={demoMode} onNotice={onNotice} />
             ) : category === "webdav" ? (
-                <div className="settings-card-grid">
-                    <WebDavSettings demoMode={demoMode} />
-                </div>
+                <WebDavSettings demoMode={demoMode} />
             ) : loading ? (
                 <p className="performance-loading" role="status">
-                    <Spinner /> Loading performance settings…
+                    <Spinner /> Loading settings…
                 </p>
             ) : saved && draft ? (
-                <form noValidate onSubmit={(event) => void save(event)}>
+                <form
+                    ref={formRef}
+                    className="settings-stack"
+                    noValidate
+                    onSubmit={(event) => void save(event)}
+                >
                     {category === "cache" && (
-                        <Fieldset
-                            className="performance-setting-group"
-                            legend="Media cache limits"
-                        >
-                            <p className="settings-help">
-                                Local file chunks and preloads; the memory limit
-                                also includes queued cache writes.
-                            </p>
-                            {resourceLimits
-                                .filter(
-                                    (item) =>
-                                        item.category === "cache" &&
-                                        !item.advanced &&
-                                        item.key !==
-                                            "stream_memory_limit_bytes",
-                                )
-                                .map(limitField)}
-                            <div className="performance-field">
-                                <div>
-                                    <label htmlFor="disk-cache-retention">
-                                        Disk cache retention
-                                    </label>
-                                    <SettingHelp label="Disk cache retention">
-                                        <p>
-                                            Disposable media chunks expire after
-                                            inactivity. Reading a chunk
-                                            refreshes its expiry. Space pressure
-                                            may evict it sooner. Originals in
-                                            Telegram and backup archives are
-                                            unaffected. This does not configure
-                                            RAM retention or total application
-                                            memory. Minimum: 1 minute; default:
-                                            24 hours (1 day).
-                                        </p>
-                                    </SettingHelp>
-                                    <p id="disk-cache-retention-help">
-                                        Expires after inactivity. Space pressure
-                                        may evict sooner.
-                                    </p>
-                                </div>
-                                <div className="configuration-value resource-limit-controls">
-                                    <NumberInput
-                                        id="disk-cache-retention"
-                                        aria-label="Disk cache retention"
-                                        aria-describedby="disk-cache-retention-help"
-                                        min={
-                                            60 / RETENTION_UNITS[retentionUnit]
-                                        }
-                                        max={
-                                            Number.MAX_SAFE_INTEGER /
-                                            RETENTION_UNITS[retentionUnit]
-                                        }
-                                        step={1}
-                                        allowNegative={false}
-                                        required
-                                        disabled={demoMode || busy}
-                                        value={
-                                            draft.cache_ttl_seconds.trim()
-                                                ? String(
-                                                      (Number(
-                                                          draft.cache_ttl_seconds,
-                                                      ) *
-                                                          3600) /
-                                                          RETENTION_UNITS[
-                                                              retentionUnit
-                                                          ],
-                                                  )
-                                                : ""
-                                        }
-                                        onChange={(value) => {
-                                            setDraft({
-                                                ...draft,
-                                                cache_ttl_seconds:
-                                                    value === ""
-                                                        ? ""
-                                                        : String(
-                                                              (Number(value) *
-                                                                  RETENTION_UNITS[
-                                                                      retentionUnit
-                                                                  ]) /
-                                                                  3600,
-                                                          ),
-                                            });
-                                            setNotice("");
-                                        }}
-                                    />
-                                    <NativeSelect
-                                        aria-label="Disk cache retention unit"
-                                        value={retentionUnit}
-                                        disabled={demoMode || busy}
-                                        data={[
-                                            {
-                                                value: "minutes",
-                                                label: "Minutes",
-                                            },
-                                            { value: "hours", label: "Hours" },
-                                            { value: "days", label: "Days" },
-                                        ]}
-                                        onChange={(event) =>
-                                            setRetentionUnit(
-                                                event.currentTarget
-                                                    .value as keyof typeof RETENTION_UNITS,
-                                            )
-                                        }
-                                    />
-                                </div>
-                            </div>
-                            <details className="performance-detail-note">
-                                <summary>Advanced storage protection</summary>
-                                {resourceLimits
-                                    .filter((item) => item.advanced)
-                                    .map(limitField)}
-                                <p className="settings-help">
-                                    The reserve applies to media-cache and
-                                    upload volumes. A VM's reported free space
-                                    can differ from its physical host.
-                                    Thumbnail/poster caches and recovery
-                                    archives are separate from media payload
-                                    limits; this memory limit is not total
-                                    process RAM.
-                                </p>
-                            </details>
-                        </Fieldset>
-                    )}
-                    {category === "cache" && (
-                        <div className="performance-secondary-settings">
-                            <Fieldset
-                                className="performance-setting-group"
-                                legend="Stream working memory"
+                        <>
+                            <SettingsCard
+                                title="Media cache limits"
+                                icon={Database}
+                                description="How much recently used media the server keeps, and for how long."
                             >
-                                <p className="settings-help">
-                                    Temporary shared read buffers, separate from
-                                    retained media cache.
-                                </p>
-                                {resourceLimits
-                                    .filter(
-                                        (item) =>
-                                            item.key ===
-                                            "stream_memory_limit_bytes",
-                                    )
-                                    .map(limitField)}
-                            </Fieldset>{" "}
-                            <Fieldset
-                                className="performance-setting-group"
-                                data-hue="green"
-                                legend={
-                                    <span className="configuration-group-title">
-                                        <PlayCircle
-                                            size={18}
-                                            aria-hidden="true"
-                                        />
-                                        Automatic preloading
-                                    </span>
-                                }
-                            >
-                                <p className="settings-help">
-                                    Keep useful media ready while active
-                                    playback and downloads take priority.
-                                </p>
-                                <Switch
-                                    className="configuration-auto-preload"
-                                    label="Preload during playback"
-                                    aria-label="Preload during playback"
-                                    description="Adapts extra server caching to media playback. Downloads fetch their requested ranges. Requested chunks and adaptive read-ahead still work when off; manual whole-file preloads stay available."
-                                    checked={draft.auto_preload}
-                                    onLabel="ON"
-                                    offLabel="OFF"
-                                    disabled={demoMode || busy}
-                                    onChange={(event) => {
-                                        setDraft({
-                                            ...draft,
-                                            auto_preload:
-                                                event.currentTarget.checked,
-                                        });
-                                        setNotice("");
-                                    }}
+                                {limitField("cache_disk_limit_bytes")}
+                                {limitField("cache_memory_limit_bytes")}
+                                <RetentionField
+                                    hours={draft.cache_ttl_seconds}
+                                    unit={retentionUnit}
+                                    disabled={disabled}
+                                    error={fieldErrors.cache_ttl_seconds}
+                                    onUnit={setRetentionUnit}
+                                    onChange={(cache_ttl_seconds) =>
+                                        edit({ cache_ttl_seconds })
+                                    }
                                 />
-                            </Fieldset>
-                        </div>
+                                <details className="settings-more">
+                                    <summary>
+                                        Advanced storage protection
+                                    </summary>
+                                    {limitField("protected_free_bytes")}
+                                </details>
+                            </SettingsCard>
+                            <SettingsCard
+                                title="Playback"
+                                icon={PlayCircle}
+                                description="How the server prepares video and audio while you play it."
+                            >
+                                <SettingSwitch
+                                    label="Preload during playback"
+                                    description="Loads the next part of a video or song before you need it."
+                                    help={
+                                        <p>
+                                            Playback and downloads always come
+                                            first. When this is off, a player
+                                            still reads a little ahead, and you
+                                            can still preload whole files
+                                            yourself.
+                                        </p>
+                                    }
+                                    checked={draft.auto_preload}
+                                    disabled={disabled}
+                                    onChange={(auto_preload) =>
+                                        edit({ auto_preload })
+                                    }
+                                />
+                                {limitField("stream_memory_limit_bytes")}
+                            </SettingsCard>
+                        </>
                     )}
                     {category === "transfers" && (
                         <>
-                            <Fieldset
-                                className="performance-setting-group"
-                                legend="File transfer speeds"
-                            >
-                                <p className="settings-help">
-                                    One limit per direction across managed file
-                                    transfers and all accounts.
-                                    <SettingHelp label="File transfer speeds">
+                            <SettingsCard
+                                title="File transfer speeds"
+                                icon={Gauge}
+                                description="One limit for each direction, shared by all accounts."
+                                help={
+                                    <>
                                         <p>
-                                            Run a speed test on the hosting
-                                            machine. Start around 80% of its
-                                            measured upload and download Mbps to
-                                            leave room for other traffic. This
-                                            is a starting point, not a
-                                            guarantee. Limits apply to managed
-                                            payloads, including Telegram
-                                            transfers, viewer delivery and
-                                            native torrents; protocol overhead
-                                            and provider retransmissions can
-                                            exceed them. Telegram server-side
-                                            copies use no host payload. Very low
-                                            limits can delay the first complete
-                                            Telegram part for minutes. Cancel
-                                            transfers from Transfers. Native
-                                            torrents reserve an aggregate Python
-                                            share even when idle.
+                                            To leave room for other traffic, run
+                                            a speed test on the server and start
+                                            at about 80% of each result.
                                         </p>
-                                    </SettingHelp>
-                                </p>
-                                {speedLimits.map(({ key, label }) => (
-                                    <div
-                                        className="performance-field"
-                                        key={key}
-                                    >
-                                        <div>
-                                            <label
-                                                htmlFor={"speed-mode-" + key}
-                                            >
-                                                {label}
-                                            </label>
-                                            <p id={"speed-help-" + key}>
-                                                {key ===
-                                                "upload_limit_bytes_per_second"
-                                                    ? "Files sent to Telegram and delivered to viewers."
-                                                    : "Files received from devices, URLs, torrents and Telegram."}
-                                            </p>
-                                        </div>
-                                        <div className="configuration-value resource-limit-controls">
-                                            <NativeSelect
-                                                id={"speed-mode-" + key}
-                                                aria-label={
-                                                    label + " limit mode"
-                                                }
-                                                aria-describedby={
-                                                    "speed-help-" + key
-                                                }
-                                                disabled={demoMode || busy}
-                                                value={draft[key].mode}
-                                                data={[
-                                                    {
-                                                        value: "unlimited",
-                                                        label: "Unlimited",
-                                                    },
-                                                    {
-                                                        value: "custom",
-                                                        label: "Custom limit",
-                                                    },
-                                                ]}
-                                                onChange={(event) => {
-                                                    setDraft({
-                                                        ...draft,
-                                                        [key]: {
-                                                            ...draft[key],
-                                                            mode: event
-                                                                .currentTarget
-                                                                .value,
-                                                        },
-                                                    });
-                                                    setNotice("");
-                                                }}
-                                            />
-                                            {draft[key].mode === "custom" && (
-                                                <NumberInput
-                                                    aria-label={
-                                                        label + " limit (Mbps)"
-                                                    }
-                                                    suffix=" Mbps"
-                                                    min={0.008192}
-                                                    step={1}
-                                                    decimalScale={6}
-                                                    allowNegative={false}
-                                                    required
-                                                    disabled={demoMode || busy}
-                                                    value={draft[key].value}
-                                                    onChange={(value) => {
-                                                        setDraft({
-                                                            ...draft,
-                                                            [key]: {
-                                                                ...draft[key],
-                                                                value: String(
-                                                                    value,
-                                                                ),
-                                                            },
-                                                        });
-                                                        setNotice("");
-                                                    }}
-                                                />
-                                            )}
-                                        </div>
-                                    </div>
+                                        <p>
+                                            The limits cover file data. Network
+                                            overhead can add a little, and
+                                            copies made inside Telegram do not
+                                            count. Torrents always keep a share
+                                            for themselves. With a very low
+                                            limit, a transfer can take minutes
+                                            to show progress.
+                                        </p>
+                                    </>
+                                }
+                            >
+                                {speedLimits.map((definition) => (
+                                    <SpeedLimitField
+                                        key={definition.key}
+                                        definition={definition}
+                                        value={draft[definition.key]}
+                                        disabled={disabled}
+                                        error={fieldErrors[definition.key]}
+                                        onChange={(next) =>
+                                            edit({ [definition.key]: next })
+                                        }
+                                    />
                                 ))}
-                            </Fieldset>
-                            <Fieldset
-                                className="performance-setting-group"
-                                legend="Concurrency"
+                            </SettingsCard>
+                            <SettingsCard
+                                title="Uploads and imports"
+                                icon={Upload}
+                                description="How much the server takes on at once."
                             >
-                                {resourceLimits
+                                {limitField("max_concurrent_transfers")}
+                                {limitField("staging_limit_bytes")}
+                                {numericPreferences
                                     .filter(
-                                        (item) =>
-                                            item.key ===
-                                            "max_concurrent_transfers",
+                                        ({ key }) => key === "upload_split_mib",
                                     )
-                                    .map(limitField)}
-                            </Fieldset>
-                            <Fieldset
-                                className="performance-setting-group"
-                                legend="Temporary upload storage"
-                            >
-                                {resourceLimits
-                                    .filter(
-                                        (item) =>
-                                            item.key === "staging_limit_bytes",
-                                    )
-                                    .map(limitField)}
-                                <p className="settings-help">
-                                    Uploads, imports and archive work share this
-                                    budget. Existing jobs keep their
-                                    reservations. New work needs space within
-                                    this limit.
-                                </p>
-                            </Fieldset>
+                                    .map((definition) => (
+                                        <NumericPreferenceField
+                                            key={definition.key}
+                                            definition={definition}
+                                            value={draft[definition.key]}
+                                            disabled={disabled}
+                                            error={fieldErrors[definition.key]}
+                                            onChange={(value) =>
+                                                edit({
+                                                    [definition.key]: value,
+                                                })
+                                            }
+                                        />
+                                    ))}
+                            </SettingsCard>
                         </>
                     )}
-
-                    {category === "transfers" && (
-                        <Fieldset
-                            className="performance-setting-group"
-                            data-hue="violet"
-                            legend={
-                                <span className="configuration-group-title">
-                                    <Upload size={18} aria-hidden="true" />
-                                    Upload splitting
-                                </span>
-                            }
-                        >
-                            {numericPreferences
-                                .filter(
-                                    (value) => value.key === "upload_split_mib",
-                                )
-                                .map(field)}
-                        </Fieldset>
-                    )}
                     {category === "regional" && (
-                        <Fieldset
-                            className="performance-setting-group"
-                            data-hue="green"
-                            legend={
-                                <span className="configuration-group-title">
-                                    <Globe size={18} aria-hidden="true" />
-                                    Display time
-                                </span>
-                            }
+                        <SettingsCard
+                            title="Display time"
+                            icon={Globe}
+                            description="The same for every browser that opens this drive."
                         >
-                            <p className="settings-help">
-                                Applies to every browser that opens this
-                                installation.
-                            </p>
-                            <TimezonePreview zone={draft.timezone} />
-                            <div className="performance-field">
-                                <div>
-                                    <label htmlFor="performance-timezone">
-                                        Timezone
-                                    </label>
-                                    <SettingHelp label="Timezone">
-                                        <p>
-                                            Use an IANA name such as
-                                            Asia/Kolkata, Europe/London or UTC.
-                                            Dates show their UTC offset for the
-                                            date being displayed, including
-                                            daylight-saving changes. Share
-                                            expiry uses this installation
-                                            timezone.
-                                        </p>
-                                    </SettingHelp>
-                                </div>
+                            <SettingRow
+                                label="Timezone"
+                                labelFor="performance-timezone"
+                                description="Used for dates and share expiry."
+                                help={
+                                    <p>
+                                        Enter an IANA name, such as
+                                        Asia/Kolkata, Europe/London or UTC.
+                                        Summer time is applied to each date.
+                                        Shared links expire in this timezone
+                                        too.
+                                    </p>
+                                }
+                            >
                                 <TextInput
                                     id="performance-timezone"
                                     ref={timezoneField}
                                     value={draft.timezone}
                                     required
-                                    disabled={demoMode || busy}
-                                    description="Used for dates and share expiry. Examples: Asia/Kolkata, Europe/London or UTC."
+                                    autoComplete="off"
+                                    autoCapitalize="off"
+                                    spellCheck={false}
+                                    disabled={disabled}
+                                    description="Such as Europe/London or UTC."
                                     inputWrapperOrder={[
-                                        "label",
                                         "input",
                                         "error",
                                         "description",
                                     ]}
-                                    error={
-                                        timezoneError && (
-                                            <span role="alert">
-                                                {timezoneError}
-                                            </span>
-                                        )
+                                    error={fieldError(fieldErrors.timezone)}
+                                    onChange={(event) =>
+                                        edit({ timezone: event.target.value })
                                     }
-                                    onChange={(event) => {
-                                        setDraft({
-                                            ...draft,
-                                            timezone: event.target.value,
-                                        });
-                                        setTimezoneError("");
-                                        setNotice("");
-                                    }}
                                 />
-                            </div>
-                        </Fieldset>
+                            </SettingRow>
+                            <TimezonePreview zone={draft.timezone} />
+                        </SettingsCard>
                     )}
-                    <p className="settings-help performance-save-scope">
-                        Save applies to this section. Restore defaults loads
-                        values for review before saving.
-                    </p>
-                    <div
-                        className="performance-actions"
-                        data-dirty={changed || undefined}
-                    >
-                        <span className="performance-save-state">
-                            {changed
-                                ? "Unsaved changes"
-                                : "This section is up to date"}
-                        </span>
-                        <Button
-                            className="primary-button"
-                            type="submit"
-                            aria-label="Save Performance Settings"
-                            disabled={demoMode || busy || !changed || conflict}
-                        >
-                            {busy ? <Spinner /> : null}
-                            {busy ? "Saving…" : "Save changes"}
-                        </Button>
-                        <Button
-                            type="button"
-                            className="secondary-button"
-                            variant="default"
-                            disabled={demoMode || busy || refreshing}
-                            onClick={() => {
-                                if (conflict) {
-                                    reloadSettings();
-                                    return;
-                                }
-                                const baseline = performanceDraft(saved);
-                                const next = { ...draft };
-                                for (const key of performanceCategoryKeys(
-                                    category,
-                                ))
-                                    Object.assign(next, {
-                                        [key]: baseline[key],
-                                    });
-                                setDraft(next);
-                                setError("");
-                                setTimezoneError("");
-                                setNotice("");
-                            }}
-                        >
-                            {refreshing ? <Spinner /> : <RefreshCw size={16} />}
-                            {refreshing
-                                ? "Refreshing…"
-                                : conflict
-                                  ? "Reload Latest Settings"
-                                  : "Discard changes"}
-                        </Button>
-                        <Button
-                            type="button"
-                            className="text-button"
-                            variant="subtle"
-                            disabled={
-                                demoMode || busy || conflict || !saved.defaults
-                            }
-                            onClick={() => {
-                                if (!saved.defaults) return;
-                                const defaults = performanceDraft(
-                                    saved.defaults,
-                                );
-                                const next = { ...draft };
-                                for (const key of performanceCategoryKeys(
-                                    category,
-                                ))
-                                    Object.assign(next, {
-                                        [key]: defaults[key],
-                                    });
-                                setDraft(next);
-                                setError("");
-                                setTimezoneError("");
-                                setNotice(
-                                    "Default values loaded for this section. Review and save to apply.",
-                                );
-                            }}
-                        >
-                            Restore defaults
-                        </Button>
-                    </div>
+                    <SettingsSaveBar
+                        changes={demoMode ? [] : changes}
+                        error={error}
+                        conflict={conflict}
+                        busy={busy}
+                        refreshing={refreshing}
+                        onDiscard={() => {
+                            if (conflict) reloadSettings();
+                            else loadValues(saved);
+                        }}
+                    />
                     {notice && (
                         <p className="performance-notice" role="status">
                             {notice}
@@ -861,18 +643,23 @@ export default function PerformanceSettings({
                     )}
                 </form>
             ) : (
-                <Button
-                    className="secondary-button"
-                    disabled={refreshing}
-                    aria-busy={refreshing}
-                    onClick={reloadSettings}
-                >
-                    {refreshing && <Spinner />}
-                    {refreshing ? "Refreshing…" : "Try Again"}
-                </Button>
-            )}
-            {category !== "bot-imports" && category !== "webdav" && (
-                <ErrorNotice message={error} />
+                <>
+                    <ErrorNotice message={error} />
+                    <Button
+                        className="secondary-button"
+                        variant="default"
+                        disabled={refreshing}
+                        aria-busy={refreshing}
+                        onClick={reloadSettings}
+                    >
+                        {refreshing ? (
+                            <Spinner />
+                        ) : (
+                            <RefreshCw size={16} aria-hidden="true" />
+                        )}
+                        {refreshing ? "Refreshing…" : "Try Again"}
+                    </Button>
+                </>
             )}
             {category === "cache" && <ThumbnailSettings demoMode={demoMode} />}
         </section>

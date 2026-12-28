@@ -114,16 +114,18 @@ def test_settings_save_converts_units_guards_revision_and_recovers_conflict(
     split = section.get_by_label("File split size (MiB)", exact=True)
     expect(split).to_have_value("2000")
     split.fill("1024")
-    expect(
-        section.locator("#perf-help-upload_split_mib")
-        .locator("xpath=ancestor::*[contains(@class, 'performance-field')]")
-        .locator(".mantine-Badge-root")
-    ).to_have_count(0)
-    expect(section.locator("#perf-help-upload_split_mib")).to_contain_text(
-        "divides files from 256 MiB between up to four bots"
+    about = section.get_by_role(
+        "button", name="About File split size (MiB)", exact=True
     )
+    about.click()
+    expect(
+        page.get_by_role("dialog", name="About File split size (MiB)", exact=True)
+    ).to_contain_text("divides files from 256 MiB between up to four bots")
+    page.keyboard.press("Escape")
+    expect(about).to_be_focused()
     page.get_by_role("link", name="Timezone", exact=True).click()
     section.get_by_label("Timezone", exact=True).fill("UTC")
+    expect(section).to_contain_text("Changes in Transfer limits are not saved yet.")
     page.get_by_role("link", name="Transfer limits", exact=True).click()
     section.get_by_role("button", name="Save Performance Settings", exact=True).click()
     expect(page.locator(".toast")).to_have_text("Performance settings saved.")
@@ -180,15 +182,21 @@ def test_resource_limits_keep_explicit_modes_drafts_and_reviewed_defaults(
     expect(disk_mode).to_be_visible()
     expect(memory_mode).to_be_visible()
     expect(disk_mode).to_have_value("automatic")
-    expect(page.get_by_text("Automatic ceiling: 10 GiB", exact=True)).to_be_visible()
+    expect(disk_mode.locator("option:checked")).to_have_text("Automatic: up to 10 GiB")
     disk_mode.select_option("custom")
     disk = page.get_by_label("Media disk cache (GiB)", exact=True)
+    # An unusable value is explained at its field and never sent.
+    save = page.get_by_role("button", name="Save Performance Settings", exact=True)
+    save.click()
+    expect(page.get_by_role("alert")).to_contain_text("must be a positive limit")
+    expect(disk).to_be_focused()
+    assert not patches
     disk.fill("2.5")
+    expect(page.get_by_role("alert")).to_have_count(0)
     memory_mode.select_option("disabled")
     page.get_by_text("Advanced storage protection", exact=True).click()
     reserve_mode = page.get_by_label("Keep disk space free mode", exact=True)
     reserve_mode.select_option("none")
-    save = page.get_by_role("button", name="Save Performance Settings", exact=True)
     save.click()
     expect(page.get_by_role("alert")).to_contain_text("Synthetic resource save failed")
     expect(disk).to_have_value(re.compile(r"^2\.5"))
@@ -207,8 +215,13 @@ def test_resource_limits_keep_explicit_modes_drafts_and_reviewed_defaults(
         "cache_memory_limit_bytes": 0,
         "protected_free_bytes": 0,
     }
-    expect(save).to_be_disabled()
+    expect(save).to_have_count(0)
     disk.fill("3")
+    # Leaving the page keeps the change until Settings opens again.
+    page.get_by_role("link", name="Preloads", exact=True).click()
+    expect(page.get_by_role("heading", name="Preloads", level=1)).to_be_visible()
+    page.get_by_role("link", name="Settings", exact=True).click()
+    expect(disk).to_have_value(re.compile(r"^3"))
     page.get_by_role("button", name="Discard changes", exact=True).click()
     expect(disk).to_have_value(re.compile(r"^2\.5"))
     before_defaults = len(patches)
@@ -218,7 +231,7 @@ def test_resource_limits_keep_explicit_modes_drafts_and_reviewed_defaults(
     expect(reserve_mode).to_have_value("automatic")
     assert len(patches) == before_defaults
     save.click()
-    expect(save).to_be_disabled()
+    expect(save).to_have_count(0)
     assert patches[-1] == {
         "cache_disk_limit_bytes": None,
         "cache_memory_limit_bytes": None,
@@ -237,11 +250,11 @@ def test_resource_limits_keep_explicit_modes_drafts_and_reviewed_defaults(
     assert len(patches) == before_invalid
     staging.fill("4")
     save.click()
-    expect(save).to_be_disabled()
+    expect(save).to_have_count(0)
     assert patches[-1] == {"staging_limit_bytes": 4 * GIB}
     staging_mode.select_option("automatic")
     save.click()
-    expect(save).to_be_disabled()
+    expect(save).to_have_count(0)
     assert patches[-1] == {"staging_limit_bytes": None}
 
 
@@ -408,42 +421,39 @@ def test_performance_real_samples_nullable_eta_and_mobile_tables(
     }
     page.route("**/api/v1/performance*", lambda route: route.fulfill(json=value))
     login(page, server.url + "/?view=performance")
-    expect(
-        page.get_by_role("heading", name="Server network", exact=True)
-    ).to_be_visible()
-    page.get_by_role("tab", name="Accounts", exact=True).click()
-    expect(
-        page.get_by_role("heading", name="Account capacity", exact=True)
-    ).to_be_visible()
-    expect(
-        page.get_by_role("img", name="Recent Telegram load", exact=False)
-    ).to_be_visible()
-    capacity = page.get_by_role("table", name="Account capacity", exact=True)
-    expect(
-        capacity.get_by_role("columnheader", name="Media operations", exact=True)
-    ).to_be_visible()
-    row = capacity.get_by_role("row").filter(
-        has=page.get_by_role("rowheader", name=re.compile("Storage account"))
+    expect(page.get_by_role("region", name="Network", exact=True)).to_be_visible()
+    page.get_by_role("tab", name="Telegram", exact=True).click()
+    telegram = page.get_by_role("tabpanel", name="Telegram", exact=True)
+    expect(telegram.get_by_role("img", name="Recent load over time")).to_be_visible()
+    account = telegram.get_by_role(
+        "region", name=value["telegram"]["accounts"][0]["name"], exact=True
     )
+    account.get_by_text("Details", exact=True).click()
+    row = telegram.get_by_role("table").get_by_role("row").nth(1)
     for width in (390, 320):
         page.set_viewport_size({"width": width, "height": 844})
-        expect(page.get_by_text("Estimating…", exact=True)).to_be_visible()
-        for label, reading in (
-            ("Provider waits", "About 12s"),
-            ("Media operations", "1 upload · 1 download"),
-            ("Part requests", "1 requests waiting"),
-            ("Origin bytes", "1 MiB uploaded"),
-            ("Pacing", "Configured ceiling 24"),
+        # An unknown wait is said in words, never shown as a number.
+        expect(row.get_by_role("cell")).to_have_text(
+            ["1", "Download", "2 s", "not known"]
+        )
+        for reading in (
+            "Paused, about 12 s",
+            "2 of 3 busy",
+            "Sent1 MiB",
+            "Received2 MiB",
+            "2 of 4",
+            "1 waiting",
+            "12 parts/s",
+            "Slowed from 24",
         ):
-            cell = row.get_by_role("cell").filter(has_text=label)
-            expect(cell.get_by_text(label, exact=True)).to_be_visible()
-            expect(cell).to_contain_text(reading)
-        identity = row.get_by_role("rowheader").bounding_box()
-        waits = row.get_by_role("cell").filter(has_text="Provider waits").bounding_box()
-        assert identity is not None and waits is not None
-        assert identity["x"] + identity["width"] <= waits["x"] + 1
-        assert capacity.locator("..").evaluate("n=>n.scrollWidth<=n.clientWidth")
+            expect(account).to_contain_text(reading)
+        for block in (account, telegram.get_by_role("table")):
+            bounds = block.bounding_box()
+            assert bounds is not None
+            assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= width
+        assert account.evaluate("n=>n.scrollWidth<=n.clientWidth")
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        assert page.locator(".workspace").evaluate("n=>n.scrollWidth<=n.clientWidth")
     page.screenshot(path=ARTIFACTS / "performance-load-mobile.png", full_page=True)
 
 

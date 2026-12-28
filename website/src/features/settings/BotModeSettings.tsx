@@ -1,20 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import { Button, Paper, Switch } from "@mantine/core";
-import { Bot, ChevronRight, Folder } from "lucide-react";
+import { Button } from "@mantine/core";
+import { Bot, ChevronRight, Folder, FolderLock } from "lucide-react";
 import { api, errorMessage, type BotUploadSettings } from "../../shared/api";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
 import InlineNewFolder, {
     createdFolderCrumb,
 } from "../../shared/InlineNewFolder";
 import { itemPath, type DriveItem } from "../../shared/types";
-import SettingHelp from "../../shared/SettingHelp";
 import {
     useManualRefresh,
     type RefreshNotice,
 } from "../../shared/useManualRefresh";
 import AllowedUsers from "./AllowedUsers";
 import { CONNECTIONS_URL, mainBotSummary } from "./mainBot";
-import "./BotModeSettings.css";
+import { SettingRow, SettingsCard, SettingSwitch } from "./SettingsCard";
 
 export default function BotModeSettings({
     onNotice,
@@ -78,21 +77,27 @@ export default function BotModeSettings({
             setBusy(false);
         }
     };
+    const disabled = demoMode || busy;
     return (
-        <>
+        <div className="settings-stack">
             {saved && (
-                <p className="bot-imports-status">
-                    <Bot size={16} aria-hidden="true" />
-                    <span>
-                        Main Bot:{" "}
-                        <strong>{mainBotSummary(saved.main_bot)}</strong>
-                    </span>
-                    <a className="inline-link" href={CONNECTIONS_URL}>
-                        {saved.main_bot.state === "not_configured"
-                            ? "Set it up in Connections"
-                            : "Manage in Connections"}
-                    </a>
-                </p>
+                <SettingsCard
+                    title="Main Bot"
+                    icon={Bot}
+                    description="The bot that receives the files."
+                    className="bot-imports-status"
+                >
+                    <SettingRow
+                        label={mainBotSummary(saved.main_bot)}
+                        className="settings-row-buttons"
+                    >
+                        <a className="settings-link" href={CONNECTIONS_URL}>
+                            {saved.main_bot.state === "not_configured"
+                                ? "Set it up in Connections"
+                                : "Manage in Connections"}
+                        </a>
+                    </SettingRow>
+                </SettingsCard>
             )}
             {saved && (
                 <AllowedUsers
@@ -101,22 +106,13 @@ export default function BotModeSettings({
                     onSaved={setSaved}
                 />
             )}
-            <Paper
-                component="section"
+            <SettingsCard
                 id="bot-mode"
-                className="settings-section preference-section"
-                aria-labelledby="bot-mode-heading"
+                region
+                title="Folder and encryption"
+                icon={FolderLock}
+                description="Each change saves at once and applies to the next file."
             >
-                <div className="preference-heading" data-hue="amber">
-                    <Bot size={18} aria-hidden="true" />
-                    <div>
-                        <h2 id="bot-mode-heading">Folder and encryption</h2>
-                        <p className="settings-help">
-                            How files sent to the bot are saved. Changes apply
-                            to the next file.
-                        </p>
-                    </div>
-                </div>
                 {loading ? (
                     <p role="status">
                         <Spinner /> Loading bot settings…
@@ -124,30 +120,37 @@ export default function BotModeSettings({
                 ) : (
                     saved && (
                         <>
-                            <p className="bot-upload-destination">
-                                <span>
-                                    Folder{" "}
-                                    <SettingHelp label="Bot import folder">
-                                        <p>
-                                            Choose where the next file sent or
-                                            forwarded to the bot appears.
-                                            Default uses My Files /
-                                            TGDriveBotModeFiles, created on the
-                                            first import. Existing files stay in
-                                            their current folders. Changes save
-                                            immediately.
-                                        </p>
-                                    </SettingHelp>
-                                </span>
-                                <strong>{saved.folder_label}</strong>
-                            </p>
-                            {!saved.available && (
-                                <ErrorNotice message="This folder is no longer available. Choose another before sending more files to the bot." />
-                            )}
-                            <div className="upload-settings-actions">
+                            <SettingRow
+                                label="Folder"
+                                helpLabel="Bot import folder"
+                                help={
+                                    <p>
+                                        Where the next file sent or forwarded to
+                                        the bot appears. The default is My Files
+                                        / TGDriveBotModeFiles, created with the
+                                        first import. Files that are already in
+                                        your drive stay where they are.
+                                    </p>
+                                }
+                                description={saved.folder_label}
+                                className="settings-row-buttons bot-upload-destination"
+                            >
+                                {saved.folder_path !== null && (
+                                    <Button
+                                        variant="subtle"
+                                        className="text-button"
+                                        disabled={disabled}
+                                        onClick={() =>
+                                            void save({ folder_path: null })
+                                        }
+                                    >
+                                        Use default folder
+                                    </Button>
+                                )}
                                 <Button
+                                    variant="default"
                                     className="secondary-button"
-                                    disabled={demoMode || busy}
+                                    disabled={disabled}
                                     onClick={() => {
                                         setPicking(true);
                                         setError("");
@@ -156,106 +159,75 @@ export default function BotModeSettings({
                                 >
                                     Change folder
                                 </Button>
-                                <Button
-                                    variant="subtle"
-                                    className="text-button"
-                                    disabled={demoMode || busy}
-                                    onClick={() =>
-                                        void save({ folder_path: null })
-                                    }
-                                >
-                                    Use default folder
-                                </Button>
-                            </div>
-                            <p className="settings-help">
-                                Default: My Files / TGDriveBotModeFiles. Created
-                                automatically on the first import. Changes apply
-                                without restarting.
-                            </p>
-                            <div className="bot-upload-encrypt">
-                                <Switch
-                                    label="Encrypt bot imports"
-                                    onLabel="ON"
-                                    offLabel="OFF"
-                                    checked={saved.encrypt}
-                                    disabled={demoMode || busy}
-                                    onChange={(event) =>
-                                        void save({
-                                            encrypt:
-                                                event.currentTarget.checked,
-                                        })
-                                    }
-                                />
-                                <SettingHelp label="Encrypt bot imports">
-                                    <p>
-                                        On: TGDrive downloads each file and
-                                        uploads it encrypted, which takes longer
-                                        and uses server bandwidth. With two or
-                                        more accounts connected, it can first
-                                        post a temporary unencrypted copy in the
-                                        storage channel so they can download it
-                                        together. TGDrive deletes that copy
-                                        after the import.
-                                    </p>
-                                    <p>
-                                        Off: Telegram copies the file into the
-                                        channel without using this server. The
-                                        copy stays readable to anyone with
-                                        channel access.
-                                    </p>
-                                </SettingHelp>
-                            </div>
-                            <div className="bot-upload-encrypt">
-                                <Switch
-                                    label="Keep unencrypted copies out of the storage channel"
-                                    onLabel="ON"
-                                    offLabel="OFF"
-                                    checked={
-                                        saved.encrypt &&
-                                        saved.avoid_temporary_copies
-                                    }
-                                    disabled={
-                                        demoMode || busy || !saved.encrypt
-                                    }
-                                    aria-describedby={
-                                        saved.encrypt
-                                            ? undefined
-                                            : "temporary-copies-unavailable"
-                                    }
-                                    onChange={(event) =>
-                                        void save({
-                                            avoid_temporary_copies:
-                                                event.currentTarget.checked,
-                                        })
-                                    }
-                                />
-                                <SettingHelp label="Unencrypted copies">
+                            </SettingRow>
+                            {!saved.available && (
+                                <ErrorNotice message="This folder is no longer available. Choose another before sending more files to the bot." />
+                            )}
+                            <SettingSwitch
+                                label="Encrypt bot imports"
+                                description={
+                                    saved.encrypt
+                                        ? "Files are encrypted before they are stored in Telegram."
+                                        : "Anyone with access to the storage channel can open the files."
+                                }
+                                help={
+                                    <>
+                                        <p>
+                                            On: TGDrive downloads each file and
+                                            uploads it encrypted, which takes
+                                            longer and uses server bandwidth.
+                                            With two or more accounts connected,
+                                            it can first post a temporary
+                                            unencrypted copy in the storage
+                                            channel so they can download it
+                                            together. TGDrive deletes that copy
+                                            after the import.
+                                        </p>
+                                        <p>
+                                            Off: Telegram copies the file into
+                                            the channel without using this
+                                            server. The copy stays readable to
+                                            anyone with channel access.
+                                        </p>
+                                    </>
+                                }
+                                checked={saved.encrypt}
+                                disabled={disabled}
+                                onChange={(encrypt) => void save({ encrypt })}
+                            />
+                            <SettingSwitch
+                                label="Keep unencrypted copies out of the storage channel"
+                                helpLabel="Unencrypted copies"
+                                description={
+                                    saved.encrypt
+                                        ? "Slower for large files, because only the Main Bot downloads them."
+                                        : "Turn on encryption to use this."
+                                }
+                                help={
                                     <p>
                                         On: only the Main Bot downloads each
                                         file, so no temporary copy is posted.
-                                        Large files can take longer to receive.
                                         The encrypted upload still uses every
                                         storage account.
                                     </p>
-                                </SettingHelp>
-                            </div>
-                            {!saved.encrypt && (
-                                <p
-                                    id="temporary-copies-unavailable"
-                                    className="settings-help"
-                                >
-                                    Turn on encryption to use this. While
-                                    encryption is off, every file is stored
-                                    unencrypted in the channel.
-                                </p>
-                            )}
+                                }
+                                checked={
+                                    saved.encrypt &&
+                                    saved.avoid_temporary_copies
+                                }
+                                disabled={disabled || !saved.encrypt}
+                                onChange={(avoid_temporary_copies) =>
+                                    void save({ avoid_temporary_copies })
+                                }
+                            />
                         </>
                     )
                 )}
                 {!picking && <ErrorNotice message={error} />}
                 {!saved && (!loading || manual.refreshing) && (
                     <Button
-                        variant="subtle"
+                        variant="default"
+                        className="secondary-button"
                         disabled={loading || manual.refreshing}
                         aria-busy={manual.refreshing}
                         onClick={() =>
@@ -269,7 +241,11 @@ export default function BotModeSettings({
                         {manual.refreshing ? "Refreshing…" : "Try again"}
                     </Button>
                 )}
-                {notice && <p role="status">{notice}</p>}
+                {notice && (
+                    <p className="settings-saved" role="status">
+                        {notice}
+                    </p>
+                )}
                 {picking && (
                     <FolderPicker
                         busy={busy}
@@ -280,8 +256,8 @@ export default function BotModeSettings({
                         }}
                     />
                 )}
-            </Paper>
-        </>
+            </SettingsCard>
+        </div>
     );
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NativeSelect, TextInput } from "@mantine/core";
-import { ArrowUp, ChevronRight, Folder, Move } from "lucide-react";
+import { ArrowUp, ChevronRight, Copy, Folder, Move } from "lucide-react";
 import { api, ApiError, errorMessage } from "../../shared/api";
 import { itemPath, type DriveItem } from "../../shared/types";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
@@ -15,6 +15,7 @@ import {
 } from "./dialogBreadcrumbs";
 import {
     isPublicExposureError,
+    PUBLIC_EXPOSURE_COPY_MESSAGE,
     PUBLIC_EXPOSURE_MOVE_MESSAGE,
     PublicExposureConfirmation,
 } from "./PublicExposureNotice";
@@ -31,14 +32,20 @@ export function matchingFolders(folders: DriveItem[], text: string) {
         : folders;
 }
 
+/** Choose a folder for items that move there, or that are copied there. */
 export default function MoveDialog({
     items,
+    copying = false,
+    onCopied,
     onClose,
     onChanged,
     onFolderCreated,
     onMoveComplete,
 }: {
     items: DriveItem[];
+    copying?: boolean;
+    /** `continues` says that a very large copy goes on in Transfers. */
+    onCopied?: (folder: string, continues: boolean) => void;
     onClose: () => void;
     onChanged: () => void;
     onFolderCreated: () => void;
@@ -70,6 +77,12 @@ export default function MoveDialog({
     const shownFolders = matchingFolders(folders, filter);
     const parent = trail.at(-2);
     const atSource = sameParent && initialPath === path;
+    // A copy can stay beside its original, except in the read-only Demo Files.
+    const unavailable =
+        atSource && (!copying || items.some((item) => item.read_only));
+    const unavailableHelp = copying
+        ? "This folder is read-only. Choose another folder."
+        : "These items are already here. Choose another folder.";
     const destinationCrumb = useRef<HTMLButtonElement>(null);
     const focusDestination = useRef(false);
 
@@ -163,6 +176,15 @@ export default function MoveDialog({
         setBusy(true);
         setError("");
         try {
+            if (copying) {
+                const { continues } = await api.copy(
+                    items.map(itemPath),
+                    path,
+                    allow,
+                );
+                onCopied?.(trail.at(-1)?.name ?? "My Files", continues);
+                return;
+            }
             const result = await api.move(
                 items.map(itemPath),
                 path,
@@ -201,7 +223,11 @@ export default function MoveDialog({
         } catch (cause) {
             if (isPublicExposureError(cause)) {
                 setExposure(true);
-                setError(PUBLIC_EXPOSURE_MOVE_MESSAGE);
+                setError(
+                    copying
+                        ? PUBLIC_EXPOSURE_COPY_MESSAGE
+                        : PUBLIC_EXPOSURE_MOVE_MESSAGE,
+                );
             } else if (cause instanceof ApiError && cause.status === 404) {
                 try {
                     await api.nodes({
@@ -232,7 +258,7 @@ export default function MoveDialog({
     return (
         <Modal
             title={
-                "Move " +
+                (copying ? "Copy " : "Move ") +
                 (items.length === 1 && items[0]
                     ? "“" + items[0].name + "”"
                     : items.length + " items")
@@ -287,10 +313,8 @@ export default function MoveDialog({
                     <span>Up to {parent.name}</span>
                 </button>
             )}
-            {atSource && !loading && folders.length > 0 && (
-                <p className="move-folder-status muted">
-                    These items are already here. Choose another folder.
-                </p>
+            {unavailable && !loading && folders.length > 0 && (
+                <p className="move-folder-status muted">{unavailableHelp}</p>
             )}
             {!loading && !listingFailed && folders.length > FILTER_FROM && (
                 <TextInput
@@ -343,8 +367,8 @@ export default function MoveDialog({
                     ))
                 ) : (
                     <p className="muted">
-                        {atSource
-                            ? "These items are already here. Choose another folder."
+                        {unavailable
+                            ? unavailableHelp
                             : "This folder has no subfolders."}
                     </p>
                 )}
@@ -363,7 +387,7 @@ export default function MoveDialog({
                     }}
                 />
             )}
-            {!listingFailed && (
+            {!listingFailed && !copying && (
                 <NativeSelect
                     className="move-conflict"
                     label="If a name already exists"
@@ -383,14 +407,15 @@ export default function MoveDialog({
             )}
             {folderPending && (
                 <p className="move-folder-status muted" role="status">
-                    Create or cancel the new folder before moving.
+                    Create or cancel the new folder before{" "}
+                    {copying ? "copying" : "moving"}.
                 </p>
             )}
             {!listingFailed && <ErrorNotice message={error} />}
             {exposure && (
                 <PublicExposureConfirmation
                     checked={allow}
-                    label="I understand that files moved here may become public."
+                    label={`I understand that files ${copying ? "copied" : "moved"} here may become public.`}
                     onChange={setAllow}
                 />
             )}
@@ -424,13 +449,20 @@ export default function MoveDialog({
                         disabled={
                             busy ||
                             loading ||
-                            atSource ||
+                            unavailable ||
                             folderPending ||
                             (exposure && !allow)
                         }
                         onClick={() => void move()}
                     >
-                        {busy ? <Spinner /> : <Move size={16} />} Move Here
+                        {busy ? (
+                            <Spinner />
+                        ) : copying ? (
+                            <Copy size={16} />
+                        ) : (
+                            <Move size={16} />
+                        )}{" "}
+                        {copying ? "Copy Here" : "Move Here"}
                     </button>
                 )}
             </div>

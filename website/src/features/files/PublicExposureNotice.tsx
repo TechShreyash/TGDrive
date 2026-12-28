@@ -3,6 +3,9 @@ import { ApiError } from "../../shared/api";
 export const PUBLIC_EXPOSURE_MOVE_MESSAGE =
     "This move would make some files accessible through a public folder link. Confirm below to continue.";
 
+export const PUBLIC_EXPOSURE_COPY_MESSAGE =
+    "These copies would be accessible through a public folder link. Confirm below to continue.";
+
 export const PUBLIC_EXPOSURE_RESTORE_MESSAGE =
     "The destination has an active public folder link. Restoring these items will make them accessible to anyone with that link. Previously revoked item links stay revoked.";
 

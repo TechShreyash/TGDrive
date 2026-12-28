@@ -30,8 +30,11 @@ from tgdrive.storage.store import (
     ROOT_ID,
     FolderTreeConflictError,
 )
+from tgdrive.transfers.copies import copy_items
 from tgdrive.transfers.manager import PartialDeletionError
+from tgdrive.web.api_v1_transfers import JobSnapshot
 from tgdrive.web.context import WebContext
+from tgdrive.web.demo_access import is_demo_restricted
 from tgdrive.web.schemas import FolderCreateRequest, FolderTreeRequest, RenameRequest
 
 logger = logging.getLogger("tgdrive.web.api_v1")
@@ -62,6 +65,13 @@ class MoveItems(BaseModel):
     destination: str = Field(min_length=1)
     conflict: Literal["keep_both", "skip"] = "keep_both"
     allow_public_exposure: bool = False
+
+
+class CopyItems(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=MAX_SELECTED_ITEMS)
+    destination: str = Field(min_length=1)
+    allow_public_exposure: bool = False
+    client_request_id: str | None = Field(default=None, min_length=16, max_length=128)
 
 
 class SelectedItems(BaseModel):
@@ -173,7 +183,9 @@ def _confirm_exposure(detail: str) -> JSONResponse:
     )
 
 
-def build_catalog_router(context: WebContext) -> APIRouter:
+def build_catalog_router(
+    context: WebContext, *, job_snapshot: JobSnapshot
+) -> APIRouter:
     router = APIRouter()
     settings = context.settings
     admin = [Depends(context.require_admin)]
@@ -433,6 +445,35 @@ def build_catalog_router(context: WebContext) -> APIRouter:
                 for path, result in zip(selected, moved, strict=True)
             ]
         }
+
+    @router.post("/api/v1/nodes/copy", dependencies=admin)
+    async def copy_nodes(payload: CopyItems, request: Request) -> Any:
+        """Copy at once, or start a job for more items than one request adds."""
+        store = context.store(request)
+        selected = _selection(payload.paths)
+
+        def exposes() -> bool:
+            check_paths(store, [payload.destination])
+            return not payload.allow_public_exposure and store.move_adds_access(
+                selected, payload.destination
+            )
+
+        if await asyncio.to_thread(exposes):
+            return _confirm_exposure(
+                "This destination is publicly shared. Confirm to expose the copies."
+            )
+        copied = await copy_items(
+            context.transfers(request),
+            selected,
+            payload.destination,
+            request_id=payload.client_request_id,
+            # Visitors could fill the database with copies of copies.
+            allow_job=not is_demo_restricted(request),
+        )
+        job = copied.job and await job_snapshot(copied.job, request)
+        return JSONResponse(
+            {"items": copied.items, "job": job}, status_code=202 if job else 200
+        )
 
     @router.post("/api/v1/nodes/active-links", dependencies=admin)
     def count_active_links(

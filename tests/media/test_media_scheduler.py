@@ -102,7 +102,9 @@ async def test_pool_combined_cap_demand_priority_and_metadata_independence():
     assert order == ["upload", "demand", "preload"]
     assert pool.performance_snapshot()["active"] == 0
     assert pool.performance_snapshot()["mean_activity_seconds"] is not None
+    assert pool.performance_snapshot()["accounts"][0]["connected"] is True
     await pool.stop()
+    assert pool.performance_snapshot()["accounts"][0]["connected"] is False
 
 
 @pytest.mark.asyncio

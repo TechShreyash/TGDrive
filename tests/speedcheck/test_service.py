@@ -4,26 +4,27 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 from typing import Any
 
+import httpx2
 import pytest
+from fastapi import FastAPI, Request
 
 from tests.support.app_fixtures import make_settings
 from tests.support.mongo_fixtures import new_store
 from tests.support.speedcheck_fakes import MIB, FakeAccount, FakeTelegram
 from tgdrive.settings.managed_settings import SettingsProblem
-from tgdrive.speedcheck import server_parts, service
+from tgdrive.speedcheck import last_result, server_parts, service, telegram_parts
+from tgdrive.speedcheck.api import register_speed_check_routes
 from tgdrive.speedcheck.cleanup_record import RECORD_FILE, CleanupRecord
+from tgdrive.speedcheck.last_result import LAST_FILE
 from tgdrive.speedcheck.service import Options, Sizes, SpeedCheck
 from tgdrive.telegram.client_pool import ClientPool
 
 # Read before the tests below replace the sizes with smaller ones.
-LIMITS = (
-    3 * service.NORMAL.telegram_file,
-    3 * service.SMALL.telegram_file,
-    service.NORMAL.largest,
-)
+LIMITS = (service.NORMAL.telegram, service.SMALL.telegram, service.NORMAL.largest)
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +80,7 @@ class Drive:
             for directory in directories
             if directory.exists()
             for path in directory.iterdir()
+            if path.name != LAST_FILE  # The result of the check stays.
         )
 
 
@@ -108,8 +110,10 @@ async def test_a_check_measures_every_part_and_leaves_nothing_behind(drive):
         "cache_read",
         "telegram_upload",
         "telegram_download",
+        "telegram_first_block",
         "reaction",
     }
+    assert {found["id"] for found in report["answers"]} == {"viewers", "start"}
     assert report["environment"]["Bots"] == 2
     assert not report["small"] and not report["busy"]
     assert drive.leftovers() == []
@@ -204,6 +208,182 @@ async def test_demo_mode_always_uses_the_small_check(tmp_path):
     await drive.pool.start()
     assert (await drive.run())["report"]["small"]
     await drive.pool.stop()
+
+
+# --------------------------------------------------- visitors of a public demo
+
+
+def count_checks(drive, monkeypatch) -> list[Options]:
+    measured_with = []
+    measure = drive.check._measure
+
+    def counted(options):
+        measured_with.append(options)
+        return measure(options)
+
+    monkeypatch.setattr(drive.check, "_measure", counted)
+    return measured_with
+
+
+async def test_twenty_visitors_at_once_share_one_measurement(drive, monkeypatch):
+    checks = count_checks(drive, monkeypatch)
+    monkeypatch.setattr("tgdrive.speedcheck.api.is_demo_restricted", lambda _: True)
+
+    async def signed_in(request: Request) -> None:
+        del request
+
+    app = FastAPI()
+    register_speed_check_routes(app, require_admin=signed_in)
+    app.state.speed_check = drive.check
+    route = "/api/v1/speedcheck"
+
+    async def visitor(client, number):
+        own = {"answer_ms": number, "download_mbps": 50, "upload_mbps": 50}
+        started = await client.post(route, json={"browser": own})
+        assert started.status_code == 202
+        assert started.json()["phase"] == "running"
+        await drive.finished()
+        state = (await client.get(route, params=own)).json()
+        assert state["phase"] == "finished"
+        return state["report"]
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app), base_url="https://demo.invalid"
+    ) as client:
+        reports = await asyncio.gather(
+            *(visitor(client, number) for number in range(1, 21))
+        )
+        # Somebody who only looks gets no connection of another visitor.
+        shared = (await client.get(route)).json()["report"]
+    assert checks == [Options(small=True, visitor=True)]
+    assert len({stage["id"] for stage in shared["stages"]}) == len(shared["stages"])
+
+    def split(report):
+        rows = {stage["id"]: stage for stage in report["stages"]}
+        own = {key: rows.pop(key) for key in tuple(rows) if key.startswith("browser_")}
+        return own, rows
+
+    assert split(shared)[0] == {}
+    for number, report in enumerate(reports, 1):
+        own, rows = split(report)
+        assert own["browser_answer"]["value"] == number
+        assert rows == split(shared)[1]
+
+
+async def test_a_visitor_gets_a_recent_result_and_later_a_new_check(drive, monkeypatch):
+    checks = count_checks(drive, monkeypatch)
+    now = 1000.0
+    # Only the clock of the check stands still, not the one of the event loop.
+    clock = SimpleNamespace(monotonic=lambda: now, perf_counter=time.perf_counter)
+    monkeypatch.setattr(service, "time", clock)
+    visitor = Options(small=True, visitor=True)
+    report = (await drive.run(visitor))["report"]
+    assert "A visitor started this small check" in report["notes"][0]
+    now += service.VISITOR_PAUSE_SECONDS - 1
+    again = await drive.check.start(visitor)
+    assert again["phase"] == "finished"
+    assert again["report"] is report
+    assert again["report_age_seconds"] == service.VISITOR_PAUSE_SECONDS - 1
+    assert len(checks) == 1
+
+    # The owner never waits, and a visitor joins the check of the owner.
+    assert (await drive.check.start(Options()))["phase"] == "running"
+    assert (await drive.check.start(visitor))["phase"] == "running"
+    with pytest.raises(SettingsProblem):
+        await drive.check.start(Options())
+    await drive.finished()
+    assert len(checks) == 2
+
+    now += service.VISITOR_PAUSE_SECONDS
+    assert (await drive.check.start(visitor))["phase"] == "running"
+    await drive.finished()
+    assert len(checks) == 3
+
+
+def answer_in(drive, monkeypatch, milliseconds: float) -> None:
+    """MongoDB seems to need this long, so that two checks clearly differ."""
+
+    def measure(*_arguments):
+        return [service.measured("database_answer", milliseconds)]
+
+    monkeypatch.setattr(server_parts, "measure_database", measure)
+
+
+def answer_of(report) -> dict[str, Any]:
+    return next(row for row in report["stages"] if row["id"] == "database_answer")
+
+
+async def test_a_check_says_what_changed_also_after_a_restart(drive, monkeypatch):
+    options = Options(telegram=False, browser=(("browser_answer", 40.0),))
+    answer_in(drive, monkeypatch, 60)
+    assert "previous" not in answer_of((await drive.run(options))["report"])
+    drive.check = drive.new_check()
+    answer_in(drive, monkeypatch, 4)
+    report = (await drive.run(options))["report"]
+    assert answer_of(report)["previous"] == {
+        "value": 60.0,
+        "result": "60 ms",
+        "better": True,
+    }
+    # The result on the page has the numbers of the browser, the file does not.
+    assert any(stage["id"] == "browser_answer" for stage in report["stages"])
+    saved = (drive.settings.resolved_data_dir / LAST_FILE).read_text()
+    assert "browser_answer" not in saved
+
+
+async def test_a_visitor_does_not_change_what_the_owner_compares(drive, monkeypatch):
+    owner = Options(telegram=False)
+    answer_in(drive, monkeypatch, 60)
+    await drive.run(owner)
+    answer_in(drive, monkeypatch, 5)
+    visitor = Options(telegram=False, small=True, visitor=True)
+    drive.check = drive.new_check()
+    # A small check is not compared with a full one.
+    assert "previous" not in answer_of((await drive.run(visitor))["report"])
+    answer_in(drive, monkeypatch, 5)
+    report = (await drive.run(owner))["report"]
+    assert answer_of(report)["previous"]["result"] == "60 ms"
+
+
+async def test_a_busy_drive_is_not_compared(drive, monkeypatch):
+    answer_in(drive, monkeypatch, 60)
+    await drive.run(Options(telegram=False))
+    answer_in(drive, monkeypatch, 4)
+    monkeypatch.setattr(
+        drive.pool, "performance_snapshot", lambda: {"active": 1, "queued": 0}
+    )
+    report = (await drive.run(Options(telegram=False)))["report"]
+    assert report["busy"] and "previous" not in answer_of(report)
+
+
+async def test_a_result_that_cannot_be_saved_is_still_a_result(drive, monkeypatch):
+    def full(*_arguments):
+        raise OSError("/private/path")
+
+    monkeypatch.setattr(last_result, "save", full)
+    state = await drive.run(Options(telegram=False))
+    assert state["phase"] == "finished" and state["report"]
+
+
+async def test_a_stopped_check_saves_nothing(drive):
+    account = drive.pool._slots[0].client
+    account.lose_answer = True
+    await drive.check.start(Options())
+    await asyncio.wait_for(account.published.wait(), 10)
+    await drive.check.cancel()
+    assert not (drive.settings.resolved_data_dir / LAST_FILE).exists()
+
+
+async def test_a_failed_check_is_not_repeated_at_once_for_visitors(drive, monkeypatch):
+    async def broken(_options):
+        raise OSError("synthetic")
+
+    monkeypatch.setattr(drive.check, "_measure", broken)
+    visitor = Options(small=True, visitor=True)
+    assert (await drive.run(visitor))["phase"] == "failed"
+    task = drive.check._task
+    assert (await drive.check.start(visitor))["phase"] == "failed"
+    assert drive.check._task is task
 
 
 async def test_the_check_can_leave_out_telegram(drive):
@@ -374,5 +554,6 @@ async def test_other_work_and_speed_limits_are_mentioned(drive, monkeypatch):
 
 
 def test_the_largest_check_fits_the_documented_limits():
-    assert LIMITS == (24 * MIB, 6 * MIB, 32 * MIB)
+    assert LIMITS == (8 * MIB, 2 * MIB, 32 * MIB)
+    assert telegram_parts.TOTAL_BYTES == 24 * MIB
     assert service.TOTAL_SECONDS < 120

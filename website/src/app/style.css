@@ -335,8 +335,7 @@ form > select {
     flex-direction: column;
     flex: 0 0 auto;
 }
-.drive-nav a,
-.settings-link {
+.drive-nav a {
     display: flex;
     align-items: center;
     gap: 12px;
@@ -353,18 +352,15 @@ form > select {
     min-width: 0;
     white-space: nowrap;
 }
-.drive-nav a:hover,
-.settings-link:hover {
+.drive-nav a:hover {
     background: var(--hover);
 }
-.drive-nav a[aria-current],
-.settings-link[aria-current] {
+.drive-nav a[aria-current] {
     color: var(--on-action-soft);
     background: var(--selected);
     font-weight: 620;
 }
-.drive-nav a[aria-current] > svg,
-.settings-link[aria-current] > svg {
+.drive-nav a[aria-current] > svg {
     color: var(--action);
 }
 .nav-count {
@@ -507,9 +503,6 @@ form > select {
     line-height: 1.5;
     overflow-wrap: anywhere;
 }
-.settings-link {
-    margin-top: 16px;
-}
 .main-content {
     min-width: 0;
     min-height: 0;
@@ -556,10 +549,6 @@ form > select {
 .search-form .icon-button {
     width: 32px;
     height: 32px;
-}
-.account-button {
-    margin-left: auto;
-    color: var(--muted);
 }
 .workspace {
     flex: 1;
@@ -773,36 +762,6 @@ progress {
     max-width: 650px;
     color: var(--muted);
     margin: 0 0 28px;
-}
-.share-list {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-}
-.share-list li {
-    display: flex;
-    gap: 16px;
-    align-items: center;
-    padding: 18px 4px;
-    border-bottom: 1px solid var(--line);
-}
-.share-icon {
-    color: var(--icon);
-}
-.share-list li > div {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-    flex: 1;
-}
-.share-list strong {
-    font-weight: 500;
-    overflow-wrap: anywhere;
-}
-.share-list span {
-    font-size: 12px;
-    color: var(--muted);
 }
 
 .login-page {
@@ -1020,28 +979,6 @@ progress {
     gap: 9px;
     font-weight: 500;
 }
-.drive-recovery-help {
-    margin-top: 20px;
-    color: var(--muted);
-    font-size: 13px;
-}
-.drive-recovery-help summary {
-    cursor: pointer;
-    color: var(--ink);
-    font-weight: 500;
-}
-.drive-recovery-help pre {
-    padding: 14px;
-    background: var(--canvas);
-    color: var(--ink);
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    border-radius: 8px;
-}
-.drive-recovery-help p {
-    line-height: 1.7;
-}
-
 /* Interface labels stay in place during clicks and drags. */
 .app-shell,
 .login-page,
@@ -1059,13 +996,10 @@ textarea,
 .text-preview pre,
 .pdf-text-layer,
 .pdf-text-layer *,
-.settings-facts dd,
 .connection-api-summary dd,
-.recovery-command code,
 .error-notice,
 [role="alert"],
 .transfer-error,
-.drive-recovery-help pre,
 .management-pending code,
 .file-details-metadata dd,
 .file-details-body h2,
@@ -1305,12 +1239,6 @@ textarea,
     letter-spacing: 0.08em;
     text-transform: uppercase;
 }
-
-.brand-mark {
-    display: block;
-    flex-shrink: 0;
-    object-fit: contain;
-}
 .brand-logo {
     display: inline-block;
     flex: 0 0 auto;
@@ -1381,9 +1309,6 @@ textarea,
     .app-shell {
         grid-template-columns: 232px minmax(0, 1fr);
     }
-    .desktop-action {
-        display: none;
-    }
     .public-shell {
         grid-template-columns: 1fr;
     }
@@ -1407,9 +1332,6 @@ textarea,
     }
     .mobile-menu {
         display: flex;
-    }
-    .account-button {
-        display: none;
     }
     .workspace {
         min-height: 0;
@@ -1495,17 +1417,7 @@ textarea,
     .public-shell .brand {
         font-size: 20px;
     }
-    .settings-facts > div {
-        font-size: 12px;
-    }
     .settings-section-title .text-button {
-        font-size: 11px;
-    }
-    .share-list li {
-        gap: 10px;
-    }
-    .share-list .secondary-button {
-        padding: 8px;
         font-size: 11px;
     }
     .toast {

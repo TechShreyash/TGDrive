@@ -17,6 +17,7 @@ from itertools import batched
 from typing import Any
 
 from tgdrive.core.concurrency import owned_write
+from tgdrive.storage.client_facts import client_time, stored_time
 from tgdrive.storage.store import ROOT_ID, _name_key
 
 # All of them are in memory, at about 400 bytes each.
@@ -32,7 +33,8 @@ class EmptyFile:
     id: str
     parent_id: str
     name: str
-    created_at: str
+    # The date that the client gave, or else when it created the file.
+    modified_at: str
 
 
 class EmptyFiles:
@@ -56,7 +58,12 @@ class EmptyFiles:
         """The saved files whose folder still exists."""
         db = self._backend().db
         files = [
-            EmptyFile(row["_id"], row["parent_id"], row["name"], row["created_at"])
+            EmptyFile(
+                row["_id"],
+                row["parent_id"],
+                row["name"],
+                client_time(row.get("modified_at")) or row["created_at"],
+            )
             for row in db.webdav.find({"kind": "empty"})
         ]
         folders = {ROOT_ID}
@@ -87,14 +94,20 @@ class EmptyFiles:
         identity = self._named.get(folder, {}).get(_name_key(name))
         return self._files[identity] if identity is not None else None
 
+    def all(self) -> list[EmptyFile]:
+        return list(self._files.values())
+
     def inside(self, folder: str) -> list[EmptyFile]:
         return [self._files[key] for key in self._named.get(folder, {}).values()]
 
-    async def add(self, folder: str, name: str) -> EmptyFile:
+    async def add(
+        self, folder: str, name: str, modified_at: str | None = None
+    ) -> EmptyFile:
         if len(self._files) >= MAX_EMPTY_FILES:
             raise TooManyEmptyFiles
-        now = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
-        file = EmptyFile("empty-" + secrets.token_hex(12), folder, name, now)
+        now = stored_time(datetime.now(UTC))
+        identity = "empty-" + secrets.token_hex(12)
+        file = EmptyFile(identity, folder, name, modified_at or now)
         await self._write(
             "insert_one",
             {
@@ -103,6 +116,7 @@ class EmptyFiles:
                 "parent_id": folder,
                 "name": name,
                 "created_at": now,
+                "modified_at": file.modified_at,
             },
         )
         self._keep(file)
@@ -117,6 +131,13 @@ class EmptyFiles:
         )
         self._forget(identity)
         self._keep(replace(file, parent_id=folder, name=name))
+
+    async def set_modified(self, identity: str, modified_at: str) -> None:
+        await self._write(
+            "update_one", {"_id": identity}, {"$set": {"modified_at": modified_at}}
+        )
+        if (file := self._files.get(identity)) is not None:
+            self._files[identity] = replace(file, modified_at=modified_at)
 
     async def remove(self, identity: str) -> None:
         if identity in self._files:

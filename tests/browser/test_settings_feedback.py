@@ -37,8 +37,7 @@ def test_timezone_validation_focuses_and_describes_the_field(server, browser):
         expect(timezone).to_have_attribute("aria-invalid", "true")
         expect(section.get_by_role("alert")).to_be_in_viewport()
         expect(timezone).to_have_accessible_description(
-            "Use a valid timezone, such as Asia/Kolkata. Used for dates and "
-            "share expiry. Examples: Asia/Kolkata, Europe/London or UTC."
+            "Use a valid timezone, such as Asia/Kolkata. Such as Europe/London or UTC."
         )
         assert not patches
 

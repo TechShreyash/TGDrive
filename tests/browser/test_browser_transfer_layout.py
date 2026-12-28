@@ -118,7 +118,12 @@ def test_transfer_columns_handle_long_names_paths_and_narrow_screens(
         if width >= 1440:
             # The folder is on the status line, below the name and the numbers.
             assert layout["name"]["bottom"] <= layout["folder"]["y"] + 1
-            assert abs(layout["name"]["y"] - layout["size"]["y"]) < 6
+            # Size, date and buttons share the centre line of the row.
+            centers = [
+                layout[field]["y"] + layout[field]["height"] / 2
+                for field in ("size", "date", "actions")
+            ]
+            assert max(centers) - min(centers) <= 1.5, (width, layout)
             assert layout["name"]["right"] <= layout["size"]["x"]
             assert layout["size"]["right"] <= layout["date"]["x"]
             assert layout["row"]["height"] <= 60

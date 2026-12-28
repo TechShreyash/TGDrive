@@ -158,8 +158,8 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
             page.get_by_label("Date range", exact=True),
         )
         if mobile:
-            targets = (*controls, page.get_by_text("Problems only", exact=True))
-            for target in targets:
+            # A tap anywhere on a row opens it.
+            for target in (*controls, toggle):
                 assert (
                     target.evaluate("element => element.getBoundingClientRect().height")
                     >= 44
@@ -183,9 +183,10 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
         page.get_by_label("Area", exact=True).select_option("")
         search.press("Tab")
         for control in (
+            page.get_by_role("button", name="All", exact=True),
+            page.get_by_role("button", name="Problems", exact=True),
             page.get_by_label("Area", exact=True),
             page.get_by_label("Date range", exact=True),
-            page.get_by_role("checkbox", name="Problems only", exact=True),
             page.get_by_role("button", name="Refresh", exact=True),
         ):
             expect(control).to_be_focused()
@@ -196,10 +197,10 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.get_by_role("button", name="Clear filters", exact=True).click()
         expect(search).to_be_focused()
-        failures = page.get_by_role("checkbox", name="Problems only", exact=True)
+        failures = page.get_by_role("button", name="Problems", exact=True)
         failures.focus()
         failures.press("Space")
-        expect(failures).to_be_checked()
+        expect(failures).to_have_attribute("aria-pressed", "true")
         expect(rows).to_have_count(3)
         expect(page.get_by_text("3 of 6 events", exact=True)).to_be_visible()
         expect(events).to_contain_text("camera-export.mp4")
@@ -233,6 +234,52 @@ def test_owner_filters_recent_transfer_logs(server, browser, width, theme):
         page.get_by_role("button", name="Refresh", exact=True).click()
         expect(page.get_by_text("No events match these filters.")).to_be_visible()
         expect(area).to_have_value("Archives")
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [1536, 390])
+def test_equal_system_events_share_one_row(server, browser, width):
+    page = browser.new_page(
+        viewport={"width": width, "height": 844 if width == 390 else 695}
+    )
+    now = time.time()
+    messages = ("TGDrive 2.3.0 started.", "TGDrive 2.3.0 stopped.")
+    events = [
+        {
+            "event_id": f"legacy-{index}",
+            "at": now,
+            "area": "System",
+            "outcome": "Completed",
+            "summary": messages[index % 2],
+            "support_text": f"Event {index}",
+            "details": {"version": "2.3.0", "seconds": index + 1},
+        }
+        for index in range(8)
+    ]
+    try:
+        page.route(
+            "**/api/v1/logs",
+            lambda route: route.fulfill(json={"events": events, "oldest_at": now}),
+        )
+        login(page, server.url + "/?view=logs")
+        expect(page.get_by_text("8 events", exact=True)).to_be_visible()
+        rows = page.get_by_role("list", name="Recent events").locator(":scope > li")
+        expect(rows).to_have_count(2)
+        started = rows.filter(has_text=messages[0])
+        expect(started).to_contain_text("4 times")
+        toggle = started.get_by_role("button", name="Details", exact=True).first
+        toggle.click()
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        for seconds in (1, 3, 5, 7):
+            expect(started.get_by_text(f"Took {seconds}s", exact=True)).to_be_visible()
+        started.get_by_role("button", name="Details", exact=True).nth(1).click()
+        expect(
+            started.get_by_role("button", name="Copy Support Details")
+        ).to_be_visible()
+        expect(started).to_contain_text("Version")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=ARTIFACTS / f"owner-logs-{width}-repeated.png")
     finally:
         page.close()
 

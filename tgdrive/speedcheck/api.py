@@ -1,4 +1,4 @@
-"""Routes of the speed check, for the owner's page and for the local command.
+"""Routes of the speed check, for the page and for the local command.
 
 This module is loaded with the app, so it stays small: the measuring code is
 imported when somebody starts the first check.
@@ -10,14 +10,17 @@ import asyncio
 import json
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from tgdrive import __version__
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.speedcheck.local_access import is_direct, is_loopback, token_matches
+from tgdrive.speedcheck.visitor_traffic import VisitorTraffic
 from tgdrive.web.demo_access import is_demo_restricted
 from tgdrive.web.routing import add_router
 
@@ -35,6 +38,7 @@ IDLE: dict[str, Any] = {
     "steps": 0,
     "elapsed_seconds": None,
     "report": None,
+    "report_age_seconds": None,
 }
 
 
@@ -55,6 +59,20 @@ class BrowserReadings(BaseModel):
         return tuple(
             (part, value) for part, value in readings.items() if value is not None
         )
+
+
+class OwnReadings(BrowserReadings):
+    """The same numbers in the address of a page, next to other parameters."""
+
+    model_config = ConfigDict(extra="ignore")
+
+
+async def _own_readings(own: Annotated[OwnReadings, Query()]) -> OwnReadings:
+    # Alone in this function, so its fields are single parameters of the address.
+    return own
+
+
+Own = Annotated[OwnReadings, Depends(_own_readings)]
 
 
 class StartSpeedCheck(BaseModel):
@@ -105,31 +123,66 @@ async def _start(
     telegram: bool,
     small: bool,
     browser: tuple[tuple[str, float], ...] = (),
-) -> JSONResponse:
+    visitor: bool = False,
+) -> dict[str, Any]:
     service = _service(app)
     from tgdrive.speedcheck.service import Options
 
-    options = Options(telegram=telegram, small=small, browser=browser)
-    return _reply(await service.start(options), 202)
+    options = Options(telegram=telegram, small=small, browser=browser, visitor=visitor)
+    return await _with_last(app, await service.start(options))
 
 
-def _state(app: FastAPI) -> dict[str, Any]:
+async def _with_last(app: FastAPI, state: dict[str, Any]) -> dict[str, Any]:
+    """After a restart or a check that did not finish: the saved result."""
+    if state["report"] is not None or state["phase"] == "running":
+        return state
+    from tgdrive.speedcheck import last_result
+
+    data_dir = app.state.settings.resolved_data_dir
+    if (last := await asyncio.to_thread(last_result.load, data_dir)) is None:
+        return state
+    return state | {"report": last.report, "report_age_seconds": last.age_seconds}
+
+
+async def _state(app: FastAPI) -> dict[str, Any]:
     service = app.state.speed_check
-    return IDLE if service is None else service.snapshot()
+    return await _with_last(app, IDLE if service is None else service.snapshot())
+
+
+async def _cancel(app: FastAPI) -> dict[str, Any]:
+    service = app.state.speed_check
+    return await _with_last(app, IDLE if service is None else await service.cancel())
+
+
+def _for_visitor(state: dict[str, Any], own: BrowserReadings | None) -> dict[str, Any]:
+    """The shared state without private readings, and with this visitor's own."""
+    if (report := state["report"]) is not None:
+        from tgdrive.speedcheck.report import visitor_report
+
+        report = visitor_report(report, own.parts() if own else ())
+    elif own and (parts := own.parts()) and state["phase"] != "running":
+        # The server part failed or was stopped. This visitor still measured a lot.
+        from tgdrive.speedcheck.report import connection_report
+
+        finished_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+        report = connection_report(parts, version=__version__, finished_at=finished_at)
+    # The detail of a failure names settings that only the owner can change.
+    return state | {"report": report, "detail": ""}
 
 
 def register_speed_check_routes(
     app: FastAPI, *, require_admin: Callable[[Request], Awaitable[None]]
 ) -> None:
     app.state.speed_check = None
+    app.state.speed_check_traffic = traffic = VisitorTraffic()
     router = APIRouter()
 
     async def require_owner(request: Request) -> None:
-        """Visitors of a public demo can neither start a check nor read a result."""
+        """Other people may be waiting for the check that a visitor would stop."""
         await require_admin(request)
         if is_demo_restricted(request):
             raise SettingsProblem(
-                "The speed check is not available in the public demo.",
+                "Only the owner can stop a speed check in the public demo.",
                 code="DEMO_MODE_READ_ONLY",
                 status=403,
             )
@@ -148,33 +201,47 @@ def register_speed_check_routes(
         ):
             raise HTTPException(403, "Run this command as TGDrive's user on its server")
 
+    signed_in = [Depends(require_admin)]
     owner = [Depends(require_owner)]
     local = [Depends(require_local)]
 
-    @router.get("/api/v1/speedcheck", dependencies=owner)
-    async def state(request: Request) -> Response:
-        return _reply(_state(request.app))
+    @router.get("/api/v1/speedcheck", dependencies=signed_in)
+    async def state(request: Request, own: Own) -> Response:
+        found = await _state(request.app)
+        if is_demo_restricted(request):
+            found = _for_visitor(found, own)
+        return _reply(found)
 
-    @router.post("/api/v1/speedcheck", dependencies=owner)
+    @router.post("/api/v1/speedcheck", dependencies=signed_in)
     async def start(body: StartSpeedCheck, request: Request) -> Response:
-        return await _start(
+        if is_demo_restricted(request):
+            # The server chooses the check. The numbers of this browser are only in
+            # this answer and never become part of the shared result.
+            found = await _start(request.app, telegram=True, small=True, visitor=True)
+            return _reply(_for_visitor(found, body.browser), 202)
+        found = await _start(
             request.app,
             telegram=body.telegram,
             small=body.small,
             browser=body.browser.parts() if body.browser else (),
         )
+        return _reply(found, 202)
 
     @router.post("/api/v1/speedcheck/cancel", dependencies=owner)
     async def cancel(request: Request) -> Response:
-        service = request.app.state.speed_check
-        return _reply(IDLE if service is None else await service.cancel())
+        return _reply(await _cancel(request.app))
 
-    @router.get("/api/v1/speedcheck/report", dependencies=owner)
+    @router.get("/api/v1/speedcheck/report", dependencies=signed_in)
     async def report(
-        request: Request, format: Literal["markdown", "json"] = "markdown"
+        request: Request,
+        own: Own,
+        format: Literal["markdown", "json"] = "markdown",
     ) -> Response:
         """The last result as a file to save or attach to a bug report."""
-        found = _state(request.app)["report"]
+        state = await _state(request.app)
+        if is_demo_restricted(request):
+            state = _for_visitor(state, own)
+        found = state["report"]
         if found is None:
             raise HTTPException(404, "There is no speed check result yet")
         from tgdrive.speedcheck.report import to_markdown
@@ -195,8 +262,9 @@ def register_speed_check_routes(
             },
         )
 
-    @router.get("/api/v1/speedcheck/browser", dependencies=owner)
+    @router.get("/api/v1/speedcheck/browser", dependencies=signed_in)
     async def send_test_bytes(
+        request: Request,
         size: Annotated[int, Query(ge=1, le=MAX_BROWSER_DOWNLOAD)],
     ) -> Response:
         """Random bytes that measure the way from the server to the browser."""
@@ -206,18 +274,21 @@ def register_speed_check_routes(
             for offset in range(0, size, BLOCK_BYTES):
                 yield block[: size - offset]
 
-        return StreamingResponse(
-            body(),
-            media_type="application/octet-stream",
-            headers={
-                "Cache-Control": "no-store, no-transform",
-                "Content-Length": str(size),
-            },
+        response = (
+            traffic.download(request, size, body())
+            if is_demo_restricted(request)
+            else StreamingResponse(body())
         )
+        response.headers["Content-Type"] = "application/octet-stream"
+        response.headers["Cache-Control"] = "no-store, no-transform"
+        response.headers["Content-Length"] = str(size)
+        return response
 
-    @router.post("/api/v1/speedcheck/browser", dependencies=owner)
+    @router.post("/api/v1/speedcheck/browser", dependencies=signed_in)
     async def receive_test_bytes(request: Request) -> Response:
         """Count and forget the bytes that the browser sends."""
+        if is_demo_restricted(request):
+            return _reply({"received": await traffic.upload(request)})
         received = 0
         async for block in request.stream():
             received += len(block)
@@ -225,13 +296,13 @@ def register_speed_check_routes(
 
     @router.get(LOCAL_PATH, dependencies=local)
     async def local_state(request: Request) -> Response:
-        return _reply(_state(request.app))
+        return _reply(await _state(request.app))
 
     @router.post(LOCAL_PATH, dependencies=local)
     async def local_action(body: LocalSpeedCheck, request: Request) -> Response:
         if body.action == "start":
-            return await _start(request.app, telegram=body.telegram, small=body.small)
-        service = request.app.state.speed_check
-        return _reply(IDLE if service is None else await service.cancel())
+            found = await _start(request.app, telegram=body.telegram, small=body.small)
+            return _reply(found, 202)
+        return _reply(await _cancel(request.app))
 
     add_router(app, router)

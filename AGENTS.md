@@ -8,13 +8,32 @@ Ubuntu's Linux filesystem. Keep secrets, `.env`, `data/`, and `cache/` untracked
 ## Fast checks
 
 Keep diffs minimal and scoped. Run fast inner-loop checks while iterating, and
-run heavy suites (`with-test-mongo.sh`, `npm run build`, `TGDRIVE_E2E=1`
-Chromium) once on the final candidate or merged batch:
+run heavy suites (`check.sh full`, `with-test-mongo.sh`, `npm run build`,
+`TGDRIVE_E2E=1` Chromium) once on the final candidate or merged batch:
 
-- Inner loop (lint + changed-file Pyright + frontend check): `bash scripts/check.sh fast`
+- Inner loop (lint, types, formatting): `bash scripts/check.sh fast`. Without file
+  names, Pyright checks only uncommitted Python files.
 - Single Python test: `uv run --frozen python -m pytest -q --tb=short <path>`
-- Single frontend test: `npx --prefix website vitest run <path>`
-- Full offline check (CI parity): `bash scripts/check.sh full`
+- Single frontend test: `npm test --prefix website -- src/<path>`
+- Everything offline: `bash scripts/check.sh full`. It skips the MongoDB tests without
+  Docker. CI adds Chromium, dependency audits and the media tests in the image.
+
+## Traps
+
+- **Stored data must survive an update**, and the previous version must still open the
+  drive. Before you change a record, setting, job or backup, read
+  [Change stored data](docs/agent/README.md#change-stored-data).
+- **One process per drive.** Never add workers or a second instance: jobs, caches and
+  the database lease belong to one process ([why](docs/architecture.md#the-short-version)).
+- **Telegram messages of a saved file are never deleted**, not even after a permanent
+  delete ([ADR 0007](docs/adr/0007-permanent-delete-does-not-wait-for-a-backup.md)).
+  A copy lists the same messages ([ADR 0008](docs/adr/0008-copies-share-telegram-messages.md)).
+- **`require_admin` also admits demo visitors.** The server must refuse them on
+  owner-only routes ([Add an API route](docs/agent/README.md#add-an-api-route)).
+- **No database, disk or heavy CPU work on the event loop.** Use
+  `asyncio.to_thread` or `tgdrive/core/workers.py`.
+- **A push to `dev` with only Markdown or `docs/` runs no CI.** Run the
+  [docs checks](docs/verify.md#check-docs-and-media) yourself.
 
 ## Plan Mode
 
@@ -34,13 +53,24 @@ Chromium) once on the final candidate or merged batch:
 
 ## Where to look
 
-- **Frontend work**: [website/AGENTS.md](website/AGENTS.md) and [ui-skill-pro](.agents/skills/ui-skill-pro/SKILL.md).
-- **Tests and fixtures**: [tests/AGENTS.md](tests/AGENTS.md) and [agent testing guide](docs/agent/testing.md).
-- **Browser user-journey proof**: [verify-tgdrive](.agents/skills/verify-tgdrive/SKILL.md).
-- **Transfers, playback, or recovery contracts**: [architecture](docs/architecture.md#the-short-version) ([code map](docs/architecture.md#components)).
-- **Setup, commands, and conventions**: [validation commands](docs/development.md#validation-commands) and [code conventions](docs/development.md#code-conventions).
-- **Commits, PRs, and docs rules**: [CONTRIBUTING.md](CONTRIBUTING.md).
-- **Issue tracker and labels**: [issue-tracker.md](docs/agent/issue-tracker.md) and [triage-labels.md](docs/agent/triage-labels.md).
-- **Domain glossary and ADRs**: [GLOSSARY.md](GLOSSARY.md), [docs/adr/](docs/adr/), and [domain.md](docs/agent/domain.md).
-- **Reviews and releases (user-invoked)**: `/code-review-pro`, `/architecture-review-pro`, `/tgdrive-release` ([release procedure](docs/release.md)).
-- **Agent setup and skills**: [agent workflows](docs/agent/README.md).
+- **Add a setting, route or stored field, speed up a query, update a library**:
+  [change recipes](docs/agent/README.md#change-recipes).
+- **Find the code**: [backend](docs/architecture.md#components) and
+  [repository map](docs/development.md#repository-map-and-test-map).
+- **Frontend and page texts**: [website/AGENTS.md](website/AGENTS.md), then
+  [ui-skill-pro](.agents/skills/ui-skill-pro/SKILL.md) for layout or new controls.
+- **Tests and fixtures**: [tests/AGENTS.md](tests/AGENTS.md).
+- **A GitHub check failed**: [read a CI failure](docs/agent/testing.md#read-a-ci-failure).
+- **Prove a user journey in a browser**: [verify-tgdrive](.agents/skills/verify-tgdrive/SKILL.md).
+- **Uploads, imports and restarts**: [transfer pipeline](docs/architecture.md#transfer-pipeline).
+  Playback: [media](docs/architecture.md#media-and-performance). Backups:
+  [recovery](docs/architecture.md#database-safety-copies-and-security).
+- **Demo mode**: [demo access boundaries](docs/architecture.md#demo-access-boundaries).
+- **Code style**: [code conventions](docs/development.md#code-conventions).
+- **Commits, PRs and docs**: [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Issues and labels**: [issue tracker](docs/agent/issue-tracker.md).
+- **Terms and past decisions**: [GLOSSARY.md](GLOSSARY.md) and [docs/adr/](docs/adr/).
+- **Reviews and releases, only when the user asks**:
+  [code-review-pro](.agents/skills/code-review-pro/SKILL.md),
+  [architecture-review-pro](.agents/skills/architecture-review-pro/SKILL.md),
+  [tgdrive-release](.agents/skills/tgdrive-release/SKILL.md).

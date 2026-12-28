@@ -40,6 +40,7 @@ from tgdrive.storage.catalog_common import (
     node_record,
 )
 from tgdrive.storage.catalog_session import CatalogSession, Statement
+from tgdrive.storage.client_facts import client_facts
 from tgdrive.storage.demo_files import DEMO_FILES_ID, DEMO_FILES_NAME
 from tgdrive.storage.file_parts import (
     validate_parts,
@@ -441,12 +442,16 @@ class CatalogTreeDomain:
         identity: str | None = None,
         replaces: Sequence[str] = (),
         trashed: bool = False,
+        modified_at: str | None = None,
+        checksums: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Add a stored file. The last three options serve WebDAV clients.
+        """Add a stored file. The last options serve WebDAV clients.
 
-        ``identity`` is the ID that the client already knows. Files in ``replaces``
-        that still have this name and folder go to Trash in the same change. A file
-        that the client has deleted meanwhile is added in Trash (``trashed``).
+        ``modified_at`` is the file's own date, and ``checksums`` has the MD5 and
+        SHA-1 of its content. ``identity`` is the ID that the client already knows.
+        Files in ``replaces`` that still have this name and folder go to Trash in the
+        same change. A file that the client has deleted meanwhile is added in Trash
+        (``trashed``).
         """
         if type(keep_both) is not bool:
             raise ValidationError("keep_both must be a boolean")
@@ -483,7 +488,25 @@ class CatalogTreeDomain:
             identity,
             replaces,
             trashed,
+            client_facts({"modified_at": modified_at, "checksums": checksums}),
         )
+
+    def set_modified(self, path: str, modified_at: str) -> None:
+        """Keep the date that a client gives a file. Its bytes stay the same."""
+        facts = client_facts({"modified_at": modified_at})
+        if not facts:
+            raise ValidationError("modified_at must be a date since 1970")
+
+        def change() -> None:
+            node, _, chain_nodes = self._graph.resolve(path)
+            if node["kind"] != "file":
+                raise NotFileError("Only files have a date of their own")
+            ensure_visible(chain_nodes)
+            self._graph.ensure_mutable(chain_nodes)
+            if node.get("modified_at") != facts["modified_at"]:
+                self._update(node["_id"], {"$set": facts}, listed=False)
+
+        self._session.run(change)
 
     def set_file_previews(
         self,
@@ -598,6 +621,7 @@ class CatalogTreeDomain:
         new_identity: str | None = None,
         replaces: Sequence[str] = (),
         trashed: bool = False,
+        facts: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         name = _normalize_name(name)
         if operation_id is not None:
@@ -655,6 +679,7 @@ class CatalogTreeDomain:
                 size=size,
                 sha256=sha256,
                 part_count=len(parts) if parts else 1,
+                **(facts or {}),
             )
             if parts:
                 row["parts"] = copy.deepcopy(parts)

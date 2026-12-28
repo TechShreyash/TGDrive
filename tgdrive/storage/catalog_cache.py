@@ -25,6 +25,10 @@ from tgdrive.storage.store import ROOT_ID
 # About 25 MB when full. Folders beyond this are read from MongoDB again.
 MAX_FOLDERS = 50_000
 MAX_FILES = 1_000
+MAX_COUNTS = 5_000
+# About 5 MB when full. Larger pages are for programs that read a folder once.
+MAX_PAGE_ROWS = 4_000
+MAX_ROWS_IN_PAGE = 500
 
 _FOLDER_FIELDS = (
     "parent_id",
@@ -42,6 +46,7 @@ _FILE_FIELDS = (
     "kind",
     *_FOLDER_FIELDS,
     "message_id",
+    "modified_at",
     "sha256",
     "parts",
     "poster",
@@ -51,6 +56,11 @@ _FILE_FIELDS = (
 )
 
 type Row = dict[str, Any]
+# A folder and its type filter; the number of folders and of all items.
+type CountKey = tuple[str, str | None]
+type Counts = tuple[int, int]
+# The rows of one page as MongoDB sent them, and the counts. Do not change them.
+type Page = tuple[tuple[Row, ...], Counts]
 
 
 class CatalogCache:
@@ -62,6 +72,10 @@ class CatalogCache:
         self._files: OrderedDict[str, Row] = OrderedDict()
         self._deletions: dict[str, str] | None = None
         self._links: dict[str, str | None] | None = None
+        # Counting reads every entry of a folder, so a large one is slow to count.
+        self._counts: OrderedDict[CountKey, Counts] = OrderedDict()
+        self._pages: OrderedDict[tuple[Any, ...], Page] = OrderedDict()
+        self._page_rows = 0
         self._version = 0
         self._committing = False
         self._suspended = False
@@ -125,6 +139,24 @@ class CatalogCache:
                 return None
             return self._links
 
+    def counts(self, key: CountKey, *, version: int | None = None) -> Counts | None:
+        """How many folders and items one folder shows."""
+        with self._lock:
+            if self._suspended or (version is not None and version != self._version):
+                return None
+            if (found := self._counts.get(key)) is not None:
+                self._counts.move_to_end(key)
+            return found
+
+    def page(self, key: tuple[Any, ...], *, version: int | None = None) -> Page | None:
+        """The rows of a page that was read before. Opening it again is instant."""
+        with self._lock:
+            if self._suspended or (version is not None and version != self._version):
+                return None
+            if (found := self._pages.get(key)) is not None:
+                self._pages.move_to_end(key)
+            return found
+
     def remember(
         self,
         version: int | None,
@@ -133,6 +165,8 @@ class CatalogCache:
         file: Row | None = None,
         deletions: dict[str, str] | None = None,
         links: dict[str, str | None] | None = None,
+        counts: tuple[CountKey, Counts] | None = None,
+        page: tuple[tuple[Any, ...], Page] | None = None,
     ) -> None:
         """Keep rows read since ``version``, unless a commit ran meanwhile."""
         with self._lock:
@@ -157,6 +191,18 @@ class CatalogCache:
                 self._deletions = deletions
             if links is not None:
                 self._links = links
+            if counts is not None:
+                self._counts[counts[0]] = counts[1]
+                self._counts.move_to_end(counts[0])
+                if len(self._counts) > MAX_COUNTS:
+                    self._counts.popitem(last=False)
+            if page is not None and len(page[1][0]) <= MAX_ROWS_IN_PAGE:
+                if page[0] not in self._pages:
+                    self._page_rows += 1 + len(page[1][0])  # An empty page counts.
+                    self._pages[page[0]] = page[1]
+                while self._page_rows > MAX_PAGE_ROWS:
+                    _, (rows, _) = self._pages.popitem(last=False)
+                    self._page_rows -= 1 + len(rows)
             while len(self._folders) > MAX_FOLDERS:
                 self._folders.popitem(last=False)
             while len(self._files) > MAX_FILES:
@@ -201,6 +247,10 @@ class CatalogCache:
     def _forget(
         self, nodes: Iterable[str] | None, deletions: bool, links: bool
     ) -> None:
+        # A new item is in no list of changed items, but its folder grew.
+        self._counts.clear()
+        self._pages.clear()
+        self._page_rows = 0
         if nodes is None:
             self._folders.clear()
             self._files.clear()

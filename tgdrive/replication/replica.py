@@ -320,6 +320,7 @@ class ChannelReplica:
             "report": [],
             "restore_point": None,
             "candidate": None,
+            "recovery": None,
             "missing_files": None,
             "uncopied_files": None,
             "restore_test": None,
@@ -361,6 +362,8 @@ class ChannelReplica:
                 getattr(self.runtime, "backup_discovery_unconfirmed", False)
                 and not saved["candidate"]
             ),
+            # A backup can be found or opened before anyone starts to restore it.
+            "recovery_started": saved["recovery"] is not None,
             "report": saved["report"],
             "restore_point": saved["restore_point"],
             # Files whose stored parts are gone from the main channel.
@@ -380,7 +383,7 @@ class ChannelReplica:
                 raise
             result["backup_file_available"] = False
             problem = self._resource_error()
-        result["file_restore_allowed"] = not self.settings.demo_mode
+        result["file_restore_allowed"] = True
         if problem:
             result.update(
                 phase="error",

@@ -126,6 +126,7 @@ def test_file_options_menu_density_touch_targets_and_focus(
                 "Create ZIP",
                 "Rename",
                 "Move",
+                "Copy",
                 "Share Link",
                 "Move to Trash",
             ]
@@ -150,7 +151,7 @@ def test_file_options_menu_density_touch_targets_and_focus(
         if touch:
             assert all(target["height"] >= 44 for target in targets), targets
         else:
-            assert bounds["height"] <= 340
+            assert bounds["height"] <= 372
             assert all(30 <= target["height"] <= 32 for target in targets), targets
         assert menu.get_by_role("button", name="Move to Trash").evaluate(
             "node => getComputedStyle(node).color"
@@ -968,7 +969,7 @@ def test_sort_direction_and_trash_original_location_work_in_both_views(server, d
     expect(page.get_by_role("list", name="Files and folders")).to_be_visible()
 
 
-@pytest.mark.parametrize("view", ["Overview", "Server resources", "Tuning", "Accounts"])
+@pytest.mark.parametrize("view", ["Overview", "Speed check", "Server", "Telegram"])
 def test_performance_content_separates_from_toolbar(server, desktop, view):
     _, page = desktop
     login(page, server.url + "/?view=performance")
@@ -978,7 +979,7 @@ def test_performance_content_separates_from_toolbar(server, desktop, view):
     first_content = panel.locator(":scope > *:visible").first
     expect(first_content).to_be_visible()
     gap = first_content.evaluate("""next => {
-      const toolbar=document.querySelector('.performance-toolbar')
+      const toolbar=document.querySelector('.pf-toolbar')
         .getBoundingClientRect();
       return next.getBoundingClientRect().top-toolbar.bottom;
     }""")

@@ -21,6 +21,7 @@ _COMMON_DEFAULT_SKIP_FALSE = frozenset(
         "interrupted_workspace_cleanup_pending",
         "interrupted_bot_cleanup_pending",
         "allow_public_exposure",
+        "copy_replace",
         "archive_password_required",
         "archive_ready",
         "archive_downloaded",
@@ -162,8 +163,20 @@ class DeletionIntent(_LifecycleBase):
     deletion_cleanup_started: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class CopyJob(_LifecycleBase):
+    """Copy of more items than one request adds to the catalog."""
+
+    lifecycle_type: ClassVar[str] = "copy_job"
+    kind: str | None = "copy"
+    copy_items: list[str] | None = None
+    # A WebDAV client chooses the name, and may replace the item that has it.
+    copy_name: str | None = None
+    copy_replace: bool = False
+
+
 type TransferLifecycle = (
-    DeviceUpload | WorkspaceJob | UrlImport | BotIntake | DeletionIntent
+    DeviceUpload | WorkspaceJob | UrlImport | BotIntake | DeletionIntent | CopyJob
 )
 
 _LIFECYCLE_CLASSES: dict[str, type[TransferLifecycle]] = {
@@ -172,6 +185,7 @@ _LIFECYCLE_CLASSES: dict[str, type[TransferLifecycle]] = {
     UrlImport.lifecycle_type: UrlImport,
     BotIntake.lifecycle_type: BotIntake,
     DeletionIntent.lifecycle_type: DeletionIntent,
+    CopyJob.lifecycle_type: CopyJob,
 }
 
 _FIELD_NAMES: dict[type[TransferLifecycle], frozenset[str]] = {
@@ -180,6 +194,8 @@ _FIELD_NAMES: dict[type[TransferLifecycle], frozenset[str]] = {
 
 
 def _classify(data: Mapping[str, Any]) -> type[TransferLifecycle]:
+    if data.get("kind") == "copy":
+        return CopyJob  # An older version saves another type for it.
     explicit = data.get("lifecycle_type")
     if isinstance(explicit, str) and explicit in _LIFECYCLE_CLASSES:
         return _LIFECYCLE_CLASSES[explicit]

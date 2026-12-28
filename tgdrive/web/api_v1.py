@@ -89,7 +89,7 @@ def register_routes_with_context(app: FastAPI, context: WebContext) -> None:
     )
 
     add_router(app, build_system_router(context))
-    add_router(app, build_catalog_router(context))
+    add_router(app, build_catalog_router(context, job_snapshot=job_snapshot))
     add_router(app, build_transfers_router(context, job_snapshot=job_snapshot))
     add_router(app, build_shares_router(context))
 

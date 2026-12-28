@@ -10,9 +10,11 @@ from pathlib import Path
 import pytest
 
 import tests.support.app_fixtures as fixtures
+from tests.media.test_multipart_streaming import MultipartClient
 from tgdrive.core.errors import ValidationError
 from tgdrive.media import generated_thumbnails as covers
 from tgdrive.media import thumbnail_worker
+from tgdrive.media.posters import load_storyboard
 from tgdrive.media.thumbnail_worker import render_storyboard, storyboard_layout
 from tgdrive.replication.replica_state import parts_in, remap_catalog
 from tgdrive.storage.deletion_batches import node_messages
@@ -26,6 +28,7 @@ from tgdrive.storage.file_parts import (
 )
 from tgdrive.storage.portable_catalog import PortableCatalog
 from tgdrive.storage.store import _FileNode, _parse_one
+from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.transfers.manager import TransferError
 from tgdrive.transfers.multipart_transfer import _validate_plan
 from tgdrive.transfers.tasks import upload_effects
@@ -478,3 +481,25 @@ def test_storyboard_endpoint_serves_cached_jpeg_and_grid_metadata(
         client.get("/api/v1/storyboard", params={"path": "/" + plain["id"]}).status_code
         == 204
     )
+
+
+async def test_storyboard_is_read_from_telegram_when_no_copy_is_cached(tmp_path):
+    client = MultipartClient([_STORYBOARD_JPEG])
+    pool = ClientPool([client])
+    await pool.start()
+
+    async def authorize():
+        pass
+
+    try:
+        image = await load_storyboard(
+            pool=pool,
+            channel_id=-100,
+            storyboard=_storyboard_doc(message_id=101),
+            directory=tmp_path / "previews",
+            authorize=authorize,
+            name="clip.mp4",
+        )
+    finally:
+        await pool.stop()
+    assert image is not None and image.content == _STORYBOARD_JPEG

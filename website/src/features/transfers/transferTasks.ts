@@ -74,6 +74,8 @@ export function transferInterruptionHelp(item: Transfer): string | undefined {
                     return "Create the ZIP again from My Files.";
                 case "extract":
                     return "Extract the original archive again from My Files.";
+                case "copy":
+                    return "Copy the items again from My Files.";
                 case "pdf_password":
                     return "Start a new PDF password change from My Files.";
                 default:
@@ -123,11 +125,13 @@ export function isServerImport(item: Pick<Transfer, "kind">): boolean {
     return item.kind === "remote" || item.kind === "torrent";
 }
 
+/** Work on items of the drive, which has no device upload. */
 export function isArchiveTransfer(item: Pick<Transfer, "kind">): boolean {
     return (
         item.kind === "archive" ||
         item.kind === "extract" ||
-        item.kind === "pdf_password"
+        item.kind === "pdf_password" ||
+        item.kind === "copy"
     );
 }
 

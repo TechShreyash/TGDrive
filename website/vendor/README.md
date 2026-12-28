@@ -18,13 +18,14 @@ archive integrity, individual file hashes and the patch recipe identity.
 
 ## Update deliberately
 
-1. Review the pinned upstream URLs/integrities in `scripts/vendor_viewers.py` and
-   the recipes in `website/scripts/patch-movi-player.js`, its hardening/decoding
-   support files, and `patch-pdf-worker.js`.
+1. Set the new `version` and `integrity` in `scripts/vendor_viewers.py`, and raise
+   `revision` when only a recipe changed. Review the recipes in
+   `website/scripts/patch-movi-player.js`, its hardening/decoding support files,
+   and `patch-pdf-worker.js`.
 2. From the repository root, use the Node.js version in `.nvmrc`:
 
    ```bash
-   python scripts/vendor_viewers.py --node node
+   python3 scripts/vendor_viewers.py --node node
    ```
 
    The generator downloads only those exact upstream archives and verifies their
@@ -33,7 +34,8 @@ archive integrity, individual file hashes and the patch recipe identity.
    produces candidates outside this directory for comparison.
 3. Review the archive/manifest diff. A changed archive needs a new local
    version suffix; never replace a published asset.
-4. Create a GitHub pre-release tagged `viewer-<package>-<version>` that is not
+4. With the owner's approval, because this creates a public tag, create a GitHub
+   pre-release tagged `viewer-<package>-<version>` that is not
    marked latest, and upload the archive (plus
    `website/public/third-party/movi-player-<version>-sources.tar.gz` for Movi):
 
@@ -46,7 +48,16 @@ archive integrity, individual file hashes and the patch recipe identity.
 5. Point `website/package.json` and both `website/package-lock.json` entries at
    `https://github.com/TechShreyash/TGDrive/releases/download/<tag>/<archive>`
    with the manifest's `vendored.integrity`, update the source-archive link in
-   `website/public/third-party/README.txt`, and run the focused viewer checks.
+   `website/public/third-party/README.txt`. Then update the versions in the table above and run:
+
+   ```bash
+   npm ci --prefix website
+   npm run test:viewers --prefix website
+   uv run --frozen python -m pytest -q tests/core/test_vendor_viewers.py
+   bash scripts/check.sh frontend
+   ```
+
+   Also run the [Chromium tests](../../tests/AGENTS.md#browser-tests) of the changed viewer.
 
 Archive order, ownership, permissions and gzip/tar timestamps are normalized.
 The same inputs and Python/zlib runtime reproduce the same bytes; the manifest

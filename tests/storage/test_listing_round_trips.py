@@ -115,13 +115,12 @@ def test_a_jump_reads_only_its_own_page(store, monkeypatch, sort, order):
 
 def test_only_the_first_page_counts_the_folder(store, monkeypatch):
     folders = [store.create_folder("/", f"{index}")["id"] for index in range(4)]
-    store.list_page("/")
     counted = []
     rows = store._listings._page_rows
 
-    def observed(selections, ordering, limit, count):
+    def observed(selections, ordering, limit, count, projection):
         counted.append(count is not None)
-        return rows(selections, ordering, limit, count)
+        return rows(selections, ordering, limit, count, projection)
 
     monkeypatch.setattr(store._listings, "_page_rows", observed)
     found = list(pages(store, limit=2))
@@ -131,7 +130,9 @@ def test_only_the_first_page_counts_the_folder(store, monkeypatch):
     old = encode_cursor("name", ("folder", "1", folders[1]))
     page = store.list_page("/", limit=2, after=old)
     assert [row["name"] for row in page["items"]] == ["2", "3"]
-    assert page["total"] == 4 and counted[-1]
+    assert page["total"] == 4 and not counted[-1]  # Nothing changed since.
+    store.create_folder("/", "4")
+    assert store.list_page("/", limit=2, after=old)["total"] == 5 and counted[-1]
 
 
 @pytest.mark.parametrize("counts", [[-1, 3], [5, 3], [1, 2**63], ["1", 3], [None, 3]])

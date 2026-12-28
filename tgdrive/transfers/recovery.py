@@ -16,6 +16,7 @@ from tgdrive.core.concurrency import journalled, owned_worker
 from tgdrive.transfers.lifecycle import (
     ARCHIVE_KINDS,
     BotIntake,
+    CopyJob,
     DeletionIntent,
     DeviceUpload,
     bot_cleanup_pending_for,
@@ -688,9 +689,9 @@ class TransferRecovery:
             row
             for row in self.registry.list()
             if row.status is TransferStatus.ERROR
-            and isinstance(row.lifecycle, DeviceUpload)
+            and isinstance(row.lifecycle, (DeviceUpload, CopyJob))
             and row.lifecycle.restart_retryable
-            and row.lifecycle.kind == "upload"
+            and row.lifecycle.kind in {"upload", "copy"}
             and not row.lifecycle.cancel_requested
         ]
         if restart_jobs or any(

@@ -24,6 +24,7 @@ export type ActionDialogState =
     | { type: "torrent" }
     | { type: "share"; item: DriveItem }
     | { type: "move"; items: DriveItem[] }
+    | { type: "copy"; items: DriveItem[] }
     | { type: "delete"; items: DriveItem[] }
     | { type: "restore"; items: DriveItem[] }
     | { type: "empty-trash" }
@@ -110,6 +111,29 @@ export default function ActionDialog({
                 onChanged={onChanged}
                 onFolderCreated={onFolderCreated}
                 onMoveComplete={onMoveComplete}
+            />
+        );
+    if (dialog.type === "copy")
+        return (
+            <MoveDialog
+                items={dialog.items}
+                copying
+                onClose={onClose}
+                onChanged={onChanged}
+                onFolderCreated={onFolderCreated}
+                onCopied={(folder, continues) => {
+                    const count = dialog.items.length;
+                    const copied =
+                        count === 1
+                            ? `“${dialog.items[0]?.name}”`
+                            : `${count.toLocaleString()} items`;
+                    onChanged();
+                    onNotice(
+                        continues
+                            ? `Copying ${copied} to “${folder}”. Follow progress in Transfers.`
+                            : `Copied ${copied} to “${folder}”.`,
+                    );
+                }}
             />
         );
     if (dialog.type === "restore")

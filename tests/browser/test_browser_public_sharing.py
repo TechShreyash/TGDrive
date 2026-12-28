@@ -174,7 +174,7 @@ def test_shared_links_compact_views_copy_location_and_indicators(server, desktop
         ".share-row", has=page.get_by_role("button", name="資料", exact=True)
     )
     copy_button = active_row.locator(".share-copy")
-    expect(copy_button).to_have_text("")
+    expect(copy_button).to_have_text("Copy")
     copy_button.click()
     expect(copy_button).to_have_attribute(
         "aria-label", __import__("re").compile("^Link copied")
