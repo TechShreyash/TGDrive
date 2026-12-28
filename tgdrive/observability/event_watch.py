@@ -88,19 +88,19 @@ class EventWatch:
         subject: str = "",
         lasting: float = 0,
         account: str | None = None,
-    ) -> bool:
+    ) -> None:
         """Report a problem once it lasts, and once more when it has ended."""
         key = (operation.value, subject)
         details: dict[str, object] = {"account": account}
         if failing:
             began = self._since.setdefault(key, now)
             if key in self._reported or now - began < lasting:
-                return False
+                return
             self._reported.add(key)
         else:
             began = self._since.pop(key, None)
             if key not in self._reported:
-                return False
+                return
             self._reported.discard(key)
             if began is not None:
                 details["seconds"] = now - began
@@ -111,7 +111,6 @@ class EventWatch:
             # A connection that comes and goes stays one event an hour.
             group=f"{operation.value}-{int(now // 3600)}",
         )
-        return True
 
     def _look_at_database(self, now: float) -> None:
         mongo = self._runtime.mongo
