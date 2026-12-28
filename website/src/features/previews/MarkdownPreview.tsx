@@ -2,7 +2,10 @@ import { Button } from "@mantine/core";
 import { useMemo, useState } from "react";
 import Markdown from "react-markdown";
 import { isCostlyMarkdown } from "./markdownCost";
+import { markdownExtras } from "./markdownExtras";
 import "./MarkdownPreview.css";
+
+const EXTRAS = [markdownExtras];
 
 export default function MarkdownPreview({
     text,
@@ -58,9 +61,29 @@ export default function MarkdownPreview({
                 >
                     <Markdown
                         skipHtml
+                        remarkPlugins={EXTRAS}
                         components={{
                             a: ({ children }) => <span>{children}</span>,
                             img: ({ alt }) => (alt ? <span>{alt}</span> : null),
+                            // A wide table scrolls by itself, also with the keyboard.
+                            table: ({ children }) => (
+                                <div
+                                    className="markdown-table"
+                                    role="region"
+                                    aria-label="Table"
+                                    tabIndex={0}
+                                >
+                                    <table>{children}</table>
+                                </div>
+                            ),
+                            input: ({ checked }) => (
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(checked)}
+                                    disabled
+                                    aria-label={checked ? "Done" : "To do"}
+                                />
+                            ),
                         }}
                     >
                         {text}

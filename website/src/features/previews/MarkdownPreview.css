@@ -18,6 +18,35 @@
 .text-preview .markdown-preview pre {
     white-space: pre-wrap;
 }
+.markdown-table {
+    margin-block: 0 0.8em;
+    overflow-x: auto;
+}
+.markdown-table table {
+    border-collapse: collapse;
+}
+.markdown-table :is(th, td) {
+    min-width: 5ch;
+    padding: 6px 12px;
+    border: 1px solid var(--line);
+    overflow-wrap: normal;
+    text-align: start;
+    vertical-align: top;
+}
+.markdown-table th {
+    background: var(--surface-raised);
+}
+.markdown-preview .contains-task-list {
+    padding-inline-start: 4px;
+    list-style: none;
+}
+.markdown-preview .task-list-item .contains-task-list {
+    padding-inline-start: 24px;
+}
+.markdown-preview .task-list-item input {
+    margin: 0 6px 0 0;
+    vertical-align: middle;
+}
 
 .text-preview.markdown-reader {
     background: var(--canvas);
