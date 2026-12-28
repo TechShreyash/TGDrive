@@ -110,7 +110,7 @@ def _mongodb_uri_from_file(configured: Mapping[str, object]) -> str | None:
 _MISSING_SETTINGS = {
     "ENCRYPTION_KEY": "Use the original key of an existing drive. For a new drive, "
     "generate one with: openssl rand -hex 32",
-    "SESSION_SECRET": "Use the saved one, or generate one with: openssl rand -hex 32. "
+    "SESSION_SECRET": "Use the saved one, or generate one with: openssl rand -hex 32. "  # nosec B105 - a hint
     "TGDRIVE_AUTO_SECRETS=true lets TGDrive do that for a new drive",
 }
 
