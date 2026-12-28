@@ -936,10 +936,17 @@
     .file-toolbar .demo-marker {
         display: none;
     }
+    /* Taller to tap, at the same height in the layout. */
+    .file-toolbar .breadcrumbs a {
+        display: inline-block;
+        padding-block: 5px;
+        margin-block: -5px;
+    }
     .file-toolbar .breadcrumbs {
         font-size: 11px;
         line-height: 16px;
-        margin-bottom: 0;
+        padding-block: 5px;
+        margin-block: -5px;
     }
     .file-toolbar .compact-search-trigger {
         grid-column: 2;

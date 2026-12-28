@@ -51,9 +51,17 @@ def test_owner_chooses_a_mode_then_pauses_resumes_and_sees_issues(server, deskto
     page.route(ENDPOINT + "/*", answer)
     login(page, server.url)
     page.goto(f"{server.url}/?view=settings&section=cache")
-    page.get_by_role(
+    regenerate = page.get_by_role(
         "button", name="Regenerate Thumbnails, Posters, and Storyboards"
-    ).click()
+    )
+    desktop_size = page.viewport_size
+    page.set_viewport_size({"width": 320, "height": 640})
+    label = regenerate.locator(".mantine-Button-label")
+    expect(label).to_be_visible()
+    # A phone shows the whole label.
+    assert label.evaluate("label => label.scrollWidth <= label.clientWidth + 1")
+    page.set_viewport_size(desktop_size)
+    regenerate.click()
     dialog = page.get_by_role("dialog")
     expect(dialog.get_by_label("Missing or failed only")).to_be_checked()
     dialog.get_by_role("button", name="Cancel", exact=True).click()

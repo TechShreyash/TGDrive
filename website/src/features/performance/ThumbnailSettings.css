@@ -33,3 +33,15 @@
 .thumbnail-rebuild-modes {
     margin-bottom: 16px;
 }
+/* The long label takes a second line on a phone instead of being cut off. */
+.thumbnail-rebuild-button {
+    height: auto;
+    min-height: 40px;
+    max-width: 100%;
+    padding-block: 8px;
+}
+.thumbnail-rebuild-button .mantine-Button-label {
+    height: auto;
+    white-space: normal;
+    text-align: left;
+}
