@@ -124,7 +124,7 @@ describe("TransferProjection", () => {
         expect(projectTransferMetrics(retryingSource, 10000).retryIn).toBe(20);
     });
 
-    it("shows the next try of a torrent without peers in minutes", () => {
+    it("counts down to the next try of a torrent without peers", () => {
         const waiting = {
             id: "t1",
             status: "queued",
@@ -135,9 +135,15 @@ describe("TransferProjection", () => {
             retry_at: Date.now() / 1000 + 890,
             source_attempt: 1,
         };
-        expect(fromJob({ ...waiting, source_stalled: true }).phase).toBe(
-            "No peers are sending data · trying again in 15 min",
+        const stalled = fromJob({ ...waiting, source_stalled: true });
+        // The server sends only changes, so the row itself counts down.
+        expect(stalled.phase).toBe(
+            "No peers are sending data · retrying automatically",
         );
+        const row = transfer({ kind: "torrent", ...stalled });
+        const { retryIn } = projectTransferMetrics(row, Date.now() + 60_000);
+        expect(retryIn).toBeGreaterThan(820);
+        expect(retryIn).toBeLessThanOrEqual(831);
         expect(fromJob(waiting).phase).toContain("Source interrupted");
     });
 

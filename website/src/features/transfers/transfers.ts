@@ -239,6 +239,9 @@ export interface TransferManagerDeps {
     storage?: RecoveryStoragePort;
 }
 
+export type TransferAction =
+    "retry" | "cancel" | "retryBatch" | "cancelBatch" | "cancelAll";
+
 /** Milliseconds that keep files and links of one selection in their order. */
 const SELECTION_STEP = 0.001;
 
@@ -304,6 +307,10 @@ export class TransferManager {
     private readonly jobList = new JobList();
     /** Cancellation is on its way, so an older server state must not replace it. */
     private cancelRequests = new Set<string>();
+    /** Actions that the server has not answered yet. A repeated click joins them. */
+    private readonly actions = new Map<string, Promise<void>>();
+    private shownActions = "";
+    private actionTimer: ReturnType<typeof setTimeout> | undefined;
     private refreshRequested = false;
     private historyRevision = 0;
     private remoteStarts = new Map<
@@ -1127,7 +1134,51 @@ export class TransferManager {
         this.refreshJobs();
     }
 
-    async retry(key: string, password?: string, newPassword?: string) {
+    /** Whether this action still waits for the server, so its button is busy. */
+    isPending(action: TransferAction, target = ""): boolean {
+        return (
+            this.actions.has(action + ":" + target) ||
+            (action === "cancel" && this.cancelRequests.has(target))
+        );
+    }
+    private once(
+        action: TransferAction,
+        target: string,
+        work: () => Promise<void>,
+    ): Promise<void> {
+        const id = action + ":" + target;
+        const pending = this.actions.get(id);
+        if (pending) return pending;
+        const started = work().finally(() => {
+            this.actions.delete(id);
+            this.notifySoon();
+        });
+        this.actions.set(id, started);
+        this.notifySoon();
+        return started;
+    }
+    /** Many files change their buttons together, and an instant action never. */
+    private notifySoon() {
+        this.actionTimer ??= setTimeout(() => {
+            this.actionTimer = undefined;
+            const pending = [...this.actions.keys()].join("\n");
+            if (pending === this.shownActions) return;
+            this.shownActions = pending;
+            this.items = [...this.items];
+            for (const listener of this.listeners) listener();
+        });
+    }
+
+    retry(key: string, password?: string, newPassword?: string) {
+        return this.once("retry", key, () =>
+            this.sendRetry(key, password, newPassword),
+        );
+    }
+    private async sendRetry(
+        key: string,
+        password?: string,
+        newPassword?: string,
+    ) {
         const item = this.items.find((item) => item.key === key);
         if (!item || !canRetryTransfer(item)) return;
         if (item.jobId) {
@@ -1161,7 +1212,12 @@ export class TransferManager {
                 );
         }
     }
-    async cancel(key: string) {
+    cancel(key: string) {
+        // A group that is being cancelled already covers this file.
+        if (this.cancelRequests.has(key)) return Promise.resolve();
+        return this.once("cancel", key, () => this.sendCancellation(key));
+    }
+    private async sendCancellation(key: string) {
         const item = this.items.find((item) => item.key === key);
         if (
             !item ||
@@ -1401,15 +1457,26 @@ export class TransferManager {
         );
         return failed;
     }
-    async cancelBatch(batchId: string) {
-        await this.cancelItems(
-            this.items.filter(
-                (item) =>
-                    transferTaskId(item) === batchId && canCancelTransfer(item),
+    cancelBatch(batchId: string) {
+        return this.once("cancelBatch", batchId, () =>
+            this.cancelItems(
+                this.items.filter(
+                    (item) =>
+                        transferTaskId(item) === batchId &&
+                        this.canStartCancelling(item),
+                ),
             ),
         );
     }
-    async retryBatch(batchId: string) {
+    private canStartCancelling(item: Transfer): boolean {
+        return canCancelTransfer(item) && !this.cancelRequests.has(item.key);
+    }
+    retryBatch(batchId: string) {
+        return this.once("retryBatch", batchId, () =>
+            this.sendBatchRetry(batchId),
+        );
+    }
+    private async sendBatchRetry(batchId: string) {
         const items = this.items.filter(
             (item) =>
                 transferTaskId(item) === batchId && canRetryTransfer(item),
@@ -1428,13 +1495,15 @@ export class TransferManager {
                     " could not be retried. Check the affected files and try again.",
             );
     }
-    async cancelAll(keys?: string[]) {
+    cancelAll(keys?: string[]) {
         const selected = keys ? new Set(keys) : null;
-        await this.cancelItems(
-            this.items.filter(
-                (item) =>
-                    canCancelTransfer(item) &&
-                    (!selected || selected.has(item.key)),
+        return this.once("cancelAll", "", () =>
+            this.cancelItems(
+                this.items.filter(
+                    (item) =>
+                        this.canStartCancelling(item) &&
+                        (!selected || selected.has(item.key)),
+                ),
             ),
         );
     }

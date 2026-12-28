@@ -34,6 +34,7 @@ import {
     type Transfer,
 } from "./transfers";
 import "./TransferPanel.css";
+import "./TransferRow.css";
 
 const ROWS_PER_PAGE = 100;
 

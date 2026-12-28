@@ -578,6 +578,8 @@ export function projectTransferRow(
         deviceStage: boolean;
         groupLocation?: string;
         hasOnLocate: boolean;
+        /** A file inside a folder, whose name is above it. */
+        child?: boolean;
     },
 ) {
     const stage = normalizeStage(item);
@@ -617,6 +619,32 @@ export function projectTransferRow(
         stage.state !== "interrupted" &&
         !stage.waiting &&
         meter.fraction !== undefined;
+    const relative = item.location?.available
+        ? undefined
+        : options.child
+          ? relativeDirectory
+          : item.relativePath;
+    const folder =
+        item.state !== "cancelled" && displayLocation
+            ? {
+                  label: displayLocation,
+                  title:
+                      item.location?.display_path ||
+                      item.location?.reason ||
+                      displayLocation,
+              }
+            : relative
+              ? { label: relative, title: item.relativePath }
+              : undefined;
+    // A saved file shows its folder, and every other row what happens to it.
+    const phase = received
+        ? "Received"
+        : status === "completed" &&
+            folder &&
+            !botCleanupPending(item) &&
+            stage.phase !== "bot_intake_reviewed"
+          ? ""
+          : item.phase;
     const recordedAt = item.finishedAt || item.createdAt;
     const validRecordedAt = isValidTimestampMs(recordedAt);
     return {
@@ -630,8 +658,9 @@ export function projectTransferRow(
         needsOriginal: canChooseOriginal(item),
         reviewJobId: item.botIntakeReviewRequired ? item.jobId : undefined,
         interruptionHelp: transferInterruptionHelp(item),
-        displayLocation,
-        relativeDirectory,
+        folder,
+        phase,
+        waitsToRetry: stage.waitReason === "retry_backoff",
         meter,
         waiting: stage.waiting,
         status,
@@ -646,8 +675,10 @@ export function projectTransferRow(
     };
 }
 
-export function projectBatchStatus(batch: TransferBatch, deviceStage: boolean) {
-    if (batch.items.every(uploadRestartFailed)) return batch.failed + " failed";
+/** Failures stay apart, so a narrow row can never cut them off. */
+export function batchStatusParts(batch: TransferBatch, deviceStage: boolean) {
+    const failed = batch.failed ? batch.failed + " failed" : "";
+    if (batch.items.every(uploadRestartFailed)) return { progress: "", failed };
     const working = batch.device.pending || batch.active + batch.queued > 0;
     const counts = deviceStage
         ? [batch.device.pending ? "Uploading from device" : "Received"]
@@ -663,17 +694,19 @@ export function projectBatchStatus(batch: TransferBatch, deviceStage: boolean) {
                       " received"
                 : batch.completed + " of " + batch.count + " uploaded",
         );
-    const attention = batch.device.pending
-        ? batch.items.filter(needsDeviceUpload)
-        : batch.items;
-    const failed = batch.items.filter((item) => item.state === "error").length;
-    const awaiting = attention.filter(
-        (item) => item.state === "awaiting_file",
-    ).length;
-    if (failed) counts.push(failed + " failed");
+    const awaiting = (
+        batch.device.pending
+            ? batch.items.filter(needsDeviceUpload)
+            : batch.items
+    ).filter((item) => item.state === "awaiting_file").length;
     if (awaiting) counts.push(awaiting + " need originals");
     if (batch.cancelled) counts.push(batch.cancelled + " cancelled");
-    return counts.join(" · ");
+    return { progress: counts.join(" · "), failed };
+}
+
+export function projectBatchStatus(batch: TransferBatch, deviceStage: boolean) {
+    const { progress, failed } = batchStatusParts(batch, deviceStage);
+    return [progress, failed].filter(Boolean).join(" · ");
 }
 
 /** The batch state without its file counts, which change with every file. */
@@ -827,10 +860,12 @@ export function projectBatch(
         mixedStatuses,
         canCancel: batch.items.some(canCancelRow),
         needsFiles: batch.items.some(canChooseOriginal),
-        canRetryFailed: batch.items.some(canRetryTransfer),
+        retryable: batch.items.filter(canRetryTransfer).length,
         filtered,
         filters,
-        statusText: projectBatchStatus(batch, deviceStage),
+        status: batchStatusParts(batch, deviceStage),
+        // A finished folder says so only when some of its files are missing.
+        statusShown: batch.pending || batch.completed < batch.count,
         dataStatus: !batch.pending
             ? "finished"
             : batch.failed || batch.awaiting || batch.cleanup
@@ -930,15 +965,7 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
                     : job.phase === "backup_pending"
                       ? "Securing your drive backup in Telegram"
                       : job.phase === "source_retry_wait"
-                        ? "Source interrupted · retrying automatically in " +
-                          Math.max(
-                              0,
-                              Math.ceil(
-                                  (job.retry_at || Date.now() / 1000) -
-                                      Date.now() / 1000,
-                              ),
-                          ) +
-                          "s · attempt " +
+                        ? "Source interrupted · retrying automatically · attempt " +
                           (job.source_attempt || 2) +
                           " of " +
                           (job.source_max_attempts || 4)
@@ -1014,13 +1041,8 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
             phase = "Downloading from torrent peers";
         else if (job.phase === "torrent_uploading")
             phase = "Importing files to Telegram";
-        else if (job.phase === "source_retry_wait" && job.source_stalled) {
-            const seconds = (job.retry_at || 0) - Date.now() / 1000;
-            phase =
-                "No peers are sending data · trying again in " +
-                Math.max(1, Math.ceil(seconds / 60)) +
-                " min";
-        }
+        else if (job.phase === "source_retry_wait" && job.source_stalled)
+            phase = "No peers are sending data · retrying automatically";
         if (job.torrent_files && job.phase === "torrent_uploading")
             phase +=
                 " · " +
