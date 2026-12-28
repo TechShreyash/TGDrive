@@ -633,7 +633,13 @@ export const api = {
         request<ServerStatus>("/api/v1/status", undefined, {
             signal,
         }),
-    backup: () => request("/api/v1/backup", {}),
+    backup: () =>
+        request<{
+            saved: {
+                main_channel: boolean;
+                backup_channel: boolean | null;
+            } | null;
+        }>("/api/v1/backup", {}),
     refreshConnections: (signal?: AbortSignal) =>
         request<ManagementSettings>("/api/v1/settings/refresh", {}, { signal }),
     settings: (signal?: AbortSignal) =>

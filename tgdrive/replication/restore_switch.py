@@ -26,6 +26,7 @@ from typing import Any
 from bson import BSON
 from pymongo.errors import PyMongoError
 
+from tgdrive.recovery.stopping import check_stop
 from tgdrive.storage.mongo import DatabaseUnavailable
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,8 @@ def load_rows(backend, identity: str, name: str, rows: Iterable) -> int:
             saved = target.count_documents({})
         expected = sum(1 for _ in islice(iterator, saved))
         for batch in _batches(iterator):
+            # The next start continues after the rows that are saved by then.
+            check_stop()
 
             def insert(session, batch=batch):
                 backend.fence(session)

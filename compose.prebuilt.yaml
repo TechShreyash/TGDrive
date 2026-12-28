@@ -42,9 +42,13 @@ services:
             - no-new-privileges:true
         cap_drop:
             - ALL
-        pids_limit: 256
-        # Keeps a spike in TGDrive from stopping other programs on the server.
-        mem_limit: ${TGDRIVE_MEMORY_LIMIT:-2g}
+        # TGDrive measures the server and sizes itself, so the default is no memory
+        # limit. Below a limit, it uses less: docs/hosting.md#choose-a-server-size
+        mem_limit: ${TGDRIVE_MEMORY_LIMIT:-0}
+        # If the server still runs out, the system stops TGDrive before the database.
+        oom_score_adj: 500
+        # Threads and helper programs. A large server needs more than a thousand.
+        pids_limit: 2048
         logging:
             driver: local
             options:

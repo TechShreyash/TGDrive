@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -359,9 +360,7 @@ def test_unconfirmed_telegram_backup_explains_how_to_check_again(
     ).to_be_visible()
     if retry_at:
         expect(
-            section.get_by_text(
-                re.compile(r"TGDrive checks again at .+\. You can")
-            )
+            section.get_by_text(re.compile(r"TGDrive checks again at .+\. You can"))
         ).to_be_visible()
     else:
         expect(
@@ -767,8 +766,11 @@ def test_independent_backup_scopes_standalone_history(
     problem = (
         {"code": "PROVIDER_WAIT", "detail": "The backup provider is unavailable"}
         if phase == "error"
+        else {"code": "REPLICA_FLOOD_WAIT", "retry_at": time.time() + 3600}
+        if phase == "waiting"
         else None
     )
+    newest = "2026-11-11T08:00:00Z" if has_prior else "2026-11-03T08:00:00Z"
     page.route(
         "**/api/v1/status",
         lambda route: route.fulfill(
@@ -780,7 +782,12 @@ def test_independent_backup_scopes_standalone_history(
                     "state": "protected",
                     "metadata_revision": 84,
                     "protected_revision": 84,
-                    "last_success_at": "2026-11-03T08:00:00Z",
+                    "last_success_at": newest,
+                    "summary": {
+                        "restore_point_at": newest,
+                        "restore_point_revision": 84,
+                        "unprotected_changes": 0,
+                    },
                     "independent_backup": {
                         "enabled": True,
                         "phase": phase,
@@ -802,22 +809,23 @@ def test_independent_backup_scopes_standalone_history(
     expect(
         database.get_by_text("Backup discovery unverified", exact=True)
     ).not_to_be_visible()
-    if has_prior:
-        expect(database.locator(".backup-confirmation-date strong")).to_contain_text(
-            "Nov 11, 2026"
-        )
-    else:
-        expect(database.locator(".backup-confirmation-date")).to_contain_text(
-            "Not confirmed yet"
-        )
+    # The main channel's backup counts before the backup channel has its first.
+    expect(database.locator(".backup-confirmation-date strong")).to_contain_text(
+        "Nov 11, 2026" if has_prior else "Nov 3, 2026"
+    )
     if phase != "protected":
         expect(database).to_contain_text(
-            "needs attention"
-            if phase == "error"
-            else "Files are being copied"
-            if phase == "syncing"
-            else "has not confirmed"
+            "Saved in the main channel. "
+            + (
+                "The backup channel needs attention."
+                if phase == "error"
+                else "Files are being copied"
+                if phase == "syncing"
+                else "The backup channel waits until "
+            )
         )
+        ARTIFACTS.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=ARTIFACTS / f"backup-main-saved-{phase}-{has_prior}.png")
     database.get_by_text("Main-channel backup history", exact=True).click()
     expect(database).to_contain_text(
         "Unverified discovery does not establish archive corruption"

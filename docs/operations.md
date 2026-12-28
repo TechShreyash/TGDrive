@@ -389,6 +389,8 @@ Login password resets do not change `ENCRYPTION_KEY` or affect backups.
 **Before a rollback, wait until Transfers shows no unfinished upload.** This version
 continues uploads after a restart. An older one marks them as failed and
 deletes the received bytes, so you would have to upload those files again.
+v2.3 runs at most 8 **Concurrent transfers**
+([what changes](release.md#upgrading-from-v23)).
 
 For a rollback within a compatible database format, stop the current app and
 redeploy the recorded image digest or source revision using its own Compose

@@ -19,7 +19,12 @@ from tgdrive.core import encryption
 from tgdrive.recovery import mongo_backup
 from tgdrive.recovery.backup import BackupError
 from tgdrive.recovery.mongo_backup import MongoProtection
-from tgdrive.recovery.schedule import MINIMUM_INTERVAL_SECONDS, SETTLE_SECONDS
+from tgdrive.recovery.schedule import (
+    LOOK_INTERVAL_SECONDS,
+    MINIMUM_INTERVAL_SECONDS,
+    QUIET_START_SECONDS,
+    SETTLE_SECONDS,
+)
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.storage.mongo import MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
@@ -172,7 +177,7 @@ async def test_busy_drive_is_saved_at_most_about_once_an_hour(drive, clock):
     service, store = drive.service, drive.store
     use_clock(service, clock)
     assert await service.snapshot_now(store)
-    started = clock.value
+    started = clock.value = time.time()
     saved = []
     for minute in range(180):
         clock.value = started + minute * 60
@@ -184,6 +189,59 @@ async def test_busy_drive_is_saved_at_most_about_once_an_hour(drive, clock):
             service._observe_backup(row | {"confirmed_at": moment})
     assert len(saved) == 2
     assert saved[1] - saved[0] >= 60
+
+
+async def test_backups_of_a_large_drive_use_a_small_part_of_the_processor(
+    drive, clock, monkeypatch
+):
+    """The pause follows the work of the last backup, but a day is the limit."""
+    service, store = drive.service, drive.store
+    use_clock(service, clock)
+    work = 15 * 60.0
+
+    def timed(function, *args, **kwargs):
+        return function(*args, **kwargs), work
+
+    monkeypatch.setattr(mongo_backup, "timed", timed)
+    assert await service.snapshot_now(store)
+    started = clock.value = time.time()
+    for restarted in (False, True):
+        clock.value = started
+        if restarted:
+            service = MongoProtection(service.settings, service.pool, drive.backend)
+            use_clock(service, clock)
+            await service.restore()
+        store.create_folder("/", f"New {restarted}")
+        assert not service._due(store)
+        clock.value = started + 20 * work - 1
+        assert not service._due(store)
+        clock.value += 2
+        assert service._due(store)
+
+    service._last_work_seconds = 10.0 * DAY
+    clock.value = started + DAY - 1
+    assert not service._due(store)
+    clock.value += 2
+    assert service._due(store)
+    # The owner never waits for the pause.
+    clock.value = started
+    assert await service.snapshot_now(store)
+
+
+async def test_nothing_is_saved_right_after_a_start(drive, monkeypatch):
+    waits, wait_for = [], asyncio.wait_for
+    monkeypatch.setattr(drive.service, "_due", lambda _store: False)
+
+    async def waited(work, timeout):
+        waits.append(timeout)
+        if len(waits) == 2:
+            drive.service.request_stop()
+        return await wait_for(work, 0.01)
+
+    monkeypatch.setattr(mongo_backup.asyncio, "wait_for", waited)
+    await drive.service._loop(drive.store)
+    assert waits[0] == QUIET_START_SECONDS >= 120
+    assert waits[1] == LOOK_INTERVAL_SECONDS
 
 
 async def test_unchanged_drive_is_saved_again_after_the_interval(drive, clock):
@@ -230,6 +288,57 @@ async def test_main_channel_is_saved_while_the_backup_channel_cannot(
     service._due(store)
     clock.value += MINIMUM_INTERVAL_SECONDS + SETTLE_SECONDS
     assert service._due(store)
+
+
+@pytest.mark.parametrize("wait", [60, 60 * 60])
+async def test_long_wait_of_the_backup_channel_does_not_delay_the_main_channel(
+    drive, channel, clock, monkeypatch, wait
+):
+    """After a start, with an old restore point and changes from before it."""
+    service, store = drive.service, drive.store
+    use_clock(service, clock)
+    for index in range(3):
+        store.create_folder("/", f"Folder {index}")
+    set_channel_backup(
+        drive.replica,
+        age=4 * 60 * 60,
+        now=clock.value,
+        phase="waiting",
+        protected_revision=store.revision - 3,
+        error={
+            "code": "REPLICA_FLOOD_WAIT",
+            "detail": "Telegram asked to wait.",
+            "retry_at": clock.value + wait,
+        },
+    )
+    summary = service.protection_status(store)["summary"]
+    assert summary["unprotected_changes"] == 3 and summary["needs_attention"]
+    # The first look comes a few minutes after the start.
+    monkeypatch.setattr(mongo_backup, "FIRST_LOOK_SECONDS", 0)
+    if wait == 60:
+        assert not service._due(store), "It can soon do it itself"
+        clock.value += mongo_backup.CHANNEL_BACKUP_GRACE_SECONDS
+        assert service._due(store)
+        return
+    task = asyncio.create_task(service._loop(store))
+    for _ in range(500):
+        if channel.pin:
+            break
+        await asyncio.sleep(0.01)
+    await service.stop(store)
+    await asyncio.wait_for(task, 5)
+    status = service.protection_status(store)
+    summary = status["summary"]
+    assert summary["restore_point_revision"] == store.revision
+    assert summary["restore_point_at"] == status["last_success_at"][:19] + "+00:00"
+    assert not summary["unprotected_changes"] and not summary["late"]
+    # The channel tries again on its own, so there is nothing to do.
+    assert not summary["needs_attention"] and status["backup_error"] is None
+    assert status["independent_backup"]["error"]["retry_at"] > clock.value
+    assert not service._due(store)
+    # It must not stay behind for days without a word.
+    clock.value += 3 * DAY
+    assert service.protection_status(store)["summary"]["needs_attention"]
 
 
 async def test_backup_channel_that_works_leaves_nothing_to_do(drive, clock):
@@ -507,6 +616,19 @@ async def test_failed_backup_shows_its_real_reason(drive, monkeypatch, error, sh
     assert shown in detail and "private" not in detail
 
 
+async def test_requested_backup_also_saves_what_an_older_one_lacks(drive, channel):
+    """A snapshot that still waits to be sent is finished first."""
+    service, store = drive.service, drive.store
+    channel.failing = True
+    with pytest.raises(OSError):
+        await service.snapshot_now(store)
+    channel.failing = False
+    store.create_folder("/", "Later")
+    assert await service.snapshot_now(store)
+    assert service.confirmed_revision() == store.revision
+    assert [row["status"] for row in service.history()] == ["confirmed"] * 2
+
+
 async def test_shutdown_ends_a_backup_that_outlived_its_request(drive):
     waiting = asyncio.Event()
 
@@ -561,3 +683,32 @@ async def test_old_history_rows_are_removed_but_never_the_latest(drive, monkeypa
     rows = list(drive.backend.db.backups.find({}))
     assert len(rows) == 3
     assert max(row["revision"] for row in rows) == store.revision
+
+
+def test_logs_hear_of_a_failing_backup_only_while_nothing_else_protects(
+    drive, monkeypatch
+):
+    service = drive.service
+    config, status = {"enabled": True}, {}
+    monkeypatch.setattr(service, "_channel_state", lambda: (config, status))
+    saved = datetime(2026, 12, 1, tzinfo=UTC)
+    service._last_success_at = saved.isoformat()
+    service._last_success_trigger = "manual"
+
+    status["error"] = {"code": "REPLICA_CHANNEL", "detail": "No access"}
+    # The main channel makes the backups while the backup channel cannot.
+    assert service.health() == (saved.timestamp(), True, False)
+    service._failing = True
+    assert service.health()[2] is True
+    status["error"]["code"] = "REPLICA_FLOOD_WAIT"
+    assert service.health()[2] is False
+    service._failing = False
+    status.update(phase="error", error={"code": "REPLICA_CHANNEL"})
+    assert service.health()[2] is True
+
+    status.clear()
+    status["last_success_at"] = datetime(2026, 12, 2, tzinfo=UTC).isoformat()
+    assert service.health() == (saved.timestamp() + DAY, False, False)
+    config["enabled"] = False
+    service._last_error = "Telegram refused the backup."
+    assert service.health() == (saved.timestamp(), True, True)

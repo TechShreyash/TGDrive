@@ -46,6 +46,7 @@ from pymongo.read_concern import ReadConcern
 from pymongo.results import DeleteResult, InsertOneResult, UpdateResult
 from pymongo.write_concern import WriteConcern
 
+from tgdrive.core import sizing
 from tgdrive.observability.server_timings import MeasuredWriteLock
 
 logger = logging.getLogger(__name__)
@@ -212,7 +213,7 @@ class MongoBackend:
                 serverSelectionTimeoutMS=8000,
                 connectTimeoutMS=5000,
                 timeoutMS=COMMAND_SECONDS * 1000,
-                maxPoolSize=40,  # Every worker thread and the heartbeat.
+                maxPoolSize=sizing.current().database_connections,
                 minPoolSize=0,
                 retryWrites=True,
                 retryReads=True,
@@ -725,9 +726,12 @@ def bootstrap_values(settings: Any) -> dict[str, Any]:
     from argon2 import PasswordHasher
     from pydantic import SecretStr
 
+    from tgdrive.core.config import SERVER_SIZED_SETTINGS
+
     values = {}
     for key, value in settings.model_dump(by_alias=True).items():
-        if key in {
+        # Sizes belong to the server, and older versions refuse those of a large one.
+        if key in SERVER_SIZED_SETTINGS or key in {
             "MONGODB_URI",
             "MONGODB_DATABASE",
             "ENCRYPTION_KEY",

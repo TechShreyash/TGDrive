@@ -7,6 +7,7 @@ import ctypes
 import ipaddress
 import logging
 import os
+import resource
 import socket
 import sys
 from typing import Any
@@ -22,6 +23,7 @@ KEEP_ALIVE_SECONDS = 100
 # Open requests may finish for this long before the drive stops. Together with
 # closing the drive this stays below the 30 s that Docker hosts often allow.
 GRACEFUL_SHUTDOWN_SECONDS = 10
+MAX_OPEN_FILES = 65536
 
 
 class ProxyAddresses:
@@ -88,7 +90,11 @@ class Server(uvicorn.Server):
         self.should_exit = True
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
-        self.app.state.gate.begin_shutdown()
+        state = self.app.state
+        state.gate.begin_shutdown()
+        # A drive that is still opening is stopped by the end of its start task.
+        if not state.gate.starting:
+            state.runtime.stop_backups()
         await super().shutdown(sockets)
 
 
@@ -139,8 +145,26 @@ def hide_process_secrets() -> None:
         ctypes.CDLL(None).prctl(pr_set_dumpable, 0, 0, 0, 0)
 
 
+def allow_many_open_files() -> None:
+    """Use the full allowance: some hosts start programs with only 1024 files.
+
+    Every viewer, database connection and import connection needs one.
+    """
+    limit, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if most == resource.RLIM_INFINITY or most > MAX_OPEN_FILES:
+        most = MAX_OPEN_FILES
+    if limit != resource.RLIM_INFINITY and limit < most:
+        with contextlib.suppress(OSError, ValueError):
+            hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+            resource.setrlimit(resource.RLIMIT_NOFILE, (most, hard))
+
+
 def main() -> None:
     hide_process_secrets()
+    allow_many_open_files()
+    from tgdrive.core import heap, sizing
+
+    heap.limit_arenas(sizing.current().malloc_arenas)
     server = create_server()
     with contextlib.suppress(KeyboardInterrupt):
         server.run()

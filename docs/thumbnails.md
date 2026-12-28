@@ -69,12 +69,12 @@ server uploads can finish with the browser closed.
 
 ## Bandwidth and storage
 
-All **Thumbnails**, **Posters**, and **Storyboards** share a **512 MiB disk LRU
-cache**. Eviction or wiping the local cache only requires downloading the
-stored Telegram document again — never re-decoding the original file.
+All **Thumbnails**, **Posters**, and **Storyboards** share one **disk cache**. It uses
+1% of the disk, at least 512 MiB and at most 8 GiB. After an eviction or a wipe, TGDrive
+downloads the stored Telegram document again. It never decodes the original file again.
 
 - **Zero live rendering on tile requests:** Serving Grid, List, search, and
-  player previews only reads from the 512 MiB disk LRU cache or downloads the
+  player previews only reads from this disk cache or downloads the
   stored Telegram document. Neither view renders a file on demand or downloads
   an original from Telegram just to make a **Thumbnail**.
 - **Viewport-ordered loading:** List and Grid views queue nearby **Thumbnails**

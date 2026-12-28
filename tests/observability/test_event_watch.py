@@ -220,20 +220,3 @@ async def test_the_watch_keeps_running_after_an_unexpected_error(services, monke
     services.watch.start()
     await asyncio.wait_for(looked.wait(), 5)
     await services.watch.stop()
-
-
-def test_backup_health_reads_the_channel_backup_from_memory():
-    from tgdrive.recovery.mongo_backup import MongoProtection
-
-    status: dict[str, Any] = {"last_success_at": "2026-01-01T00:00:00+00:00"}
-    state = {"config": {"enabled": True}, "status": status}
-    backup: Any = MongoProtection.__new__(MongoProtection)
-    backup.replica = SimpleNamespace(
-        journal=SimpleNamespace(get_many=lambda _defaults: state)
-    )
-    assert backup.health() == (1767225600.0, False, False)
-    status["error"] = {"code": "REPLICA_FAILED"}
-    assert backup.health()[2] is True
-    # Telegram only asked for a pause.
-    status["error"] = {"code": "REPLICA_FLOOD_WAIT"}
-    assert backup.health()[2] is False

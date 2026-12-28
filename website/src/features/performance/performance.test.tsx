@@ -20,6 +20,7 @@ import {
 } from "./MetricChart";
 import { UsageMeter } from "./UsageMeter";
 import StreamMemoryFact from "./StreamMemoryFact";
+import ServerSize, { currentLimit, helperStatus } from "./ServerSize";
 import {
     GIB,
     MIB,
@@ -36,7 +37,7 @@ export const preferences: PerformancePreferences = {
     revision: '"revision-one"',
     timezone: "Asia/Kolkata",
     auto_preload: true,
-    max_concurrent_transfers: 2,
+    max_concurrent_transfers: null,
     upload_split_mib: 2000,
     upload_limit_bytes_per_second: null,
     download_limit_bytes_per_second: null,
@@ -162,7 +163,7 @@ describe("performance settings and HTTP boundaries", () => {
     it("saves concurrent transfers within the transfers category", () => {
         const draft = {
             ...performanceDraft(preferences),
-            max_concurrent_transfers: "4",
+            max_concurrent_transfers: { mode: "custom" as const, value: "4" },
         };
         expect(
             performanceChanges(
@@ -170,15 +171,21 @@ describe("performance settings and HTTP boundaries", () => {
                 preferences,
             ),
         ).toEqual({ max_concurrent_transfers: 4 });
+        expect(
+            performanceChanges(performanceDraft(preferences), {
+                ...preferences,
+                max_concurrent_transfers: 4,
+            }),
+        ).toEqual({ max_concurrent_transfers: null });
     });
-    it.each(["", "0", "-1", "1.5", "9", "abc"])(
+    it.each(["", "0", "-1", "1.5", "65", "abc"])(
         "rejects an invalid concurrent transfers value %s",
         (value) => {
             expect(() =>
                 performanceChanges(
                     {
                         ...performanceDraft(preferences),
-                        max_concurrent_transfers: value,
+                        max_concurrent_transfers: { mode: "custom", value },
                     },
                     preferences,
                 ),
@@ -261,6 +268,59 @@ describe("performance settings and HTTP boundaries", () => {
             file_id: "cache-id",
         });
         expect(JSON.parse(calls[2]?.[1].body as string)).toEqual({});
+    });
+});
+
+describe("server size", () => {
+    const helpers = {
+        running: 1,
+        waiting: 2,
+        waiting_for: "memory" as const,
+        reserved_bytes: 256 * MIB,
+        budget_bytes: 640 * MIB,
+    };
+    it("names the measured server, chosen sizes and what holds work back", () => {
+        const html = renderToStaticMarkup(
+            <ServerSize
+                tuning={{
+                    running: true,
+                    values: {},
+                    reasons: {},
+                    server: {
+                        cores: 1.5,
+                        memory_bytes: 4 * GIB,
+                        memory_shared: true,
+                    },
+                    sizes: {
+                        io_threads: 28,
+                        transfers: 2,
+                        previews: 1,
+                        archive_jobs: 1,
+                    },
+                    helpers,
+                    limited_by: ["cpu", "memory"],
+                }}
+            />,
+        );
+        expect(html).toContain("1.5 cores");
+        expect(html).toContain("4 GiB");
+        expect(html).toContain("Shared with other programs");
+        expect(html).toContain("1 preview, 1 archive job");
+        expect(html).toContain("1 running, 2 waiting for free memory");
+        expect(html).toContain("CPU, Free memory");
+    });
+    it("stays hidden for a report from an older server", () => {
+        expect(
+            renderToStaticMarkup(
+                <ServerSize
+                    tuning={{ running: true, values: {}, reasons: {} }}
+                />,
+            ),
+        ).toBe("");
+        expect(currentLimit([])).toBe("Nothing waits");
+        expect(
+            helperStatus({ ...helpers, waiting: 1, waiting_for: "helpers" }),
+        ).toBe("1 running, 1 waiting for their turn");
     });
 });
 

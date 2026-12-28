@@ -103,6 +103,10 @@ class FakeBackup:
         self.backups = 0
         self.started = False
         self.stopped = False
+        self.stop_requested = False
+
+    def request_stop(self) -> None:
+        self.stop_requested = True
 
     async def restore(self) -> MongoStore:
         return self.store
@@ -983,7 +987,10 @@ async def test_cleanup_drains_transfers_before_pool_even_when_replica_close_fail
         raise RuntimeError("Synthetic replica cleanup failure")
 
     runtime.transfers = cast(TransferManager, SimpleNamespace(close=close_transfers))
-    runtime.replica = cast(ChannelReplica, SimpleNamespace(close=close_replica))
+    runtime.replica = cast(
+        ChannelReplica,
+        SimpleNamespace(close=close_replica, request_stop=lambda: None),
+    )
     pool.stop = stop_pool
     cleanup = runtime._cleanup_failed_start if partial else runtime.stop
     task = asyncio.create_task(cleanup())

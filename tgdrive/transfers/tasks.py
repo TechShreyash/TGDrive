@@ -649,6 +649,9 @@ class TransferRecord:
         ):
             stage_state = "waiting"
             wait_reason = "staging_space"
+        elif phase == "waiting_for_memory":
+            stage_state = "waiting"
+            wait_reason = "server_memory"
         elif phase == "checking_source" and download_mode == "queued":
             stage_state = "waiting"
             wait_reason = "source_queue"

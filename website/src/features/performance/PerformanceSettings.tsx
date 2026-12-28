@@ -653,13 +653,13 @@ export default function PerformanceSettings({
                                 className="performance-setting-group"
                                 legend="Concurrency"
                             >
-                                {numericPreferences
+                                {resourceLimits
                                     .filter(
-                                        (value) =>
-                                            value.key ===
+                                        (item) =>
+                                            item.key ===
                                             "max_concurrent_transfers",
                                     )
-                                    .map(field)}
+                                    .map(limitField)}
                             </Fieldset>
                             <Fieldset
                                 className="performance-setting-group"
@@ -667,7 +667,8 @@ export default function PerformanceSettings({
                             >
                                 {resourceLimits
                                     .filter(
-                                        (item) => item.category === "transfers",
+                                        (item) =>
+                                            item.key === "staging_limit_bytes",
                                     )
                                     .map(limitField)}
                                 <p className="settings-help">

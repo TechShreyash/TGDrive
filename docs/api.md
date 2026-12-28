@@ -116,7 +116,7 @@ additional response fields. See [Architecture](architecture.md) and
 | `POST /api/demo/session` | Public | Starts or extends a visit to an open demo and sets the cookie. `renew_after` is when to call again, in seconds | `404` unless `DEMO_MODE` and `DEMO_OPEN` are on; `429 DEMO_BUSY` after 60 visits per IP (IPv6: per /64) in five minutes. Keeps an existing session. Browsers must send it from the same origin |
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
 | `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues`, `temporary_data` | `temporary_data` is `true` when the data directory is not on a mounted volume, so an update of the container deletes it. Does not query Telegram backup history |
-| `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `200` when confirmed; `202` when it still runs after 25 seconds, and `recovery` in the status shows the result; another request follows the same backup. `409` during recovery or while independent protection is paused; `503` if it can't be confirmed |
+| `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `200` with `saved`: `main_channel` is `true`; `backup_channel` is `true`, `false` when it is paused, waits or fails and gets the backup later, or `null` when it is not enabled. `202` with `saved: null` when it still runs after 25 seconds, and `recovery` in the status shows the result; another request follows the same backup. `409` during recovery; `503` with the reasons if no channel could confirm it |
 | `GET /health/live` | Public | `200` when HTTP answers | Used by the Docker health check, so an outage of Telegram or MongoDB does not hide the app |
 | `GET /health/ready` | Public | `200` when MongoDB, drive admission and Telegram are ready | `503` when unavailable or recovery is required. Use this one for monitoring |
 | `GET /healthz` | Public | `200` when the server can show its pages. It does not check MongoDB or Telegram, so an outage never hides the pages that explain it | `status` is `starting` while the drive opens and `recovery` while it needs recovery. While it is `starting`, API routes and `/file` answer `503` with code `STARTING` and `Retry-After` |
@@ -138,7 +138,7 @@ verification are in [architecture](architecture.md#independent-backup-pacing-and
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/replica` | Configuration, phase, revisions, progress, retry guidance and any recovery candidate | In recovery mode, the backup_discovery_unconfirmed flag means the startup channel check could establish neither a clean setup nor a recovery candidate. See error.detail for the reason. `missing_files` lists files whose Telegram messages are gone, `uncopied_files` those the newest restore point has no copy of: `count` is exact, `files` has the first 20 (`id`, `name`, `reason`). `restore_test` is the weekly test of the pinned backup. `data_directory_warning` is set when an update would delete `DATA_DIR`. Never returns tokens or the key |
+| `GET /api/v1/replica` | Configuration, phase, revisions, progress, retry guidance and any recovery candidate | In recovery mode, the backup_discovery_unconfirmed flag means the startup channel check could establish neither a clean setup nor a recovery candidate. See error.detail for the reason. `missing_files` lists files whose Telegram messages are gone, `uncopied_files` those the newest restore point has no copy of: `count` is exact, `files` has the first 20 (`id`, `name`, `reason`). `restore_test` is the weekly test of the pinned backup. `work_seconds` is the processor time of the last backup, which sets the time until the next. `data_directory_warning` is set when an update would delete `DATA_DIR`. Never returns tokens or the key |
 | `POST /api/v1/replica/configure` | `channel_id`, `bot_token`, `independent_accounts: true`: set up a backup channel | Needs a separate private channel and bot |
 | `POST /api/v1/replica/action` | `action`: `sync`, `pause`, `resume`, `retry` or `disable` | |
 | `GET /api/v1/replica/file` | Download a locally retained confirmed or unverified `tgdrive-backup.tgdb` | `404` if no local archive is eligible or it disappears before opening; `409` for symlinks, unsafe permissions/file types, other unsafe opens or selected-file hash mismatch; denied in demo mode |
@@ -164,7 +164,11 @@ covers both kinds of backup:
 | `unprotected_changes` | Catalog changes since then |
 | `late` | Changes have waited for more than twice the backup interval |
 | `restore_test` | The last weekly test: `checked_at`, `ok`, `revision`, `files`, `error` |
-| `error`, `needs_attention` | The current problem, and whether the owner should look |
+| `error`, `needs_attention` | The current problem, and whether the owner should look. A backup channel that only waits is no problem while the main channel has every change, unless it stays behind for twice the backup interval |
+
+`recovery.last_success_at` is the time of the newest confirmed backup in either
+channel. `recovery.independent_backup.last_success_at` covers the backup channel
+alone, and `error.retry_at` there says until when it waits.
 
 The status endpoint's `backup` list is latest-first and may be empty.
 With independent protection enabled, retained main-channel history is separate
@@ -306,8 +310,8 @@ All routes are **Owner**. Field meanings and limits are in
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
 | `GET /api/v1/settings/performance` | Owner preferences, revision, defaults, `auto_resource_limits` and `auto_free_space_reserve`; excludes managed live resource values | Live managed values are under `/api/v1/performance` → `tuning` |
-| `PATCH /api/v1/settings/performance` | `timezone`, `auto_preload`, `max_concurrent_transfers` (`1–8`, default `2`), `upload_split_mib`, `cache_ttl_seconds` and nullable `cache_disk_limit_bytes`, `cache_memory_limit_bytes`, `staging_limit_bytes`, `stream_memory_limit_bytes`, `protected_free_bytes`, `upload_limit_bytes_per_second`, `download_limit_bytes_per_second` ([bounds](reference.md#performance-and-cache-settings)) | Optional revision in `If-Match`; stale edits return `409`. Managed keys (including `max_file_size`, `staging_budget_bytes`, `min_free_bytes`) and unknown fields return `422` |
-| `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning`, `diagnosis` and [`timings`](performance.md#find-out-what-is-slow) | Optional `include` returns only the named sections (`bandwidth`, `cache`, `database`, `diagnosis`, `drive`, `management_stats`, `server`, `telegram`, `timings`, `traffic`, `tuning`; comma-separated, `422` for others). `cache_usage` is `cache` without its list of files. Optional `history_since` (Unix seconds) returns only newer live samples. `database` is up to a minute old. Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route |
+| `PATCH /api/v1/settings/performance` | `timezone`, `auto_preload`, `max_concurrent_transfers` (`1–64`, or `null` for automatic), `upload_split_mib`, `cache_ttl_seconds` and nullable `cache_disk_limit_bytes`, `cache_memory_limit_bytes`, `staging_limit_bytes`, `stream_memory_limit_bytes`, `protected_free_bytes`, `upload_limit_bytes_per_second`, `download_limit_bytes_per_second` ([bounds](reference.md#performance-and-cache-settings)) | Optional revision in `If-Match`; stale edits return `409`. Managed keys (including `max_file_size`, `staging_budget_bytes`, `min_free_bytes`) and unknown fields return `422` |
+| `GET /api/v1/performance` | Live accounts, queues, `traffic`, `server`, `drive`/`database` readings, `management_stats`, `tuning`, `diagnosis` and [`timings`](performance.md#find-out-what-is-slow) | Optional `include` returns only the named sections (`bandwidth`, `cache`, `database`, `diagnosis`, `drive`, `management_stats`, `server`, `telegram`, `timings`, `traffic`, `tuning`; comma-separated, `422` for others). `cache_usage` is `cache` without its list of files. Optional `history_since` (Unix seconds) returns only newer live samples. `database` is up to a minute old. Live samples reset on restart; includes staging reservation and disk capacity statistics (`management_stats`); recorded history/totals use the history route. `tuning` also holds the measured `server`, the chosen `sizes`, memory for `helpers` and `torrents`, and `limited_by`: what holds work back now (`cpu`, `memory`, `helpers`, `stream_memory`, `telegram`, `transfers`, `speed_limit`) |
 | `GET /api/v1/performance/history` | `start`, `end` (Unix seconds, within 31 days): up to 360 bins plus lifetime `totals` | `422` bad range; `503` storage unavailable. Don't add the totals together |
 | `GET /api/v1/preloads` | Cached files, coverage as `[start, end)` intervals and jobs | |
 | `POST /api/v1/preloads` | `{"path"}`: preload a file | Rejected if it can't fit RAM or disk cache |
@@ -359,9 +363,9 @@ smaller of the upload limit and the original size plus 4 MiB.
 | Paths | At most 64 components and 4,096 characters. [Name conversion](formats.md#archive-extraction) |
 | Early check | A ZIP of 8 MiB or more is refused from its directory alone, before the archive is downloaded from Telegram. This covers names, limits, unsupported compression and a missing password |
 | Metadata | 4 MiB manifest/job-plan bound; ZIP central directory at most 8 MiB, checked before allocating entry objects |
-| Concurrency | Two archive or PDF jobs at once, or one when **Concurrent transfers** is 1; separate from upload limits |
+| Concurrency | One archive or PDF job for each CPU core, at most 16 and at most **Concurrent transfers**; separate from upload limits. A job waits while the server has too little free memory |
 | Failed files | Other extracted files continue. The job then reports how many were saved; **Retry** uploads the rest. Five failures in a row stop the job |
-| Worker | Separate process; 512 MiB virtual address-space and 600-second CPU-time limits where supported. Expensive valid archives may be rejected; originals remain downloadable |
+| Worker | Separate process; 512 MiB virtual address-space (less memory on a small server) and 600-second CPU-time limits where supported. Expensive valid archives may be rejected; originals remain downloadable |
 
 While TGDrive keeps running, failed jobs keep their staged bytes for **Retry**.
 Cancel to release the space. After a restart, ZIP creation, extraction, and PDF
@@ -526,7 +530,7 @@ structural stage fields so clients do not need to match display prose:
 - `stage_kind`: `upload`, `workspace`, `url_import`, `bot_intake`, or `delete`
 - `stage_state`: `queued`, `waiting`, `active`, `finalizing`, `cleanup_pending`, `completed`, `failed`, `interrupted`, or `cancelled`
 - `stage_phase`: the normalized machine phase identifier matching `phase`
-- `wait_reason`: nullable reason when waiting (`telegram_reconnect`, `staging_space`, `source_queue`, `retry_backoff`, `file_selection`, `backup_check`, `active_uploads`, `password_required`, `intake_review`, or `intake_cleanup`)
+- `wait_reason`: nullable reason when waiting (`telegram_reconnect`, `staging_space`, `server_memory`, `source_queue`, `retry_backoff`, `file_selection`, `backup_check`, `active_uploads`, `password_required`, `intake_review`, or `intake_cleanup`)
 - `workspace_kind`: nullable workspace type (`archive`, `extract`, `pdf_password`, or `torrent`)
 - `is_waiting`, `is_byte_transfer`, `is_terminal`, `is_retryable`: booleans derived from lifecycle state
 
@@ -736,7 +740,7 @@ cancel and retry. Job snapshots omit the source link.
 | Policy | Value |
 | --- | --- |
 | Engine | `aria2c` on `PATH`; included in Docker |
-| Concurrency | Live **Concurrent transfers** setting (`max_concurrent_transfers`, `1–8`, default `2`, seeded from `MAX_CONCURRENT_TRANSFERS`) |
+| Concurrency | Live **Concurrent transfers** setting (`max_concurrent_transfers`, automatic or `1–64`, seeded from `MAX_CONCURRENT_TRANSFERS`). When automatic, a server with less than 2 GB runs one torrent at a time |
 | Sources | [Torrent and magnet compatibility](formats.md#torrents-and-magnet-links) |
 | Metadata | `.torrent` up to 256 MiB input; decoded complexity and parser-worker limits also apply. Magnet lookup times out after 5 minutes and is tried twice. Known DHT peers are kept for later torrents |
 | File choice | With `select_files: true`, the job waits in `torrent_select` with `torrent_choice`; send indexes to `/torrent-files`. Padding (`attr` containing `p`) and 0-byte files are omitted; piece-count validation still checks the full declared torrent length, true 1-based `select-file` indexes are preserved, empty subfolders for omitted entries are not created, and torrents with zero non-empty, non-pad files fail clearly |
