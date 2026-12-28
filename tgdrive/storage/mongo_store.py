@@ -114,6 +114,7 @@ class MongoStore:
         if metadata.get("node_fields_version", 0) < 2:
             catalog_schema.backfill_natural_names(backend)
         catalog_schema.ensure_indexes(backend)
+        catalog_schema.drop_stale_requests(backend, metadata)
         if metadata.get("totals_version", 0) < catalog_schema.TOTALS_VERSION:
             catalog_schema.repair_totals(backend)
         return backend.db.catalog.find_one({"_id": "catalog"}) or metadata

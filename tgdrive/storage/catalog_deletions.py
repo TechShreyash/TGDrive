@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import secrets
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from datetime import UTC, datetime
 from functools import partial
@@ -33,11 +33,12 @@ from tgdrive.storage.catalog_common import (
 from tgdrive.storage.catalog_session import CatalogSession, Statement
 from tgdrive.storage.catalog_tree import CatalogTreeDomain
 from tgdrive.storage.deletion_batches import (
+    DeletionPlan,
     batch_id,
     batch_rows,
     bucket_messages,
     deletion_plan,
-    is_unlisted,
+    is_request,
     node_messages,
 )
 from tgdrive.storage.portable_catalog import PortableCatalog
@@ -48,10 +49,16 @@ _MANIFEST_ROWS = 500
 # Accepting a deletion reads this many items below the selected folders while other
 # changes wait. With more, each deletion's own job lists the messages first.
 LISTED_AT_ONCE = 1_000
+# Those deletions wait in the catalog document, which every change reads. With this
+# many in it, all messages are listed at once after all.
+_MAX_REQUESTS = 1_000
 
 # In the ``error`` field of a pending intent that has removed a part. Such an item
 # must never be shown again, even if the job that knew about it is lost.
 _REMOVING = "Its contents are being removed"
+
+# The field of the catalog document with the deletions that are not listed yet.
+_REQUESTS = "deletion_requests"
 
 _FILE_MESSAGES = {
     "_id": 1,
@@ -78,6 +85,33 @@ class CatalogDeletionDomain:
         self._session = session
         self._graph = graph
         self._tree = tree
+
+    def _requests(self) -> dict[str, dict[str, Any]]:
+        return self._session.deletion_requests
+
+    def _unfinished(self, intent_id: str) -> dict[str, Any] | None:
+        """A deletion by its ID, wherever it is kept; it may also be completed."""
+        # In this order: listing its messages moves a request to the deletions.
+        return self._requests().get(intent_id) or self._session.find_one(
+            "deletions", {"_id": intent_id}
+        )
+
+    def _update(self, row: dict[str, Any], changes: dict[str, Any]) -> None:
+        """Save these fields of an intent together with a new revision."""
+        identity = row["id"]
+        if is_request(row):
+            fields = {f"{_REQUESTS}.{identity}.{k}": v for k, v in changes.items()}
+            self._session.bump()
+            self._session.change_requests({"$set": fields})
+            return
+        self._session.change(
+            "deletions", "update_one", {"_id": identity}, {"$set": changes}
+        )
+        self._session.bump()
+
+    def _forget_requests(self, identities: Sequence[str]) -> None:
+        fields = {f"{_REQUESTS}.{identity}": "" for identity in identities}
+        self._session.change_requests({"$unset": fields})
 
     def iter_messages(self, identity: str):
         root = self._graph.get(identity, full=True)
@@ -153,7 +187,9 @@ class CatalogDeletionDomain:
         self._graph.ensure_demo_mutable(
             *(row[2] for row in selection), descendants=True
         )
-        prior = {
+        # Requests first: one that is listed meanwhile is then found twice.
+        requests = self._requests().values()
+        prior = {row["root_id"]: row for row in requests} | {
             row["root_id"]: row
             for row in self._session.find(
                 "deletions",
@@ -217,6 +253,7 @@ class CatalogDeletionDomain:
             messages = self._messages([node for node, _ in new.values()])
             created = _store_mod._utc_now()
             headers = []
+            requests = {}
             for identity, (_, path) in new.items():
                 header, manifest = self._intent(messages[identity])
                 header |= {
@@ -227,16 +264,21 @@ class CatalogDeletionDomain:
                     "created_at": created,
                     "error": None,
                 }
+                intents[identity] = header
+                if is_request(header):
+                    requests[f"{_REQUESTS}.{header['id']}"] = header
+                    continue
                 if manifest:
                     self._session.change("deletions", "insert_many", manifest)
-                headers.append(header)
-                intents[identity] = header
+                headers.append(header | {"_id": header["id"]})
             namespace = self._session.namespace("deletions")
             statements: list[tuple[str, Statement]] = [
                 ("deletions", InsertOne(row, namespace=namespace)) for row in headers
             ]
             revoked = self._tree.revoke_under([node for node, _ in new.values()])
             self._session.apply([*statements, *revoked], revisions=len(new))
+            if requests:
+                self._session.change_requests({"$set": requests})
         return [
             PortableCatalog.strip_deletion(intents[node["_id"]])
             | ({"new": True} if node["_id"] in new else {})
@@ -261,7 +303,16 @@ class CatalogDeletionDomain:
                 self._session.change(
                     "deletions", "delete_many", {field: {"$in": pending}}
                 )
+            requests = self._requests()
+            unlisted = [
+                identity
+                for identity in intent_ids
+                if (row := requests.get(identity)) is not None
+                and untouched.items() <= row.items()
+            ]
             self._session.bump()
+            if unlisted:
+                self._forget_requests(unlisted)
 
         self._session.run(change)
 
@@ -279,8 +330,9 @@ class CatalogDeletionDomain:
             query = {"_id": {"$in": list(batch)}}
             for row in self._session.find("nodes", query, _FILE_MESSAGES):
                 messages[row["_id"]] = node_messages(row)
+        room = len(self._requests()) + len(folders) <= _MAX_REQUESTS
         for count, row in enumerate(self._graph.walk(folders, _FILE_MESSAGES)):
-            if count == LISTED_AT_ONCE:
+            if room and count == LISTED_AT_ONCE:
                 return {**messages, **dict.fromkeys(folders)}
             root = owner[row["parent_id"]]
             if row["kind"] == "folder":
@@ -296,13 +348,12 @@ class CatalogDeletionDomain:
         """A new intent with its messages, or companion rows when they are many."""
         identity = secrets.token_urlsafe(16)
         header: dict[str, Any] = {
-            "_id": identity,
             "id": identity,
             "message_ids": [],
             "pending_message_ids": [],
         }
         if messages is None:
-            header["message_count"] = 0  # See ``is_unlisted``.
+            header["message_count"] = 0  # See ``is_request``.
             return header, []
         if len(messages) <= deletion_batches.BUCKET_SIZE:
             header["message_ids"] = sorted(messages)
@@ -323,21 +374,21 @@ class CatalogDeletionDomain:
     def deletion_intent(
         self, identity: str, *, include_completed: bool = False
     ) -> dict[str, Any] | None:
-        query: dict[str, Any] = {"_id": identity}
-        if not include_completed:
-            query["state"] = {"$in": ["pending", "failed"]}
         with self._session.transaction():
-            row = self._session.find_one("deletions", query)
-            return PortableCatalog.strip_deletion(row) if row is not None else None
+            row = self._unfinished(identity)
+        if row is None or (row["state"] == "completed" and not include_completed):
+            return None
+        return PortableCatalog.strip_deletion(row)
 
     def pending_deletions(self) -> list[dict[str, Any]]:
         with self._session.transaction():
-            return [
-                PortableCatalog.strip_deletion(row)
-                for row in self._session.find(
-                    "deletions", {"state": {"$in": ["pending", "failed"]}}
-                )
-            ]
+            # Requests first: one that is listed meanwhile is then found twice.
+            requests = self._requests()
+            rows = self._session.find(
+                "deletions", {"state": {"$in": ["pending", "failed"]}}
+            )
+            found = requests | {row["id"]: row for row in rows}
+        return [PortableCatalog.strip_deletion(row) for row in found.values()]
 
     def confirm_deletion_messages(
         self, intent_id: str, message_ids: list[int] | set[int]
@@ -345,7 +396,7 @@ class CatalogDeletionDomain:
         validated = {_strict_int(value, "message_id", 1) for value in message_ids}
 
         def change() -> None:
-            row = self._session.find_one("deletions", {"_id": intent_id})
+            row = self._unfinished(intent_id)
             if row is None:
                 raise NotFoundError("Deletion intent not found")
             if row["state"] == "completed":
@@ -353,7 +404,10 @@ class CatalogDeletionDomain:
             changes: dict[str, Any] = {"state": "pending"}
             if row["error"] != _REMOVING:
                 changes["error"] = None
-            if "message_count" in row:
+            if is_request(row):
+                if validated:
+                    raise ValidationError("Confirmation contains unrelated messages")
+            elif "message_count" in row:
                 for bucket, messages in bucket_messages(validated).items():
                     identity = batch_id(intent_id, bucket)
                     batch = self._session.find_one("deletions", {"_id": identity})
@@ -373,10 +427,7 @@ class CatalogDeletionDomain:
                 changes["pending_message_ids"] = sorted(
                     set(row["pending_message_ids"]) - validated
                 )
-            self._session.change(
-                "deletions", "update_one", {"_id": intent_id}, {"$set": changes}
-            )
-            self._session.bump()
+            self._update(row, changes)
 
         self._session.run(change)
 
@@ -384,18 +435,12 @@ class CatalogDeletionDomain:
         """Show the item in Trash again with a reason, unless a part is gone."""
 
         def change() -> None:
-            row = self._session.find_one("deletions", {"_id": intent_id})
+            row = self._unfinished(intent_id)
             if row is None or row["state"] == "completed":
                 raise NotFoundError("Active deletion intent not found")
             if row["error"] == _REMOVING:
                 return
-            self._session.change(
-                "deletions",
-                "update_one",
-                {"_id": intent_id},
-                {"$set": {"state": "failed", "error": str(error)[:500]}},
-            )
-            self._session.bump()
+            self._update(row, {"state": "failed", "error": str(error)[:500]})
 
         self._session.run(change)
 
@@ -412,7 +457,7 @@ class CatalogDeletionDomain:
         hears how many items are gone, and of how many. It may raise to stop; a
         later call goes on with what is left.
         """
-        row = self._session.find_one("deletions", {"_id": intent_id})
+        row = self._unfinished(intent_id)
         if row is None:
             raise NotFoundError("Deletion intent not found")
         # The pending intent excludes moves, restores and new uploads into its
@@ -430,10 +475,8 @@ class CatalogDeletionDomain:
             ) as plan,
         ):
             messages = list(plan.messages()) if return_messages else []
-            if is_unlisted(row):
-                self._list_messages(
-                    intent_id, plan.messages(), lambda: report(0, plan.items)
-                )
+            if is_request(row):
+                self._list_messages(intent_id, plan, lambda: report(0, plan.items))
             removed = 0
             for batch in plan.batches(self._graph.batch_size):
                 report(removed, plan.items)
@@ -453,46 +496,35 @@ class CatalogDeletionDomain:
             return sum(1 for _ in islice(descendants, batch_size + 1)) <= batch_size
 
     def _list_messages(
-        self, intent_id: str, messages: Iterable[int], check: Callable[[], object]
+        self, intent_id: str, plan: DeletionPlan, check: Callable[[], object]
     ) -> None:
         """Save the messages of a large subtree before anything is removed.
 
-        From then on every saved state lists exactly the messages that are left. A
-        backup of it is complete, and an older version can finish the deletion.
+        One transaction, so every saved state has all of them or none: a backup of
+        it is complete, and an older version can finish the deletion. A million
+        messages with consecutive numbers fit about 2,000 rows.
         """
         session = self._session
 
-        def save(operation: str, *args: Any) -> None:
-            session.change("deletions", operation, *args)
-            session.bump()
-
-        # An interrupted attempt can have left some rows.
-        session.run(partial(save, "delete_many", {"intent_id": intent_id}))
-        count = 0
-        for rows in batched(
-            batch_rows(intent_id, messages), _MANIFEST_ROWS, strict=False
-        ):
-            check()
-            count += sum(len(row["message_ids"]) for row in rows)
-            session.run(partial(save, "insert_many", list(rows)))
-
-        def listed() -> None:
-            changes = (
-                {"$set": {"message_count": count}}
-                if count
-                else {"$unset": {"message_count": ""}}
-            )
-            result = session.change(
-                "deletions",
-                "update_one",
-                {"_id": intent_id, "message_count": 0},
-                changes,
-            )
-            if result.matched_count != 1:
+        def change() -> None:
+            row = self._requests().get(intent_id)
+            if row is None:
                 raise CorruptStoreError("Deletion intent changed during cleanup")
+            header = {"_id": intent_id} | row
+            if count := plan.message_count():
+                header["message_count"] = count
+            else:
+                del header["message_count"]
+            for rows in batched(
+                batch_rows(intent_id, plan.messages()), _MANIFEST_ROWS, strict=False
+            ):
+                check()
+                session.change("deletions", "insert_many", list(rows))
+            session.change("deletions", "insert_one", header)
             session.bump()
+            self._forget_requests([intent_id])
 
-        session.run(listed)
+        session.run(change)
 
     def _remove_batch(
         self,
@@ -588,7 +620,7 @@ class CatalogDeletionDomain:
         return chain_nodes
 
     def _deletion_messages(self, row: dict[str, Any]) -> list[int]:
-        if is_unlisted(row):
+        if is_request(row):
             return self.messages(row["root_id"])
         if "message_count" not in row:
             return row["message_ids"].copy()
@@ -602,7 +634,7 @@ class CatalogDeletionDomain:
         self, intent_id: str, *, return_messages: bool
     ) -> list[int]:
         def change() -> list[int]:
-            row = self._session.find_one("deletions", {"_id": intent_id})
+            row = self._unfinished(intent_id)
             if row is None:
                 raise NotFoundError("Deletion intent not found")
             messages = self._deletion_messages(row) if return_messages else []
@@ -610,26 +642,31 @@ class CatalogDeletionDomain:
                 self._deletion_chain(row)
                 files, _folders, size = self._tree.subtree_totals(row["root_id"])
                 self.remove_subtree(row["root_id"])
-                if "message_count" in row:
+                completed = {
+                    "state": "completed",
+                    "error": None,
+                    "message_ids": [],
+                    "pending_message_ids": [],
+                    "expire_at": datetime.now(UTC) + RECORD_RETENTION,
+                }
+                if is_request(row):
+                    record = {"_id": intent_id} | row | completed
+                    del record["message_count"]
+                    self._session.change("deletions", "insert_one", record)
+                else:
+                    if "message_count" in row:
+                        self._session.change(
+                            "deletions", "delete_many", {"intent_id": intent_id}
+                        )
                     self._session.change(
-                        "deletions", "delete_many", {"intent_id": intent_id}
+                        "deletions",
+                        "update_one",
+                        {"_id": intent_id},
+                        {"$set": completed, "$unset": {"message_count": ""}},
                     )
-                self._session.change(
-                    "deletions",
-                    "update_one",
-                    {"_id": intent_id},
-                    {
-                        "$set": {
-                            "state": "completed",
-                            "error": None,
-                            "message_ids": [],
-                            "pending_message_ids": [],
-                            "expire_at": datetime.now(UTC) + RECORD_RETENTION,
-                        },
-                        "$unset": {"message_count": ""},
-                    },
-                )
                 self._session.bump(trashed_files=-files, trashed_bytes=-size)
+                if is_request(row):
+                    self._forget_requests([intent_id])
             return messages
 
         return self._session.run(change)

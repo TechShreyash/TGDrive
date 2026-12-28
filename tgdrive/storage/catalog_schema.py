@@ -254,6 +254,24 @@ def repair_totals(backend: MongoBackend) -> None:
     )
 
 
+def drop_stale_requests(backend: MongoBackend, metadata: dict[str, Any]) -> None:
+    """Keep items whose deletion had not begun when an older version took over.
+
+    For that version they were ordinary items in Trash. Once it has changed anything
+    they can be in use again, so they must not disappear.
+    """
+    if not metadata.get("deletion_requests") or (
+        metadata.get("deletion_requests_revision") == metadata["revision"]
+    ):
+        return
+    backend.write(
+        backend.db.catalog,
+        "update_one",
+        {"_id": "catalog"},
+        {"$unset": {"deletion_requests": "", "deletion_requests_revision": ""}},
+    )
+
+
 def _expiring(field: str = "expire_at") -> IndexModel:
     return IndexModel(field, expireAfterSeconds=0)
 

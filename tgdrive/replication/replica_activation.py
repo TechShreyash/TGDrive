@@ -53,8 +53,9 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
+from tgdrive.storage.deletion_batches import continued_deletions
 from tgdrive.storage.mongo import DatabaseUnavailable
-from tgdrive.storage.portable_catalog import PortableCatalog
+from tgdrive.storage.portable_catalog import COUNTER_FIELDS, PortableCatalog
 from tgdrive.storage.store import ROOT_ID, SCHEMA_VERSION
 
 logger = logging.getLogger(__name__)
@@ -135,6 +136,18 @@ def _raw(value):
 
 def _digest(value):
     return hashlib.sha256(_raw(value)).hexdigest()
+
+
+def _catalog_digest(metadata):
+    """Differs once anything but the totals changed.
+
+    A background count can still add to them after a very large change. It leaves
+    ``totals_pending`` behind, so the digest is the same before and after it.
+    """
+    if "totals_pending" in metadata:
+        totals = {"totals_pending", *COUNTER_FIELDS}
+        metadata = {k: v for k, v in metadata.items() if k not in totals}
+    return _digest(metadata)
 
 
 def _sync(directory):
@@ -480,7 +493,7 @@ def _mongo_state(backend):
             "drive_id": metadata.get("drive_id"),
             "revision": metadata.get("revision"),
             "channel": metadata.get("storage_channel_id"),
-            "digest": _digest(metadata),
+            "digest": _catalog_digest(metadata),
             "empty": _mongo_empty(backend, session),
         }
 
@@ -834,7 +847,7 @@ def _check_unchanged(backend, value, before, session):
             "drive_id": before.get("drive_id"),
             "revision": before.get("revision"),
             "channel": before.get("storage_channel_id"),
-            "digest": _digest(before),
+            "digest": _catalog_digest(before),
             "empty": _mongo_empty(backend, session),
         }
     if current != value["expected"]:
@@ -924,6 +937,10 @@ def _apply_mongo(settings, value, backend):
         _staged_nodes(staged, candidate["catalog"]["storage_channel_id"]),
     )
     settings_rows = _restored_settings(settings, value, rows("settings"))
+    with closing(staged.records("deletions")) as pending:
+        deletions = continued_deletions(
+            staged.catalog, pending, candidate["catalog"]["storage_channel_id"]
+        )
 
     def switch(session):
         backend.fence(session)
@@ -940,6 +957,7 @@ def _apply_mongo(settings, value, backend):
             "generation": (before or {}).get("generation", 0) + 1,
             "replica_activation_id": value["id"],
             **staged.counters,
+            **deletions,
         }
         begin_switch(backend, value["id"], settings_rows, metadata, loaded, session)
 

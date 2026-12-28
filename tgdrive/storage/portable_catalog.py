@@ -14,11 +14,7 @@ from tgdrive.core.errors import (
     ValidationError,
 )
 from tgdrive.storage import store as _store_mod
-from tgdrive.storage.deletion_batches import (
-    batched_count,
-    is_unlisted,
-    validate_batch,
-)
+from tgdrive.storage.deletion_batches import batched_count, validate_batch
 from tgdrive.storage.store import (
     ROOT_ID,
     SCHEMA_VERSION,
@@ -241,12 +237,7 @@ class PortableCatalog:
     def portable_deletions(cls, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         headers: dict[str, dict[str, Any]] = {}
         batches: dict[str, list[dict[str, Any]]] = {}
-        # Nothing of these is removed or completely listed yet, so a copy of the
-        # catalog holds the whole item in Trash instead.
-        unlisted = {row["_id"] for row in rows if is_unlisted(row)}
         for row in rows:
-            if row.get("intent_id", row["_id"]) in unlisted:
-                continue
             if "intent_id" in row:
                 batch = validate_batch(row)
                 batches.setdefault(batch["intent_id"], []).append(batch)

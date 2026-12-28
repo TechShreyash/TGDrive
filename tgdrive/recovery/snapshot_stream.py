@@ -9,7 +9,7 @@ import secrets
 import stat
 import tempfile
 import zlib
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -33,7 +33,7 @@ from tgdrive.storage.capacity import (
     probe_for_directory,
     require_headroom,
 )
-from tgdrive.storage.deletion_batches import listed_deletions
+from tgdrive.storage.deletion_batches import continued_deletions
 
 IO_CHUNK_BYTES = 64 * 1024
 # MongoDB keeps one consistent view for about five minutes. Reading many rows per
@@ -131,7 +131,6 @@ def _capture(backend, stream, settings, max_records, max_database_bytes):
     stream.json(datetime.now(UTC).isoformat(timespec="seconds"))
     stream.write(b',"complete":true,"database":{')
     with backend.client.start_session(snapshot=True) as session:
-        filters = {"deletions": listed_deletions(backend.db, session)}
         for index, name in enumerate(COLLECTIONS):
             if index:
                 stream.write(b",")
@@ -140,7 +139,7 @@ def _capture(backend, stream, settings, max_records, max_database_bytes):
             if name != "sessions":
                 cursor = (
                     backend.db[name]
-                    .find(filters.get(name, {}), session=session)
+                    .find({}, session=session)
                     .batch_size(CURSOR_BATCH_RECORDS)
                 )
                 try:
@@ -412,7 +411,10 @@ def write_staged_json(
                     rows = ()
                 for row in rows:
                     if name == "catalog" and rebased:
-                        row["storage_channel_id"] = target_channel or node_channel
+                        channel = target_channel or node_channel
+                        with closing(staged.records("deletions")) as pending:
+                            row |= continued_deletions(row, pending, channel)
+                        row["storage_channel_id"] = channel
                         row["backed_up_revision"] = row["revision"]
                         row.pop("replica_activation_id", None)
                     if name == "nodes" and mapping is not None:

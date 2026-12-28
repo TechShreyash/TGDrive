@@ -417,6 +417,8 @@ class CatalogSession:
         increments = {"revision": revisions, "backed_up_revision": revisions}
         if change.metadata is None:
             increments["generation"] = 1  # Once per committing transaction.
+        if (change.metadata or self._metadata).get("deletion_requests"):
+            increments["deletion_requests_revision"] = revisions
         increments.update({name: value for name, value in counters.items() if value})
         return increments
 
@@ -440,7 +442,36 @@ class CatalogSession:
         if change.metadata is None:
             raise CorruptStoreError("MongoDB catalog metadata is missing")
 
+    def change_requests(self, update: dict[str, Any]) -> None:
+        """Change ``deletion_requests`` in this transaction, after its ``bump``.
+
+        The revision beside them stays equal to the catalog's. If it differs, an
+        older version, which does not know the requests, has changed something.
+        """
+        change = self._pending
+        assert change is not None and change.metadata is not None
+        change.note("deletions", None, listed=True)
+        stamp = {"deletion_requests_revision": change.metadata["revision"]}
+        change.metadata = self.db.catalog.find_one_and_update(
+            {"_id": "catalog"},
+            update | {"$set": update.get("$set", {}) | stamp},
+            session=self.session,
+            return_document=True,
+        )
+
     # --------------------------------------------------------------- reads
+
+    @property
+    def deletion_requests(self) -> dict[str, dict[str, Any]]:
+        """Accepted deletions whose messages are not listed yet, by their ID."""
+        change = self._pending
+        metadata = (
+            self.current_metadata()
+            if change is None
+            # Nobody else can have changed the catalog document.
+            else change.metadata or self._metadata
+        )
+        return metadata.get("deletion_requests") or {}
 
     def current_metadata(self) -> dict[str, Any]:
         metadata = (

@@ -102,7 +102,7 @@ def test_a_large_folder_changes_at_once_and_the_totals_follow(store, monkeypatch
     store._totals.recount()
     assert store.statistics() == recount_totals(store.backend)
     assert store.statistics()["trashed_files"] == 7
-    assert "totals_pending" not in store.db.catalog.rows[0]
+    assert not pending(store)
     assert store.revision == revision + 1  # The items are the same as before.
 
     store.set_trashed(outer, False)
@@ -382,9 +382,10 @@ def test_a_deletion_killed_at_any_step_stays_hidden_and_goes_on(store, saved):
         assert after.statistics() == recount_totals(cast(MongoBackend, backend))
         assert after.export()["deletions"][0]["state"] == "completed"
         after.close()
-    assert stops > 10
-    # Not listed yet, listed and whole, and partly removed were all tried.
-    assert seen == {(True, False), (True, True), (False, True)}
+    assert stops >= 5
+    # Listed and whole, and partly removed were both tried. The first change saves
+    # the whole list, so only a kill before its commit finds nothing listed.
+    assert seen == {(True, True), (False, True)} | (set() if saved else {(True, False)})
 
 
 @pytest.mark.usefixtures("small_steps")

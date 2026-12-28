@@ -99,7 +99,9 @@ class CatalogTotals:
                 "catalog",
                 "update_one",
                 {"_id": "catalog"},
-                {"$unset": {"totals_pending": ""}},
+                # The field stays: a prepared restore must notice that only the
+                # totals changed.
+                {"$set": {"totals_pending": 0}},
             )
             # No item changed, so there is no new revision to back up or show.
             self._session.bump(revisions=0, **missing)

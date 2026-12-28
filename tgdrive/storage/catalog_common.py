@@ -476,7 +476,9 @@ class CatalogGraph:
             known = cache.deletions(version=self._state())
             if known is not None:
                 return known
-        states = {
+        # Requests first: one that is listed meanwhile is then found twice.
+        requests = self._session.deletion_requests.values()
+        states = {row["root_id"]: row["state"] for row in requests} | {
             row["root_id"]: row["state"]
             for row in self._session.find(
                 "deletions",

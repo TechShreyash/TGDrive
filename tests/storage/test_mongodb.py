@@ -2375,7 +2375,7 @@ def test_large_folder_totals_follow_while_other_changes_go_on(
         for work in [workers.submit(toggle), workers.submit(add)]:
             work.result(60)
     deadline = time.monotonic() + 30
-    while "totals_pending" in backend.db.catalog.find_one({"_id": "catalog"}):
+    while backend.db.catalog.find_one({"_id": "catalog"})["totals_pending"]:
         assert time.monotonic() < deadline
         time.sleep(0.05)
     assert store.statistics() == recount_totals(backend)
@@ -2386,7 +2386,6 @@ def test_a_large_deletion_is_hidden_at_once_and_valid_at_every_step(
     store, backend, monkeypatch
 ):
     from tgdrive.storage import catalog_common, catalog_deletions, deletion_batches
-    from tgdrive.storage.deletion_batches import listed_deletions
 
     monkeypatch.setattr(catalog_common, "BATCH_SIZE", 10)
     monkeypatch.setattr(catalog_deletions, "LISTED_AT_ONCE", 5)
@@ -2410,10 +2409,11 @@ def test_a_large_deletion_is_hidden_at_once_and_valid_at_every_step(
         with pytest.raises(ValidationError, match="pending permanent deletion"):
             store.set_trashed(large, False)
         listed = {
-            row.get("intent_id", row["_id"])
-            for row in backend.db.deletions.find(listed_deletions(backend.db, None))
+            row.get("intent_id", row["_id"]) for row in backend.db.deletions.find({})
         }
         states.append((removed, intent["id"] in listed))
+        waiting = backend.db.catalog.find_one({"_id": "catalog"})["deletion_requests"]
+        assert (intent["id"] in waiting) != (intent["id"] in listed)
         # Checks the listed messages against the items that are left.
         exported = {row["id"] for row in store.export()["deletions"]}
         assert exported == listed and other["id"] in listed

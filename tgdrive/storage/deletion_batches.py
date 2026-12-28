@@ -1,9 +1,10 @@
 """Bounded companion rows for large deletion intents."""
 
 import json
+import secrets
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import closing, contextmanager
 from itertools import groupby
 from pathlib import Path
@@ -69,6 +70,10 @@ class DeletionPlan:
             ((message,) for message in messages),
         )
         self.items += 1
+
+    def message_count(self) -> int:
+        [(count,)] = self._database.execute("SELECT count(*) FROM refs")
+        return count
 
     def messages(self):
         """Every message in the subtree, in order."""
@@ -138,22 +143,23 @@ def batch_id(intent_id, bucket):
 def batch_rows(intent_id, messages):
     """Companion rows for these messages, which must come in order."""
     for bucket, members in groupby(messages, lambda item: (item - 1) // BUCKET_SIZE):
-        listed = list(members)
         yield {
             "_id": batch_id(intent_id, bucket),
             "intent_id": intent_id,
             "bucket": bucket,
-            "message_ids": listed,
-            "pending_message_ids": listed.copy(),
+            "message_ids": list(members),
+            # Nothing waits for a confirmation; the messages stay in Telegram.
+            "pending_message_ids": [],
         }
 
 
-def is_unlisted(header: dict[str, Any]) -> bool:
-    """Accepted at once; its job still has to list the messages.
+def is_request(intent: dict[str, Any]) -> bool:
+    """Accepted, but its messages are not listed yet and nothing is removed.
 
-    Nothing is removed before that, so the item is still whole.
+    It is kept in the catalog document. Backups and older versions do not see it
+    there; for them the whole item is still in Trash.
     """
-    return header.get("message_count") == 0
+    return intent.get("message_count") == 0
 
 
 def validate_batch(row):
@@ -196,16 +202,35 @@ def batched_count(header):
     return count
 
 
-def listed_deletions(db, session) -> dict[str, Any]:
-    """A query for the deletions that a backup can hold.
+def continued_deletions(
+    catalog: dict[str, Any], deletions: Iterable[dict[str, Any]], channel_id: int
+) -> dict[str, Any]:
+    """Catalog fields with which a restored drive finishes a backup's deletions.
 
-    One whose messages are not all listed yet has removed nothing. The backup then
-    holds its whole item in Trash, like a backup from just before the deletion.
+    A restore keeps no deletion records, because its channel can number the
+    messages differently. A request needs none. Without it, a folder that was only
+    partly removed when the backup was made would be an ordinary item in Trash.
     """
-    unlisted = [
-        row["_id"]
-        for row in db.deletions.find({"message_count": 0}, {"_id": 1}, session=session)
-    ]
-    if not unlisted:
-        return {}
-    return {"_id": {"$nin": unlisted}, "intent_id": {"$nin": unlisted}}
+    waiting = catalog.get("deletion_requests") or {}
+    if catalog.get("deletion_requests_revision") != catalog["revision"]:
+        waiting = {}
+    requests = {}
+    for row in (*waiting.values(), *deletions):
+        if row.get("state") != "pending":
+            continue
+        # The restored history can still hold a job with the old ID.
+        identity = secrets.token_urlsafe(16)
+        requests[identity] = {
+            key: row[key] for key in ("root_id", "path", "created_at", "error")
+        } | {
+            "id": identity,
+            "channel_id": channel_id,
+            "state": "pending",
+            "message_ids": [],
+            "pending_message_ids": [],
+            "message_count": 0,
+        }
+    return {
+        "deletion_requests": requests,
+        "deletion_requests_revision": catalog["revision"],
+    }
