@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import secrets
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import nullcontext, suppress
@@ -20,7 +21,12 @@ import aiofiles
 from fastapi import UploadFile
 
 from tgdrive.core import sizing
-from tgdrive.core.concurrency import ResizableSemaphore, journalled, owned_worker
+from tgdrive.core.concurrency import (
+    ResizableSemaphore,
+    await_owned,
+    journalled,
+    owned_worker,
+)
 from tgdrive.core.config import Settings
 from tgdrive.core.errors import (
     DriveError,
@@ -94,6 +100,10 @@ class TransferEmptyFile(TransferError):
 
 class TransferCancelled(TransferError):
     pass
+
+
+class DeletionStopped(Exception):
+    """TGDrive is stopping while a large folder is being removed."""
 
 
 class BackupPending(ValueError):
@@ -188,6 +198,7 @@ class TransferManager:
         self._torrent_slots = ResizableSemaphore(slots)
         self._archive_slots = ResizableSemaphore(sizing.archive_slots(settings))
         self._hash_slots = ResizableSemaphore(sizing.current().checksums)
+        self._large_deletion = asyncio.Lock()
         self._pending_staging: dict[str, int] = {}
         # When remaining_staging must measure again, and what it last measured.
         self._staging_reading: tuple[float, int] | None = None
@@ -1310,8 +1321,10 @@ class TransferManager:
             await self._verify_lineage(record)
             record.context["deletion_cleanup_started"] = True
             await self.registry.update(record.id, phase="deleting")
-            options = {"return_messages": False} if "message_count" in intent else {}
-            await _worker(self.store.finish_deletion, intent["id"], **options)
+            # Large folders go one after another; the others hold no worker thread.
+            large = "message_count" in intent
+            async with self._large_deletion if large else nullcontext():
+                await self._remove_deleted(record, intent["id"])
         except Exception as exc:
             if (
                 intent is not None
@@ -1327,6 +1340,32 @@ class TransferManager:
                 await self.registry.update(record.id, phase="deletion_retry_pending")
             raise
         await self.registry.acknowledge_deletion(record.id)
+
+    async def _remove_deleted(self, record: TransferRecord, intent_id: str) -> None:
+        loop = asyncio.get_running_loop()
+        stopping = threading.Event()
+
+        def report(removed: int, items: int) -> None:
+            if stopping.is_set():
+                # What is left stays hidden, and the next start goes on with it.
+                raise DeletionStopped
+            progress = self.registry.update(
+                record.id, current=removed, total=items, save=False
+            )
+            asyncio.run_coroutine_threadsafe(progress, loop)
+
+        await await_owned(
+            asyncio.create_task(
+                asyncio.to_thread(
+                    self.store.finish_deletion,
+                    intent_id,
+                    return_messages=False,
+                    report=report,
+                )
+            ),
+            on_cancel=stopping.set,
+            cancel_on_exception=True,
+        )
 
     async def close(self) -> None:
         uploads = getattr(self, "uploads", None)
