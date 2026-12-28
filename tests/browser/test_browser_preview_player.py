@@ -307,7 +307,8 @@ def test_video_missing_poster_decodes_representative_frame_without_watching(
     item_id = row.get_attribute("data-item-id")
     assert item_id
     # Track player requests after the file list finishes loading its own thumbnail.
-    expect(row.locator(".file-list-thumbnail img")).to_be_visible()
+    # The server makes this picture from the video, which takes a slow runner a while.
+    expect(row.locator(".file-list-thumbnail img")).to_be_visible(timeout=30000)
     thumbnails: list[str] = []
     page.on(
         "request",

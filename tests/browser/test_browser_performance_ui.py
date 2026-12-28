@@ -1123,7 +1123,13 @@ def test_performance_explains_unverified_headroom_and_background_waits(server, d
                 "headroom_bytes": headroom * 1024**3,
             },
         }
-    snapshot["server"]["disk"]["capacity"] = storage["data"]
+    # A server that has just started may not have read its disk yet.
+    snapshot["server"]["disk"].update(
+        available=True,
+        free_bytes=80 * 1024**3,
+        total_bytes=100 * 1024**3,
+        capacity=storage["data"],
+    )
     snapshot["management_stats"]["disk_capacity"] = storage["cache"]
     snapshot["database"] = None
     snapshot["tuning"]["background"] = {"active": 1, "limit": 1, "waiting": 2}
