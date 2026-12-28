@@ -197,9 +197,11 @@ class EventWatch:
         if not failing:
             self._since.pop(key, None)
             self._reported.discard(key)
-        elif now - self._since.setdefault(key, now) >= BACKUP_FAILING_SECONDS:
-            if key not in self._reported:
-                self._reported.add(key)
-                # Later backups get their own event, after this one.
-                self._backup_run += 1
-                self._logs.record_system(SystemOperation.BACKUP_AUTOMATIC, "Failed")
+        elif (
+            now - self._since.setdefault(key, now) >= BACKUP_FAILING_SECONDS
+            and key not in self._reported
+        ):
+            self._reported.add(key)
+            # Later backups get their own event, after this one.
+            self._backup_run += 1
+            self._logs.record_system(SystemOperation.BACKUP_AUTOMATIC, "Failed")
