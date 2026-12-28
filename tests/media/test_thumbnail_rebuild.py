@@ -840,10 +840,13 @@ async def test_mode_selection_missing_or_failed_vs_force(rebuild, monkeypatch):
     await manager.start(mode="missing_or_failed")
     assert manager.task is not None
     await manager.task
-    assert seen == [
-        (missing_thumb_video["id"], "missing_or_failed", True, False, False),
-        (older_shape_video["id"], "missing_or_failed", False, False, True),
-    ]
+    # The rebuild goes by file ID, and those are random.
+    assert sorted(seen) == sorted(
+        [
+            (missing_thumb_video["id"], "missing_or_failed", True, False, False),
+            (older_shape_video["id"], "missing_or_failed", False, False, True),
+        ]
+    )
     assert manager.state["skipped"] == 1
 
     seen.clear()
