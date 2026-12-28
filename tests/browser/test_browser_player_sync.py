@@ -60,7 +60,7 @@ def range_server(payload: bytes):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def log_message(self, *_):
+        def log_message(self, format, *args):
             pass
 
         def do_GET(self):
@@ -86,9 +86,12 @@ def range_server(payload: bytes):
 
         do_HEAD = do_GET
 
-    media = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class Server(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            """A seek closes its old connection, which is not a failure."""
+
+    media = Server(("127.0.0.1", 0), Handler)
     media.daemon_threads = True
-    media.handle_error = lambda *_: None  # A seek closes its old connection.
     threading.Thread(target=media.serve_forever, daemon=True).start()
     try:
         yield f"http://127.0.0.1:{media.server_address[1]}/media"
