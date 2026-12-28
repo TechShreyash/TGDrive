@@ -8,6 +8,7 @@ import {
     thumbnailUrl,
     viewportPriority,
 } from "./thumbnails";
+import { opensInPlayer } from "../previews/video/videoFormats";
 import {
     formatVideoTime,
     type VideoPosition,
@@ -110,7 +111,7 @@ export default function FileThumbnail({
             ? progress.position_seconds / progress.duration_seconds
             : 0;
     const position =
-        fileKind(item.name) === "video" && fraction > 0 && fraction <= 1
+        opensInPlayer(item.name) && fraction > 0 && fraction <= 1
             ? progress
             : undefined;
     return (

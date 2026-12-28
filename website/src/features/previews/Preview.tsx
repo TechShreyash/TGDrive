@@ -4,8 +4,10 @@ import {
     watchFileRequestStatus,
     type FileRequestStatus,
 } from "./fileRequestStatus";
+import AudioArtwork from "./AudioArtwork";
 import AdvancedVideo from "./video/AdvancedVideo";
 import type { ReaderProgressMode } from "./ReaderProgress";
+import { opensInPlayer } from "./video/videoFormats";
 import { browserPlayerUrl, videoPosterUrl } from "./video/videoPoster";
 import { videoStoryboardUrl } from "./video/videoStoryboard";
 import "./Preview.css";
@@ -96,26 +98,7 @@ export function nativePreviewKind(
         ].includes(extension)
     )
         return "image";
-    if (
-        [
-            "mp4",
-            "mkv",
-            "webm",
-            "mov",
-            "ogv",
-            "m4v",
-            "avi",
-            "mpeg",
-            "mpg",
-            "3gp",
-            "m2ts",
-            "flv",
-            "wmv",
-            "asf",
-            "vob",
-        ].includes(extension)
-    )
-        return "video";
+    if (opensInPlayer(name)) return "video";
     if (
         ["mp3", "wav", "ogg", "flac", "m4a", "aac", "opus", "weba"].includes(
             extension,
@@ -983,7 +966,7 @@ export default function Preview({
                                     />
                                 ) : kind === "audio" ? (
                                     <div className="audio-card">
-                                        <FileIcon name={item.name} />
+                                        <AudioArtwork item={item} auth={auth} />
                                         <div
                                             className="audio-card-heading"
                                             aria-hidden="true"

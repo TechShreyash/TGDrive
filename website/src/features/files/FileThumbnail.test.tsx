@@ -2,6 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import FileThumbnail, { thumbnailFit } from "./FileThumbnail";
+import { nativePreviewKind } from "../previews/Preview";
+import { PLAYER_VIDEO_FORMATS } from "../previews/video/videoFormats";
 import type { DriveItem } from "../../shared/types";
 
 const item = {
@@ -80,6 +82,36 @@ describe("saved-position thumbnails", () => {
         );
         expect(html).not.toContain("file-playback-progress");
         expect(html).not.toContain("<meter");
+    });
+});
+
+describe("video formats of the player", () => {
+    const shown = (name: string) =>
+        renderToStaticMarkup(
+            createElement(FileThumbnail, {
+                item: { ...item, name },
+                auth: "",
+                progress: {
+                    position_seconds: 90,
+                    duration_seconds: 120,
+                    updated_at: 100,
+                },
+            }),
+        ).includes("file-playback-progress");
+
+    it("show watch progress for every format that opens in the player", () => {
+        for (const format of PLAYER_VIDEO_FORMATS) {
+            expect(nativePreviewKind("film." + format)).toBe("video");
+            expect([format, shown("film." + format)]).toEqual([format, true]);
+            expect(shown("FILM." + format.toUpperCase())).toBe(true);
+        }
+    });
+
+    it("leave every other file without progress", () => {
+        for (const name of ["a.ts", "a.mp3", "a.png", "a.pdf", "mp4x", "a"]) {
+            expect(nativePreviewKind(name)).not.toBe("video");
+            expect(shown(name)).toBe(false);
+        }
     });
 });
 

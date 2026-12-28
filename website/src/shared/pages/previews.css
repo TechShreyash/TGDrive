@@ -1163,7 +1163,7 @@
 }
 .audio-card {
     display: grid;
-    grid-template-columns: 56px minmax(0, 1fr);
+    grid-template-columns: 72px minmax(0, 1fr);
     align-items: center;
     gap: 20px 14px;
     width: min(480px, 100%);
@@ -1173,9 +1173,15 @@
     background: var(--surface-raised);
     box-shadow: var(--panel-shadow);
 }
+.audio-card-artwork {
+    width: 72px;
+    height: 72px;
+    border-radius: 12px;
+    object-fit: cover;
+}
 .audio-card > .file-icon {
-    width: 56px;
-    height: 56px;
+    width: 72px;
+    height: 72px;
     border-radius: 12px;
     background: color-mix(in srgb, var(--kind, var(--muted)) 14%, transparent);
     color: var(--kind, var(--muted));

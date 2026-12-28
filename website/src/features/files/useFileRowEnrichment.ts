@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { fileKind } from "../../shared/components";
 import type { DriveItem } from "../../shared/types";
 import { shareExpired } from "../shares/shareLinks";
 import type { ReaderProgressMode } from "../previews/ReaderProgress";
+import { opensInPlayer } from "../previews/video/videoFormats";
 import {
     loadServerVideoPositions,
     readLocalVideoPositions,
@@ -56,8 +56,7 @@ export function useFileRowEnrichment({
             : visibleItems
                   .filter(
                       (item) =>
-                          item.type === "file" &&
-                          fileKind(item.name) === "video",
+                          item.type === "file" && opensInPlayer(item.name),
                   )
                   .map((item) => item.id)
                   .join("\n");

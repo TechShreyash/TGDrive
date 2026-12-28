@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import time
 from pathlib import Path
 from typing import Any
@@ -257,6 +258,90 @@ def test_image_and_audio_previews_fill_window(
             expect(content).to_have_attribute("controls", "")
         page.keyboard.press("Escape")
         expect(page.locator("dialog.file-preview")).to_have_count(0)
+
+
+ONE_PIXEL_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAA"
+    "AABJRU5ErkJggg=="
+)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_audio_shows_its_stored_artwork_or_its_icon(
+    server: Server, desktop: tuple[Any, Any], stored: bool
+) -> None:
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).dblclick()
+    row = page.get_by_role("button", name="sample.wav", exact=True)
+    expect(row).to_be_visible()
+    page.route(
+        "**/api/v1/thumbnail?*",
+        lambda route: (
+            route.fulfill(content_type="image/png", body=ONE_PIXEL_PNG)
+            if stored
+            else route.fulfill(status=204)
+        ),
+    )
+    with page.expect_response("**/api/v1/thumbnail?*"):
+        row.press("Enter")
+    card = preview_dialog(page).locator(".audio-card")
+    shown = card.locator(".audio-card-artwork" if stored else ".file-icon")
+    expect(shown).to_be_visible()
+    expect(card.locator(".audio-card-artwork, .file-icon")).to_have_count(1)
+    assert shown.bounding_box()["width"] == 72
+    page.screenshot(path=ARTIFACTS / f"audio-artwork-{stored}.png")
+
+
+MARKDOWN_SAMPLE = """# Formats
+
+| Format | Video codec | Audio codec | Where it was checked by hand |
+|:--|:-:|--:|---|
+| MKV | HEVC | E-AC-3 | A phone, a laptop and a television with a long name |
+| MP4 | ~~MPEG-4~~ H.264 | `AAC` | [Everywhere](https://example.test) |
+
+- [x] Tables
+- [ ] Pictures
+"""
+
+
+@pytest.mark.parametrize("size", [(1536, 695), (390, 844)])
+def test_markdown_shows_tables_and_task_lists_without_widening_the_page(
+    server: Server, desktop: tuple[Any, Any], size: tuple[int, int]
+) -> None:
+    _, page = desktop
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    requests: list[str] = []
+    page.on("request", lambda request: requests.append(request.url))
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).press("Enter")
+
+    def answer(route: Any) -> None:
+        response = route.fetch()
+        route.fulfill(
+            response=response, json={**response.json(), "text": MARKDOWN_SAMPLE}
+        )
+
+    server.control("/document-samples", method="POST")
+    page.reload()
+    page.route("**/api/v1/preview?*", answer)
+    page.get_by_role("button", name="Read me.md", exact=True).press("Enter")
+    dialog = preview_dialog(page)
+    table = dialog.get_by_role("region", name="Table", exact=True)
+    expect(table.get_by_role("columnheader")).to_have_count(4)
+    expect(table.get_by_role("cell", name="MPEG-4 H.264")).to_be_visible()
+    expect(table.locator("del")).to_have_text("MPEG-4")
+    expect(dialog.get_by_role("checkbox", name="Done")).to_be_checked()
+    expect(dialog.get_by_role("checkbox", name="To do")).to_be_disabled()
+    expect(dialog.locator(".markdown-preview a")).to_have_count(0)
+    metrics = table.evaluate("node => [node.scrollWidth, node.clientWidth]")
+    if size[0] == 390:
+        assert metrics[0] > metrics[1]
+        table.focus()
+        expect(table).to_be_focused()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert not [url for url in requests if "example.test" in url]
+    page.screenshot(path=ARTIFACTS / f"markdown-table-{size[0]}.png")
 
 
 def test_unsupported_details_are_compact_explicit_and_shared_readonly(
