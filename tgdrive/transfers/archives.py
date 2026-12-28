@@ -1233,6 +1233,7 @@ async def _upload_extracted(manager, record, directory):
         WorkspaceChildRunner,
         WorkspaceChildSpec,
         WorkspaceFile,
+        frees_staging,
     )
 
     files = context["archive_plan"]["files"]
@@ -1278,17 +1279,13 @@ async def _upload_extracted(manager, record, directory):
                 "and start again."
             )
 
-    async def on_complete(spec, _child) -> None:
-        context["staging_written"] = max(0, context["staging_written"] - spec.size)
-        context["staging_size"] = max(0, context["staging_size"] - spec.size)
-
     specs = [
         WorkspaceChildSpec(
             index=index,
             size=file["size"],
             resolve_child=partial(children.get, index),
             before_start=before_start,
-            on_complete=on_complete,
+            on_complete=frees_staging(context),
             missing_error=(
                 "An extracted file could not be uploaded. Retry the extraction."
             ),

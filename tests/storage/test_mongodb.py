@@ -1892,7 +1892,7 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
 
     manager = open_manager(deletion_store)
     reason = "The storage channel is unavailable. Check Connections and retry."
-    manager._verify_lineage = AsyncMock(side_effect=SettingsProblem(reason))
+    manager._ensure_catalog = AsyncMock(side_effect=SettingsProblem(reason))
     completed_batches = 0
     try:
         job = await manager.start_deletion(target)
@@ -1907,7 +1907,7 @@ async def test_deletion_resumes_after_committed_catalog_cleanup(
         assert set(store.list_trash()) == {target.rsplit("/", 1)[-1]}
         assert not telegram.deleted
 
-        manager._verify_lineage = AsyncMock()
+        manager._ensure_catalog = AsyncMock()
         remove_nodes = deletion_store._deletions.remove_nodes
         finish_deletion = deletion_store.finish_deletion
 

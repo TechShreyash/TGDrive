@@ -368,6 +368,7 @@ async def run_torrent_pipeline(
             WorkspaceChildRunner,
             WorkspaceChildSpec,
             WorkspaceFile,
+            frees_staging,
         )
 
         completed = context.setdefault("torrent_completed", [])
@@ -402,6 +403,7 @@ async def run_torrent_pipeline(
                 index=index,
                 size=file["size"],
                 resolve_child=partial(children.get, index),
+                on_complete=frees_staging(context),
                 missing_error="A torrent file could not be uploaded",
             )
             for index, file in files.items()

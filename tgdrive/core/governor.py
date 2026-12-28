@@ -222,6 +222,22 @@ class Governor:
         self.measurements: dict = {}
         self._task: asyncio.Task | None = None
         self._trimmer = HeapTrimmer()
+        self._logged: dict[str, int] = {}
+
+    def _notable(self, values: dict[str, int]) -> list[str]:
+        """The values to write to the log. Free disk space changes all the time, so
+        a budget is written only after it moved by a tenth."""
+        notable = []
+        for key, value in sorted(values.items()):
+            last = self._logged.get(key)
+            if last is not None and key in BYTES:
+                changed = abs(value - last) * 10 >= max(last, 1)
+            else:
+                changed = value != last
+            if changed:
+                self._logged[key] = value
+                notable.append(key)
+        return notable
 
     def _service(self):
         from tgdrive.settings.performance_preferences import get_performance_settings
@@ -288,7 +304,8 @@ class Governor:
                     for k in CONCURRENCY + BYTES
                 },
             }
-            before = previous["values"]
+            if not self._logged:
+                self._logged = dict(previous["values"])
             policy = {
                 key: getattr(service.value, key, None)
                 for key in (*RESOURCE_LIMITS.values(), "protected_free_bytes")
@@ -296,7 +313,7 @@ class Governor:
             service.automatic_limits = automatic_limits(measurements)
             report = decide(measurements, previous, policy)
             values = dict(report["values"])
-            changed = sorted(k for k, v in values.items() if before.get(k) != v)
+            notable = self._notable(values)
             uploads = values.pop("telegram_uploads_per_bot")
             if getattr(service, "outgrown", False) or any(
                 getattr(self.settings, k, None) != v
@@ -320,10 +337,10 @@ class Governor:
             if callable(update):
                 update(measurements)
             self.state, self.measurements = report, measurements
-            if changed:
+            if notable:
                 # Summarize disk/memory budgets and concurrency changes.
                 parts = []
-                for k in changed:
+                for k in notable:
                     reason = str(report["reasons"].get(k, ""))
                     if k in BYTES and "(" in reason:
                         # Keep the measured amount, without the tooltip formula.

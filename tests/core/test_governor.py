@@ -395,3 +395,16 @@ async def test_a_changed_container_limit_is_applied_without_a_restart(monkeypatc
     count = len(applied)
     await item.tick()
     assert len(applied) == count + 1
+
+
+def test_a_slowly_filling_disk_does_not_fill_the_log():
+    governor = Governor(SimpleNamespace(), SimpleNamespace())
+    governor._logged = {"cache_disk_bytes": 100 * GIB, "background_active_limit": 2}
+    values = {"cache_disk_bytes": 100 * GIB, "background_active_limit": 2}
+    written = []
+    for left in range(99, 79, -1):
+        values["cache_disk_bytes"] = left * GIB
+        written += governor._notable(values)
+    assert written == ["cache_disk_bytes"] * 2
+    values["background_active_limit"] = 3
+    assert governor._notable(values) == ["background_active_limit"]

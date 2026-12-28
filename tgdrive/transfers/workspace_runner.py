@@ -48,6 +48,18 @@ class WorkspaceChildSpec:
     missing_error: str = "A workspace file could not be uploaded"
 
 
+def frees_staging(
+    context: dict[str, Any],
+) -> Callable[[WorkspaceChildSpec, TransferRecord], Awaitable[None]]:
+    """Give back the disk space of each uploaded file, which is deleted by then."""
+
+    async def on_complete(spec: WorkspaceChildSpec, _child: TransferRecord) -> None:
+        for key in ("staging_written", "staging_size"):
+            context[key] = max(0, context.get(key, 0) - spec.size)
+
+    return on_complete
+
+
 @dataclass(frozen=True, slots=True)
 class WorkspaceFile:
     index: int
