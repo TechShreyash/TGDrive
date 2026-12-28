@@ -54,7 +54,7 @@ jobs:
                   version: ${{ env.UV_VERSION }}
             - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
-                  node-version: "24.23.0"
+                  node-version: "24.24.0"
             - name: Audit the Python packages in the image
               run: |
                   uv export --frozen --no-dev --no-emit-project --quiet -o "$RUNNER_TEMP/requirements.txt"
