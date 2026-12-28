@@ -111,7 +111,7 @@ To compare whole servers or versions, use the [benchmark suite](benchmarks/READM
    waiting/uploading or publishing. A full device bar still needs server confirmation.
 2. Open **Performance → Overview** while the
    problem is happening. Read **Transfer activity** and **Current waits**,
-   then use **Charts and history** for the server network and time ranges.
+   then use **History** for the server network and time ranges.
    Use **Accounts** for queues and cooldowns. Compare the same interval. Missing
    samples are not zero activity.
 3. Open the same file again. A slow first access followed by a fast cached repeat
@@ -159,21 +159,22 @@ traffic or link capacity.
 **Transfer activity** shows whether any work needs attention and links to
 **Transfers**. **Current waits** groups observed waits by source. Use **View
 Accounts** for Telegram queues, **Transfer limits** for waits at a configured
-speed limit, and **Server resources** for read buffer waits. Active, collecting,
-and unavailable readings appear separately from a reading with no observed waits.
+speed limit, **Server resources** for read buffer waits, and **View Transfers** for
+background jobs that wait for a turn. Active, collecting, and unavailable readings
+appear separately from a reading with no observed waits.
 
 **Accounts** shows account availability, active requests, queues and cooldowns.
 **Server resources** shows host disk, RAM, cache, and temporary upload storage.
 Temporary upload storage shows the staging budget and sampled reservations.
 Live readings update every five seconds while Performance is visible. Expired
 live values show **Unavailable**, including while a refresh is pending. You can
-inspect timestamped chart history when live readings are delayed or unavailable. Upload space updates while Server
-resources is open. Returning to the page requests a fresh reading.
+inspect timestamped chart history when live readings are delayed or unavailable.
+Returning to the page requests a fresh reading.
 **TGDrive library**, above the Overview charts, shows file and folder counts,
 the stored size in Telegram, and Trash totals. The catalog inventory has its
 own sample. Open Trash to review deleted items.
-**Tuning** shows applied rules, links to the relevant settings, and
-**All-time totals** when recorded history is available.
+**All-time totals** appear below the charts when recorded history is available.
+**Tuning** shows applied rules and links to the relevant settings.
 Hover or tap a chart to inspect a sample. With keyboard focus on a chart, use Left or Right to step between samples, Home or End to jump and Escape to clear. Rolling history updates every minute while **Overview** is open. A custom range keeps its selected dates.
 Current transfer counts update separately through the live transfer view.
 Memory and cache details, applied limits, and totals appear directly in their
@@ -187,9 +188,10 @@ together**.
 **Verified free disk space** combines the filesystem reading with the configured
 disk check. The **Disk and caches** section pairs the data drive reading
 (`DATA_DIR`) with the retained media cache reserve. **Temporary upload storage**
-pairs the upload drive reading (`CACHE_DIR`) with the staging reserve. If the
-corresponding disk check does not return a reading, verified free space and
-headroom show **Unavailable**. If the upload disk reading in `management_stats`
+pairs the upload drive reading (`CACHE_DIR`) with the staging reserve. Without a
+configured disk check, verified free space shows **Unavailable** and headroom uses
+the filesystem that TGDrive sees. If a configured check does not return a reading,
+both show **Unavailable**. If the upload disk reading in `management_stats`
 is missing or expired, the card uses the current cache-volume reading in the
 Performance snapshot. Upload disk readings expire after 15 seconds, even while a
 refresh is pending. The Performance reading's window includes time spent waiting
@@ -302,9 +304,9 @@ can receive less than the configured total because a Python share is reserved.
 
 ## Find the bottleneck
 
-An observed queue, cooldown, disk-admission refusal or stream-memory wait
-identifies work that is waiting. CPU or memory pressure is only a likely cause
-when sustained during relevant activity; one high sample is insufficient.
+An observed queue, cooldown or stream-memory wait on **Performance**, or a storage
+wait in **Transfers**, identifies work that is waiting. CPU or memory pressure is
+only a likely cause when sustained during relevant activity; one high sample is insufficient.
 Several constraints can coexist. HTTP delivery backpressure means the response
 cannot advance freely, but does not locate the cause at the viewer. Low
 throughput alone cannot distinguish Telegram, its network route, server egress
@@ -319,7 +321,7 @@ or the viewer's connection; unmeasured capacity stays unknown.
 | Useful cached coverage disappears between repeat accesses | Check free disk and competing files. More disk or memory can raise automatic cache budgets within saved ceilings. |
 | Cache or upload volume is nearly full | Clear disposable cache or finish or cancel transfers; preserve unfinished upload data. |
 | Telegram slots are busy and queues grow, with server headroom | Separate demand from background preloads, then add eligible bots or a Premium account in Connections. |
-| Telegram reports FloodWait or reduces effective request limits | Observe the retry deadline and reduce pressure. More queued work or higher limits do not shorten the wait. |
+| Telegram reports FloodWait or reduces effective request limits | Observe the retry deadline and reduce pressure. More queued work or higher limits do not shorten the wait. The wait covers the whole account, so with one bot, a limit reached by uploads also pauses uncached playback. |
 | The server is delivering quickly but one viewer buffers | Inspect that viewer's connection, browser, codec support and decoding load. Server CPU and bots cannot guarantee client playback. |
 | CPU and network look quiet but requests remain slow | Measure the [database distance](#database-distance). Then check Connections, logs, proxy behavior and MongoDB health. The website does not measure every dependency's latency. |
 

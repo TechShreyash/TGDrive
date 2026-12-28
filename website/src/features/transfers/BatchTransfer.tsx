@@ -8,16 +8,18 @@ import {
     RotateCcw,
     X,
 } from "lucide-react";
-import {
-    formatByteProgress,
-    formatBytes,
-    getTimezone,
-} from "../../shared/types";
+import { formatByteProgress, formatBytes } from "../../shared/types";
 import { Modal } from "../../shared/components";
-import { formatDuration, formatProgressPercent } from "./progress";
+import { formatProgressPercent } from "./progress";
+import { TransferEta } from "./TransferMetrics";
 import type { TransferBatch } from "./transferBatches";
 import { announceBatch, projectBatch } from "./TransferProjection";
 import { TransferRow } from "./TransferRow";
+import {
+    TransferAction,
+    TransferRowFrame,
+    TransferTime,
+} from "./TransferRowFrame";
 import { canCancelTransfer, transfers, type Transfer } from "./transfers";
 
 /** Above this many files a stray click costs too much to go unasked. */
@@ -60,6 +62,9 @@ export function BatchTransfer({
         filter,
         Boolean(onLocate),
     );
+    const statusText = [view.status.progress, view.status.failed]
+        .filter(Boolean)
+        .join(" · ");
     const cancellable = batch.items.filter(canCancelTransfer).length;
     if (!view.hasFolder)
         return (
@@ -105,186 +110,188 @@ export function BatchTransfer({
                 </div>
             )}
             <div className="transfer-batch-summary">
-                <div className="transfer-batch-title">
-                    <button
-                        type="button"
-                        className="transfer-batch-toggle"
-                        aria-label={expanded ? "Hide Files" : "Show Files"}
-                        aria-describedby={listId + "-name"}
-                        aria-expanded={expanded}
-                        aria-controls={listId}
-                        onClick={onToggleExpanded}
-                        onDoubleClick={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                        }}
-                    >
-                        {expanded ? (
-                            <ChevronDown size={15} />
-                        ) : (
-                            <ChevronRight size={15} />
-                        )}
-                        <span
-                            className="transfer-group-icon"
-                            aria-hidden="true"
+                <TransferRowFrame
+                    icon={<Folder size={19} />}
+                    title={
+                        <button
+                            type="button"
+                            className="transfer-batch-toggle"
+                            aria-label={expanded ? "Hide Files" : "Show Files"}
+                            aria-describedby={listId + "-name"}
+                            aria-expanded={expanded}
+                            aria-controls={listId}
+                            onClick={onToggleExpanded}
+                            onDoubleClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                            }}
                         >
-                            <Folder size={20} />
-                        </span>
-                        <strong
-                            id={listId + "-name"}
-                            className="transfer-batch-name"
-                            title={batch.name}
-                        >
-                            {batch.name}
-                        </strong>
-                        {view.hasFolder && (
+                            {expanded ? (
+                                <ChevronDown size={15} />
+                            ) : (
+                                <ChevronRight size={15} />
+                            )}
+                            <strong
+                                id={listId + "-name"}
+                                className="transfer-batch-name"
+                                title={batch.name}
+                            >
+                                {batch.name}
+                            </strong>
                             <span className="transfer-batch-count">
                                 {batch.count}{" "}
                                 {batch.count === 1 ? "file" : "files"}
                             </span>
-                        )}
-                    </button>
-                    {view.showProgress && batch.progress !== undefined && (
-                        <span className="transfer-batch-percent">
-                            {formatProgressPercent(batch.progress)}
-                        </span>
-                    )}
-                </div>
-                {view.locationLabel && (
-                    <span
-                        className="transfer-batch-location"
-                        title={view.locationLabel}
-                    >
-                        {view.locationLabel}
-                    </span>
-                )}
-                {batch.pending && (
-                    <p className="transfer-batch-status">{view.statusText}</p>
-                )}
-                {/* The visible line counts files. Announce only what changes state. */}
-                <span className="sr-only" role="status">
-                    {announceBatch(batch, view.deviceStage)}
-                </span>
-                {showTimestamp && view.finishedAt && (
-                    <time
-                        className="transfer-batch-time"
-                        dateTime={new Date(view.finishedAt).toISOString()}
-                        title={new Intl.DateTimeFormat(undefined, {
-                            dateStyle: "full",
-                            timeStyle: "short",
-                            timeZone: getTimezone(),
-                        }).format(view.finishedAt)}
-                    >
-                        {new Intl.DateTimeFormat(undefined, {
-                            dateStyle: "medium",
-                            timeStyle: "short",
-                            timeZone: getTimezone(),
-                        }).format(view.finishedAt)}
-                    </time>
-                )}
-                {view.canShowFolder && view.folderItem && onLocate && (
-                    <button
-                        className="icon-button transfer-batch-locate"
-                        aria-label={"Show " + batch.name + " folder"}
-                        title="Show Folder"
-                        onClick={() => {
-                            if (view.folderItem)
-                                onLocate(view.folderItem, true);
-                        }}
-                    >
-                        <FolderOpen size={18} />
-                    </button>
-                )}
-                {view.canCancel && (
-                    <button
-                        className="icon-button transfer-batch-cancel"
-                        aria-label={"Cancel Upload of " + batch.name}
-                        title="Cancel Upload"
-                        onClick={() => {
-                            if (cancellable > CONFIRM_CANCEL_ABOVE)
-                                setConfirmingCancel(true);
-                            else run(transfers.cancelBatch(batch.id));
-                        }}
-                    >
-                        <X size={18} />
-                    </button>
-                )}
-                {view.showProgress && (
-                    <progress
-                        aria-label={
-                            (view.deviceStage
-                                ? "Device upload"
-                                : "Telegram upload") +
-                            " progress for " +
-                            batch.name
-                        }
-                        max={1}
-                        value={batch.progress}
-                    />
-                )}
-                <div className="transfer-batch-metrics">
-                    {view.displayTotal !== undefined && (
-                        <span className="transfer-batch-size">
-                            {batch.pending && !view.receiptComplete
-                                ? formatByteProgress(
-                                      batch.displayBytes,
-                                      view.displayTotal,
-                                  )
-                                : formatBytes(view.displayTotal)}
-                        </span>
-                    )}
-                    <span className="transfer-batch-throughput">
-                        {view.displayRate && (
-                            <span className="transfer-speed">
-                                {formatBytes(view.displayRate)}/s
-                            </span>
-                        )}
-                        {view.displayEta !== undefined && (
-                            <span
-                                title={
-                                    view.deviceStage
-                                        ? "Estimated upload time from your device. Server verification may take longer."
-                                        : "Estimated upload time to Telegram. Publishing and retries may take longer."
-                                }
-                            >
-                                About{" "}
-                                {formatDuration(
-                                    Math.max(1, Math.ceil(view.displayEta)),
-                                )}{" "}
-                                remaining
-                            </span>
-                        )}
-                    </span>
-                </div>
-                {(view.needsFiles || view.canRetryFailed) && (
-                    <div className="transfer-batch-actions">
-                        {view.needsFiles &&
-                            (!view.hasFolder || folderPickerSupported) && (
+                        </button>
+                    }
+                    percent={
+                        view.showProgress && batch.progress !== undefined
+                            ? formatProgressPercent(batch.progress)
+                            : undefined
+                    }
+                    status={
+                        <>
+                            {view.statusShown && (
+                                <span
+                                    title={statusText}
+                                    className="transfer-batch-status"
+                                >
+                                    {view.status.progress || view.status.failed}
+                                </span>
+                            )}
+                            {view.status.progress && view.status.failed && (
+                                <span className="transfer-batch-failed">
+                                    {view.status.failed}
+                                </span>
+                            )}
+                            {view.needsFiles && folderPickerSupported && (
                                 <button
                                     type="button"
                                     className="secondary-button transfer-recovery-button"
                                     onClick={onChooseBatch}
                                 >
-                                    <FileUp size={15} />
-                                    {view.hasFolder
-                                        ? "Choose Folder"
-                                        : "Choose Files"}
+                                    <FileUp size={15} aria-hidden="true" />
+                                    Choose Folder
                                 </button>
                             )}
-                        {view.canRetryFailed && (
-                            <button
-                                type="button"
-                                className="text-button"
-                                onClick={() =>
-                                    run(transfers.retryBatch(batch.id))
+                            {view.locationLabel && (
+                                <span
+                                    className="transfer-batch-location"
+                                    title={view.locationLabel}
+                                >
+                                    {view.locationLabel}
+                                </span>
+                            )}
+                        </>
+                    }
+                    numbers={
+                        <>
+                            {view.displayTotal !== undefined && (
+                                <span className="transfer-batch-size">
+                                    {batch.pending && !view.receiptComplete
+                                        ? formatByteProgress(
+                                              batch.displayBytes,
+                                              view.displayTotal,
+                                          )
+                                        : formatBytes(view.displayTotal)}
+                                </span>
+                            )}
+                            <span className="transfer-batch-throughput">
+                                {view.displayRate && (
+                                    <span className="transfer-speed">
+                                        {formatBytes(view.displayRate)}/s
+                                    </span>
+                                )}
+                                {view.displayEta !== undefined && (
+                                    <TransferEta
+                                        seconds={view.displayEta}
+                                        title={
+                                            view.deviceStage
+                                                ? "Estimated upload time from your device. Server verification may take longer."
+                                                : "Estimated upload time to Telegram. Publishing and retries may take longer."
+                                        }
+                                    />
+                                )}
+                            </span>
+                            {showTimestamp && view.finishedAt && (
+                                <TransferTime
+                                    className="transfer-batch-time"
+                                    at={view.finishedAt}
+                                />
+                            )}
+                        </>
+                    }
+                    actions={
+                        <>
+                            {view.canShowFolder &&
+                                view.folderItem &&
+                                onLocate && (
+                                    <TransferAction
+                                        label={"Show " + batch.name + " folder"}
+                                        title="Show Folder"
+                                        icon={<FolderOpen size={18} />}
+                                        onClick={() => {
+                                            if (view.folderItem)
+                                                onLocate(view.folderItem, true);
+                                        }}
+                                    />
+                                )}
+                            {view.retryable > 0 && (
+                                <TransferAction
+                                    label={`Retry (${view.retryable}) failed in ${batch.name}`}
+                                    text={`Retry (${view.retryable})`}
+                                    title="Retry Failed Files"
+                                    icon={<RotateCcw size={16} />}
+                                    pending={transfers.isPending(
+                                        "retryBatch",
+                                        batch.id,
+                                    )}
+                                    onClick={() =>
+                                        run(transfers.retryBatch(batch.id))
+                                    }
+                                />
+                            )}
+                            {view.canCancel && (
+                                <TransferAction
+                                    label={"Cancel Upload of " + batch.name}
+                                    title="Cancel Upload"
+                                    icon={<X size={18} />}
+                                    pending={transfers.isPending(
+                                        "cancelBatch",
+                                        batch.id,
+                                    )}
+                                    onClick={() => {
+                                        if (cancellable > CONFIRM_CANCEL_ABOVE)
+                                            setConfirmingCancel(true);
+                                        else
+                                            run(
+                                                transfers.cancelBatch(batch.id),
+                                            );
+                                    }}
+                                />
+                            )}
+                        </>
+                    }
+                    bar={
+                        view.showProgress && (
+                            <progress
+                                aria-label={
+                                    (view.deviceStage
+                                        ? "Device upload"
+                                        : "Telegram upload") +
+                                    " progress for " +
+                                    batch.name
                                 }
-                            >
-                                <RotateCcw size={14} />
-                                Retry Failed
-                            </button>
-                        )}
-                    </div>
-                )}
+                                max={1}
+                                value={batch.progress}
+                            />
+                        )
+                    }
+                />
+                {/* The visible line counts files. Announce only what changes state. */}
+                <span className="sr-only" role="status">
+                    {announceBatch(batch, view.deviceStage)}
+                </span>
             </div>
             {confirmingCancel && view.canCancel && (
                 <Modal
@@ -356,7 +363,6 @@ export function BatchTransfer({
                                         ? view.locationLabel
                                         : undefined
                                 }
-                                showTimestamp={false}
                                 now={now}
                                 run={run}
                                 onChooseFile={onChooseFile}

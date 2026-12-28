@@ -811,7 +811,7 @@ describe("visible device receipt feedback", () => {
         ];
         const html = renderBatches(items);
         expect(html).toContain("1 failed");
-        expect(html).toContain("Retry Failed");
+        expect(html).toContain("Retry (1)</span>");
         expect(html).toContain('data-filter="attention"');
         expect(html).not.toContain('data-filter="completed"');
         expect(html).not.toContain('class="transfer-phase">Received');

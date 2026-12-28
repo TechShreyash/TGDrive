@@ -503,6 +503,7 @@ export interface PerformanceSnapshot {
         measurements?: { sampled_at?: number };
         values: Record<string, number>;
         reasons: Record<string, string>;
+        background?: { active: number; limit: number; waiting: number };
         server?: {
             cores: number | null;
             memory_bytes: number | null;

@@ -11,6 +11,7 @@ import secrets
 import time
 import unicodedata
 from collections import OrderedDict, deque
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -20,6 +21,9 @@ from pymongo.errors import PyMongoError
 
 SESSION_COOKIE: Final = "tgdrive_session"
 _TOKEN_VERSION: Final = 1
+# How long a visitor of an open demo keeps one session. The website asks for the
+# next one after half of this time.
+VISITOR_SESSION_SECONDS: Final = 6 * 3600
 # Sessions whose signature was checked. Only valid tokens take a place here.
 _CHECKED_SESSIONS: Final = 1024
 
@@ -41,6 +45,14 @@ def demo_admin_session_key(key: bytes, credential: str) -> bytes:
 
     return hmac.new(
         key, b"tgdrive/demo-admin-session/v1\0" + credential.encode(), hashlib.sha256
+    ).digest()
+
+
+def demo_visitor_session_key(key: bytes, credential: str) -> bytes:
+    """Sign the sessions an open demo gives to visitors who have no password."""
+
+    return hmac.new(
+        key, b"tgdrive/demo-visitor-session/v1\0" + credential.encode(), hashlib.sha256
     ).digest()
 
 
@@ -67,6 +79,7 @@ class SessionManager:
         *,
         mongo_backend=None,
         demo_admin_key: bytes | None = None,
+        demo_visitor_key: bytes | None = None,
     ) -> None:
         if len(key) < 32:
             raise ValueError("session key must contain at least 32 bytes")
@@ -76,6 +89,7 @@ class SessionManager:
             )
         self._key = key
         self._demo_admin_key = demo_admin_key
+        self._demo_visitor_key = demo_visitor_key
         self._ttl_seconds = ttl_seconds
         self._mongo_backend = mongo_backend
         self._mongo = mongo_backend.db.sessions if mongo_backend is not None else None
@@ -109,6 +123,9 @@ class SessionManager:
         """The shared MongoDB backend owns its connection lifecycle."""
 
     def revoke(self, token: str) -> None:
+        with suppress(InvalidSession):
+            if self.verify(token).get("demo_visitor"):
+                return  # Nothing is stored, and anyone can get another one.
         if self._mongo is not None:
             assert self._mongo_backend is not None
             digest = hashlib.sha256(token.encode()).hexdigest()
@@ -127,7 +144,7 @@ class SessionManager:
         if signing_key is None:
             raise ValueError("Demo administrator sign-in is not configured")
         issued_at = int(time.time() if now is None else now)
-        payload = {
+        payload: dict[str, Any] = {
             "v": _TOKEN_VERSION,
             "iat": issued_at,
             "exp": issued_at + self._ttl_seconds,
@@ -135,17 +152,7 @@ class SessionManager:
         }
         if demo_admin:
             payload["demo_admin"] = True
-        encoded = _b64encode(
-            json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
-        )
-        signature = _b64encode(
-            hmac.new(
-                signing_key,
-                encoded.encode("ascii"),
-                hashlib.sha256,
-            ).digest()
-        )
-        token = f"{encoded}.{signature}"
+        token = self._sign(payload, signing_key)
         if self._mongo is not None:
             digest = hashlib.sha256(token.encode()).hexdigest()
             self._save(
@@ -158,6 +165,42 @@ class SessionManager:
             )
             self._mongo_sessions[digest] = payload["exp"]
         return token
+
+    @property
+    def visitor_seconds(self) -> int:
+        return min(self._ttl_seconds, VISITOR_SESSION_SECONDS)
+
+    def create_visitor(self, *, now: int | None = None) -> str:
+        """A restricted session for an open demo, proven by its signature alone.
+
+        Nothing is stored, so visitors cannot fill the database or the memory.
+        """
+        if self._demo_visitor_key is None:
+            raise ValueError("Demo visits without a password are not enabled")
+        issued_at = int(time.time() if now is None else now)
+        return self._sign(
+            {
+                "v": _TOKEN_VERSION,
+                "iat": issued_at,
+                "exp": issued_at + self.visitor_seconds,
+                "nonce": secrets.token_urlsafe(18),
+                "demo_visitor": True,
+            },
+            self._demo_visitor_key,
+        )
+
+    @staticmethod
+    def _signature(encoded: str, key: bytes) -> str:
+        return _b64encode(
+            hmac.new(key, encoded.encode("ascii"), hashlib.sha256).digest()
+        )
+
+    @classmethod
+    def _sign(cls, payload: dict[str, Any], key: bytes) -> str:
+        encoded = _b64encode(
+            json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+        )
+        return f"{encoded}.{cls._signature(encoded, key)}"
 
     def _save(self, row: dict[str, object], now: int) -> None:
         """Insert one session, clearing expired ones in the same transaction."""
@@ -196,29 +239,30 @@ class SessionManager:
 
     def _read_claims(self, token: str) -> dict[str, Any]:
         encoded, supplied_signature = token.split(".", 1)
-        expected_signature = _b64encode(
-            hmac.new(self._key, encoded.encode("ascii"), hashlib.sha256).digest()
-        )
-        ordinary_signature = hmac.compare_digest(supplied_signature, expected_signature)
-        administrator_signature = False
-        if self._demo_admin_key is not None:
-            administrator_signature = hmac.compare_digest(
-                supplied_signature,
-                _b64encode(
-                    hmac.new(
-                        self._demo_admin_key,
-                        encoded.encode("ascii"),
-                        hashlib.sha256,
-                    ).digest()
-                ),
-            )
-        if not (ordinary_signature or administrator_signature):
+        keys = {
+            None: self._key,
+            "demo_admin": self._demo_admin_key,
+            "demo_visitor": self._demo_visitor_key,
+        }
+        # Compare with every key, whatever the token claims.
+        signed_by = [
+            capability
+            for capability, key in keys.items()
+            if key is not None
+            and hmac.compare_digest(supplied_signature, self._signature(encoded, key))
+        ]
+        if not signed_by:
             raise InvalidSession("invalid session signature")
         payload = json.loads(_b64decode(encoded))
         if not isinstance(payload, dict):
             raise InvalidSession("malformed session")
-        elevated = payload.get("demo_admin") is True
-        if not (administrator_signature if elevated else ordinary_signature):
+        claimed = [
+            capability
+            for capability in ("demo_admin", "demo_visitor")
+            if payload.get(capability) is True
+        ]
+        # Each key proves one capability: a visitor cannot claim another one.
+        if (claimed or [None]) != signed_by:
             raise InvalidSession("invalid session capability signature")
         if payload.get("v") != _TOKEN_VERSION:
             raise InvalidSession("unsupported session version")
@@ -245,6 +289,7 @@ class SessionManager:
             raise InvalidSession("invalid session timestamp")
         if (
             self._mongo is not None
+            and not payload.get("demo_visitor")
             and self._mongo_sessions.get(digest, 0) <= current_time
         ):
             raise InvalidSession("Session was revoked")

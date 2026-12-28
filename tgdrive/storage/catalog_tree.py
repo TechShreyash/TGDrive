@@ -9,6 +9,7 @@ import re
 import secrets
 from collections import defaultdict
 from collections.abc import Collection, Sequence
+from contextlib import suppress
 from datetime import UTC, datetime
 from itertools import batched, chain, islice
 from pathlib import Path
@@ -67,6 +68,7 @@ from tgdrive.storage.store import (
 )
 
 _UNSET: Any = object()
+_FOLDER_NAMES = 256
 
 # A change looks at this many items below a folder while other changes wait.
 # With more, the totals follow later and links are found from their own list.
@@ -79,6 +81,24 @@ class CatalogTreeDomain:
     def __init__(self, session: CatalogSession, graph: CatalogGraph):
         self._session = session
         self._graph = graph
+        # Lets diagnostics name a destination without asking the database.
+        self._folder_names: dict[str, str] = {}
+
+    def recent_folder_name(self, identity: str) -> str | None:
+        """The name of a folder that was used as a destination a short time ago."""
+        return (
+            "My Files"
+            if identity in {"", ROOT_ID}
+            else self._folder_names.get(identity)
+        )
+
+    def _remember_folder(self, identity: str, name: str) -> None:
+        self._folder_names.pop(identity, None)
+        self._folder_names[identity] = name
+        # Another thread can change the names at the same time.
+        with suppress(KeyError, RuntimeError):
+            while len(self._folder_names) > _FOLDER_NAMES:
+                del self._folder_names[next(iter(self._folder_names))]
 
     def unique_name(self, parent: str, name: str, exclude: str = "") -> bool:
         query: dict[str, Any] = {
@@ -396,6 +416,7 @@ class CatalogTreeDomain:
                 raise NotDirectoryError("Upload destination must be a folder")
             ensure_visible(chain_nodes)
             self._graph.ensure_mutable(chain_nodes)
+            self._remember_folder(node["_id"], node["name"])
             return {"id": node["_id"], "path": resolved_path}
 
     def add_file(

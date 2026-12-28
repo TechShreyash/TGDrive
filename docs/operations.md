@@ -376,9 +376,9 @@ can reset access if you control the deployment's private environment or `.env`:
    password/session fails. Changing the effective credential invalidates that
    password's existing browser sessions after restart. Shared links are separate.
 
-For the demo's private full-access password, set `DEMO_ADMIN_PASSWORD` and clear
+For a demo's private administrator password, set `DEMO_ADMIN_PASSWORD` and clear
 `DEMO_ADMIN_PASSWORD_HASH` in the deployment environment, then recreate/redeploy.
-It does not change the visitor password. Rotating or removing this credential
+It does not change `ADMIN_PASSWORD`. Rotating or removing this credential
 invalidates elevated demo sessions; ordinary visitor sessions remain independent.
 Rotate `SESSION_SECRET` too when both session types must be invalidated, and
 avoid restoring old credentials and signing secrets together.

@@ -12,6 +12,7 @@ import pytest
 from tests.browser.test_browser_demo_access import (
     FULL_PASSWORD,
     full_demo_server,  # noqa: F401 - pytest fixture
+    open_demo_server,  # noqa: F401 - full_demo_server needs it
 )
 from tests.browser.test_browser_file_views import choose_view
 from tests.support.browser_fixtures import (

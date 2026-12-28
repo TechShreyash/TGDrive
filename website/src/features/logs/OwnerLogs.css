@@ -1,21 +1,18 @@
-/* Status markers pair with compact timestamps so names and next steps lead. */
+/* One framed list per day. Status, event and time keep their own columns. */
 .owner-logs {
-    max-width: 960px;
+    max-width: 1080px;
     min-width: 0;
 }
 
 .owner-logs-toolbar {
     display: grid;
-    grid-template-columns: minmax(0, 2.25fr) minmax(0, 1fr) minmax(0, 1.1fr);
+    grid-template-columns: minmax(0, 1fr) 170px 160px auto auto;
     align-items: end;
     gap: 12px;
-}
-
-.owner-logs-search {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: end;
-    gap: 8px;
+    padding: 14px 16px 16px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+    border-radius: 14px;
 }
 
 /* Preserve the leading icon space even under the shared input padding rule. */
@@ -23,37 +20,40 @@
     padding-inline-start: var(--input-left-section-size);
 }
 
-.owner-logs-search .mantine-Button-root {
+.owner-logs-refresh {
     min-height: 42px;
 }
 
+.owner-logs-problems {
+    display: flex;
+    align-items: center;
+    min-height: 42px;
+    padding-inline: 4px;
+}
+
+.owner-logs-problems .mantine-Checkbox-label {
+    color: var(--ink);
+    font-weight: 500;
+}
+
 .owner-logs-summary,
-.owner-logs-options,
-.owner-logs-range {
+.owner-logs-summary > div {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px 16px;
+    gap: 2px 12px;
 }
 
 .owner-logs-summary {
     justify-content: space-between;
-    margin-top: 14px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--line);
-}
-
-.owner-logs-options {
-    min-height: 36px;
-    gap: 6px 8px;
-}
-
-.owner-logs-range {
+    min-height: 32px;
+    margin-top: 12px;
+    padding-inline: 2px;
     color: var(--muted);
     font-size: 13px;
 }
 
-.owner-logs-range [role="status"] {
+.owner-logs-summary [role="status"] {
     color: var(--ink);
     font-weight: 600;
 }
@@ -61,140 +61,209 @@
 .owner-logs-timeline {
     list-style: none;
     padding: 0;
-    margin: 10px 0 16px;
+    margin: 0 0 16px;
 }
 
 .owner-logs-day {
-    margin: 16px 0 3px;
-    padding-left: 38px;
+    margin: 14px 2px 8px;
     font-size: 14px;
     font-weight: 650;
-    color: var(--muted);
+    color: var(--ink);
 }
 
 .owner-logs-row {
-    position: relative;
     display: grid;
-    grid-template-columns: 26px minmax(0, 1fr) auto;
+    grid-template-columns: 104px minmax(0, 1fr) auto auto;
     align-items: start;
-    gap: 12px;
-    padding: 10px 0;
-}
-
-.owner-logs-row::before {
-    position: absolute;
-    inset: 0 auto 0 12px;
-    border-left: 1px solid var(--line);
-    content: "";
-}
-
-.owner-logs-day + .owner-logs-row::before {
-    top: 22px;
-}
-
-.owner-logs-timeline li:last-child .owner-logs-row::before,
-.owner-logs-timeline li:has(+ li .owner-logs-day) .owner-logs-row::before {
-    bottom: auto;
-    height: 22px;
-}
-
-.owner-logs-marker {
-    z-index: 1;
-    display: grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    color: var(--icon);
+    gap: 0 14px;
+    padding: 12px 12px 12px 16px;
     background: var(--surface);
-    border-radius: 50%;
+    border: 1px solid var(--line);
+    border-top-width: 0;
 }
 
-.owner-logs-row[data-outcome="Failed"]
-    :is(.owner-logs-marker, .owner-logs-outcome) {
-    color: var(--danger);
+.owner-logs-day + .owner-logs-row {
+    border-top-width: 1px;
+    border-start-start-radius: 14px;
+    border-start-end-radius: 14px;
 }
 
-.owner-logs-row[data-outcome="Completed"] .owner-logs-marker {
-    color: var(--success);
+.owner-logs-timeline > li:last-child .owner-logs-row,
+.owner-logs-timeline > li:has(+ li .owner-logs-day) .owner-logs-row {
+    border-end-start-radius: 14px;
+    border-end-end-radius: 14px;
 }
 
-.owner-logs-filename {
-    color: var(--ink);
-    font-size: 15px;
-    overflow-wrap: anywhere;
-}
-
-.owner-logs-event-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px 10px;
-    margin-top: 2px;
-}
-
-.owner-logs-event-meta,
-.owner-logs-row time {
-    color: var(--muted);
-    font-size: 13px;
-}
-
-.owner-logs-row time {
-    margin-top: 2px;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-}
-
-.owner-logs-row-details {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 4px;
+@media (hover: hover) {
+    .owner-logs-row:hover {
+        background: var(--surface-subtle);
+    }
 }
 
 .owner-logs-outcome {
+    --tone: var(--muted);
+    --tone-soft: var(--hover);
+    display: inline-flex;
+    align-items: center;
+    justify-self: start;
+    gap: 5px;
+    padding: 2px 9px 2px 7px;
+    color: var(--tone);
+    background: var(--tone-soft);
+    border-radius: 999px;
+    font-size: 12px;
     font-weight: 650;
+    line-height: 18px;
+    white-space: nowrap;
+}
+
+.owner-logs-row[data-outcome="Failed"] .owner-logs-outcome {
+    --tone: var(--danger-soft-ink);
+    --tone-soft: var(--danger-soft);
+}
+
+.owner-logs-row[data-outcome="Warning"] .owner-logs-outcome {
+    --tone: var(--warning);
+    --tone-soft: var(--warning-soft);
+}
+
+.owner-logs-row[data-outcome="Completed"] .owner-logs-outcome {
+    --tone: var(--success);
+    --tone-soft: var(--success-soft);
+}
+
+.owner-logs-title {
+    display: block;
+    color: var(--ink);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 22px;
+    overflow-wrap: anywhere;
 }
 
 .owner-logs-event p {
-    max-width: 66ch;
-    margin: 4px 0 0;
+    max-width: 72ch;
+    margin: 2px 0 0;
     overflow-wrap: anywhere;
 }
 
 .owner-logs-next-step {
+    color: var(--muted);
+}
+
+.owner-logs-facts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 0;
+    margin: 4px 0 0;
+    padding: 0;
+    color: var(--muted);
+    font-size: 13px;
+    list-style: none;
+}
+
+.owner-logs-facts li {
+    overflow-wrap: anywhere;
+}
+
+.owner-logs-facts li + li:not(.owner-logs-area + li)::before {
+    margin-inline: 7px;
+    content: "·" / "";
+}
+
+.owner-logs-area {
+    margin-inline-end: 8px;
+    padding: 0 7px;
     color: var(--ink);
+    background: var(--hover);
+    border-radius: 6px;
+    font-size: 12px;
     font-weight: 500;
+    line-height: 20px;
+}
+
+.owner-logs-row time {
+    color: var(--muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    line-height: 22px;
+    white-space: nowrap;
+}
+
+.owner-logs-toggle svg {
+    transition: transform 0.15s ease;
+}
+
+.owner-logs-toggle[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+}
+
+.owner-logs-details {
+    grid-column: 2 / -1;
+    margin-top: 10px;
+    padding: 12px 14px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line-subtle);
+    border-radius: 10px;
+}
+
+.owner-logs-row:hover .owner-logs-details {
+    background: var(--surface);
+}
+
+.owner-logs-details dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 10px 16px;
+    margin: 0;
+}
+
+.owner-logs-details dt {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.owner-logs-details dd {
+    margin: 0;
+    color: var(--ink);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+.owner-logs-support {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line-subtle);
+    color: var(--muted);
+    font-size: 13px;
 }
 
 .owner-logs-empty {
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 8px;
-    margin: 22px 0;
+    gap: 6px;
+    margin: 12px 0;
+    padding: 40px 20px;
     color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    text-align: center;
 }
 
-@media (max-width: 720px), (pointer: coarse) {
-    .owner-logs
-        .owner-logs-toolbar
-        :is(input.owner-logs-search-input, select.mantine-NativeSelect-input),
-    .owner-logs :is(.mantine-Button-root, .owner-logs-failures-label) {
-        min-height: 44px;
-    }
-
-    .owner-logs-options .mantine-Checkbox-body,
-    .owner-logs-failures-label {
-        align-items: center;
-    }
-
-    .owner-logs-failures-label {
-        display: flex;
-    }
+.owner-logs-empty strong {
+    color: var(--ink);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 960px) {
     .owner-logs-toolbar {
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px;
     }
 
     .owner-logs-search {
@@ -202,39 +271,61 @@
     }
 }
 
-@media (max-width: 430px) {
-    .owner-logs-summary {
-        gap: 2px 12px;
+@media (max-width: 960px), (pointer: coarse) {
+    .owner-logs
+        .owner-logs-toolbar
+        :is(input.owner-logs-search-input, select.mantine-NativeSelect-input),
+    .owner-logs .mantine-Button-root,
+    .owner-logs-problems .mantine-Checkbox-label {
+        min-height: 44px;
     }
 
-    .owner-logs-day {
-        padding-left: 34px;
+    .owner-logs-problems .mantine-Checkbox-body,
+    .owner-logs-problems .mantine-Checkbox-label {
+        display: flex;
+        align-items: center;
+    }
+}
+
+@media (max-width: 720px) {
+    .owner-logs-toolbar {
+        gap: 10px;
+        padding: 12px;
     }
 
     .owner-logs-row {
-        grid-template-columns: 26px minmax(0, 1fr);
-        grid-template-areas: "marker event" "marker details";
-        gap: 4px 8px;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "outcome time" "event event" "toggle toggle" "details details";
+        gap: 4px 12px;
+        padding: 12px 12px 4px;
     }
 
-    .owner-logs-marker {
-        grid-area: marker;
+    .owner-logs-outcome {
+        grid-area: outcome;
     }
 
     .owner-logs-event {
         grid-area: event;
     }
 
-    .owner-logs-row-details {
-        grid-area: details;
-        flex-direction: row;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        align-items: center;
-        gap: 4px 8px;
+    .owner-logs-row time {
+        grid-area: time;
     }
 
-    .owner-logs-row time {
-        margin-top: 0;
+    .owner-logs-toggle {
+        grid-area: toggle;
+        justify-self: start;
+        margin-inline-start: -8px;
+    }
+
+    .owner-logs-details {
+        grid-area: details;
+        margin: 0 0 8px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .owner-logs-toggle svg {
+        transition: none;
     }
 }

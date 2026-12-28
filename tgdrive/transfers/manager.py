@@ -58,6 +58,7 @@ from tgdrive.transfers.tasks import (
 )
 
 if TYPE_CHECKING:
+    from tgdrive.transfers.link_imports import LinkKind
     from tgdrive.transfers.uploads import ResumableUploads
 
 logger = logging.getLogger(__name__)
@@ -217,6 +218,7 @@ class TransferManager:
         # Startup settlement can now also ask the catalog what was saved.
         self.registry._recovery = self._recovery
         self.registry.resume_cleanup = self._resume
+        self.registry.folder_name = getattr(store, "recent_folder_name", None)
 
     def background_slot(self):
         background = getattr(self.pool, "background", None)
@@ -583,6 +585,31 @@ class TransferManager:
             destination=destination,
             filename=filename,
             single_threaded=single_threaded,
+        )
+
+    def check_link(self, kind: LinkKind, source: str) -> None:
+        from tgdrive.transfers.link_imports import check_link
+
+        check_link(self, kind, source)
+
+    async def start_links(
+        self,
+        kind: LinkKind,
+        sources: list[str],
+        destination: str,
+        *,
+        single_threaded: bool = False,
+        select_files: bool = False,
+    ) -> list[TransferRecord]:
+        from tgdrive.transfers.link_imports import start_links
+
+        return await start_links(
+            self,
+            kind,
+            sources,
+            destination,
+            single_threaded=single_threaded,
+            select_files=select_files,
         )
 
     async def _remote_pipeline(
@@ -1012,13 +1039,15 @@ class TransferManager:
                 ),
             )
         elif context.get("kind") == "remote":
+            from tgdrive.transfers.remote_pipeline import chosen_name
+
             self.registry.spawn(
                 record.id,
                 lambda item: self._remote_pipeline(
                     item,
                     url=context["url"],
                     destination=context["destination"],
-                    filename=context.get("name"),
+                    filename=chosen_name(context),
                 ),
             )
         else:

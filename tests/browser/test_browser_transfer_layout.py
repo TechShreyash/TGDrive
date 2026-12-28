@@ -116,9 +116,10 @@ def test_transfer_columns_handle_long_names_paths_and_narrow_screens(
                 layout,
             )
         if width >= 1440:
-            assert abs(layout["name"]["y"] - layout["folder"]["y"]) < 3
-            assert layout["name"]["right"] <= layout["folder"]["x"]
-            assert layout["folder"]["right"] <= layout["size"]["x"]
+            # The folder is on the status line, below the name and the numbers.
+            assert layout["name"]["bottom"] <= layout["folder"]["y"] + 1
+            assert abs(layout["name"]["y"] - layout["size"]["y"]) < 6
+            assert layout["name"]["right"] <= layout["size"]["x"]
             assert layout["size"]["right"] <= layout["date"]["x"]
             assert layout["row"]["height"] <= 60
         toggle = completed.get_by_role("button", name="Show full filename", exact=True)
@@ -148,6 +149,112 @@ def test_transfer_columns_handle_long_names_paths_and_narrow_screens(
                 path=ARTIFACTS / ("transfer-columns-" + str(width) + ".png"),
                 full_page=True,
             )
+
+
+def test_retry_count_appears_beside_cancel_without_moving_rows(
+    server: Server, desktop: tuple[Any, Any]
+) -> None:
+    _, page = desktop
+    at = time.time()
+    folder_upload = {
+        "id": "shift-folder",
+        "name": "Holiday pictures",
+        "root_path": "/holiday",
+        "created_at": at,
+    }
+    names = ["first.jpg", "second.jpg", "third.jpg", "Alone.jpg"]
+    saved = [
+        {
+            "key": "shift-" + str(index),
+            "jobId": "shift-job-" + str(index),
+            "name": name,
+            "size": 65536,
+            "total": 65536,
+            "current": 0,
+            "lastModified": 0,
+            "destination": "/holiday" if index < 3 else "/",
+            "state": "uploading",
+            "phase": "Uploading to Telegram",
+            "initiatedHere": True,
+            "batchCreatedAt": (at + index) * 1000,
+            **({"folderUpload": folder_upload} if index < 3 else {}),
+        }
+        for index, name in enumerate(names)
+    ]
+    page.add_init_script(
+        "localStorage.setItem('tgdrive.uploads.v2', "
+        + json.dumps(json.dumps(saved))
+        + ");"
+    )
+    failed: set[int] = set()
+
+    def jobs(route: Any) -> None:
+        route.fulfill(
+            json={
+                "jobs": [
+                    {
+                        "id": "shift-job-" + str(index),
+                        "name": name,
+                        "kind": "upload",
+                        "destination": saved[index]["destination"],
+                        "status": "error" if index in failed else "running",
+                        "phase": "error" if index in failed else "uploading",
+                        "error": "Telegram failed" if index in failed else None,
+                        "current": 16384,
+                        "total": 65536,
+                        "created_at": at + index,
+                        "started_at": at + index,
+                        **({"folder_upload": folder_upload} if index < 3 else {}),
+                    }
+                    for index, name in enumerate(names)
+                ]
+            }
+        )
+
+    page.route("**/api/v1/jobs*", jobs)
+    login(page, server.url)
+    folder = page.locator('[data-batch-id="shift-folder"] .transfer-batch-summary')
+    alone = page.locator(".transfer-item").filter(has_text="Alone.jpg")
+    cancel = folder.get_by_role("button", name="Cancel Upload of Holiday pictures")
+    retry = folder.locator(".transfer-retry")
+
+    def rows() -> list[Any]:
+        return page.locator(".transfer-batch-summary, .transfer-item").evaluate_all(
+            "rows => rows.map(row => [row.offsetTop, row.offsetHeight])"
+        )
+
+    for view in ("floating", "page", "phone"):
+        if view == "page":
+            page.get_by_role("link", name="Transfers", exact=False).click()
+            expect(page.locator(".transfer-page")).to_be_visible()
+        if view == "phone":
+            page.set_viewport_size({"width": 390, "height": 844})
+        failed.clear()
+        expect(retry).to_have_count(0)
+        expect(alone).to_be_visible()
+        before = rows()
+        failed.update({0, 2})
+        expect(retry).to_have_text("Retry (2)")
+        assert rows() == before, view
+        buttons = [retry.bounding_box(), cancel.bounding_box()]
+        assert buttons[0]["x"] + buttons[0]["width"] <= buttons[1]["x"] + 1
+        assert (
+            abs(
+                buttons[0]["y"]
+                + buttons[0]["height"] / 2
+                - buttons[1]["y"]
+                - buttons[1]["height"] / 2
+            )
+            <= 1
+        )
+        assert folder.evaluate("""row => {
+          const box = row.getBoundingClientRect();
+          return [...row.querySelectorAll('button, strong, span')].every(part => {
+            const own = part.getBoundingClientRect();
+            return own.width <= 1 || own.right <= box.right + 1;
+          });
+        }"""), view
+        page.screenshot(path=ARTIFACTS / f"transfer-retry-inline-{view}.png")
 
 
 def test_original_file_recovery_action_is_inline_and_not_stacked(
@@ -451,6 +558,6 @@ def test_ordinary_files_stay_separate_and_folder_headers_stay_compact(
     folder.scroll_into_view_if_needed()
     page.screenshot(path=ARTIFACTS / "compact-batches-mobile.png", full_page=True)
 
-    folder.locator(".transfer-batch-locate").click()
+    folder.get_by_role("button", name="Show Photos", exact=False).click()
     assert len(location_requests) == 1
     expect(page.get_by_role("heading", name="My Files", exact=True)).to_be_visible()

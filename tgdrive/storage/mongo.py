@@ -739,6 +739,7 @@ def bootstrap_values(settings: Any) -> dict[str, Any]:
             "DATA_DIR",
             "CACHE_DIR",
             "DEMO_MODE",
+            "DEMO_OPEN",
             "DEMO_ADMIN_PASSWORD",
             "DEMO_ADMIN_PASSWORD_HASH",
             "ADMIN_PASSWORD",

@@ -62,6 +62,20 @@ def test_failed_start_has_an_authoritative_recovery_result() -> None:
     assert entry.snapshot()["error"] == "Destination no longer exists"
 
 
+async def test_a_start_without_a_job_can_be_sent_again_with_its_id() -> None:
+    starts = TransferStarts()
+    fingerprint = ("remote", "/", "https://example.com")
+    entry, _ = starts.claim("d" * 24, fingerprint)
+    starts.fail(entry, "MongoDB is unavailable")
+    again, created = starts.claim("d" * 24, fingerprint)
+    assert created and again is entry
+    assert entry.snapshot()["status"] == "queued"
+    # A start that made a job is never repeated, even when it failed later.
+    starts.bind(entry, await TransferRegistry().create("saving"))
+    starts.fail(entry, "Connection lost")
+    assert starts.claim("d" * 24, fingerprint)[1] is False
+
+
 def test_unknown_start_is_not_found() -> None:
     with pytest.raises(RequestIdNotFound):
         TransferStarts().get("missing-request-id")

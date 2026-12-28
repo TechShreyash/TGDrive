@@ -35,7 +35,7 @@ import {
 } from "./cancellationGroup";
 import { sampleProgress, type ProgressSample } from "./progress";
 import { BatchProgressTracker } from "./batchProgress";
-import { summarizeBatches } from "./transferBatches";
+import { summarizeRunning } from "./transferBatches";
 import { sendUploadChunk, type UploadChunkTransport } from "./uploadTransport";
 import {
     INITIAL_DEVICE_UPLOAD_CONCURRENCY,
@@ -49,8 +49,19 @@ import {
     DeviceReceiptRunner,
     verifyReceivedChunks,
 } from "./deviceReceiptRunner";
+import {
+    importLinkName,
+    importLinkProblem,
+    type ImportKind,
+    type ImportLink,
+    type RefusedLink,
+} from "./importLinks";
 import { JobList } from "./jobList";
-import { fromJob, jobNeedsBotIntakeCleanup } from "./TransferProjection";
+import {
+    fromJob,
+    jobNeedsBotIntakeCleanup,
+    jobState,
+} from "./TransferProjection";
 import {
     lacksFile,
     retainTransferBatches,
@@ -140,12 +151,15 @@ export interface Transfer {
     initiatedHere?: boolean;
     location?: TransferLocation;
     torrentChoice?: { path: string; size: number }[];
+    archiveFiles?: Job["archive_files"];
 }
 // Device receipts have their own slots; Telegram work never holds one.
 export const BROWSER_RECEIVE_CONCURRENCY = MAX_DEVICE_UPLOAD_CONCURRENCY;
 export const BROWSER_RECEIVE_INITIAL_CONCURRENCY =
     INITIAL_DEVICE_UPLOAD_CONCURRENCY;
 const PROGRESS_UPDATE_MS = 250;
+/** Thousands of rows are counted with every update, so show them less often. */
+const ROWS_PER_UPDATE_MS = 10;
 const JOB_POLL_INTERVAL_MS = 1500;
 const HIDDEN_JOB_POLL_INTERVAL_MS = 5000;
 /** One dropped request is routine. Three in a row are worth a notice. */
@@ -234,6 +248,44 @@ export interface TransferManagerDeps {
     storage?: RecoveryStoragePort;
 }
 
+export type TransferAction =
+    "retry" | "cancel" | "retryBatch" | "cancelBatch" | "cancelAll";
+
+/** Milliseconds that keep files and links of one selection in their order. */
+const SELECTION_STEP = 0.001;
+
+/** The row of an import before the server reports its job. */
+function newImport(
+    key: string,
+    name: string,
+    destination: string,
+    kind: ImportKind,
+    requestId: string,
+    position = 0,
+): Transfer {
+    const torrent = kind === "torrent";
+    const now = Date.now();
+    return {
+        key,
+        name,
+        destination,
+        batchId: key,
+        batchName: name,
+        batchCreatedAt: now + position * SELECTION_STEP,
+        createdAt: now,
+        initiatedHere: true,
+        size: 0,
+        lastModified: 0,
+        current: 0,
+        total: 0,
+        kind,
+        remoteRequestId: requestId,
+        state: "uploading",
+        stage: torrent ? "torrent_metadata" : "checking_source",
+        phase: torrent ? "Starting torrent import…" : "Starting URL import…",
+    };
+}
+
 export class TransferManager {
     private readonly api: TransferApiPort;
     private readonly locks: DeviceLockPort;
@@ -264,6 +316,10 @@ export class TransferManager {
     private readonly jobList = new JobList();
     /** Cancellation is on its way, so an older server state must not replace it. */
     private cancelRequests = new Set<string>();
+    /** Actions that the server has not answered yet. A repeated click joins them. */
+    private readonly actions = new Map<string, Promise<void>>();
+    private shownActions = "";
+    private actionTimer: ReturnType<typeof setTimeout> | undefined;
     private refreshRequested = false;
     private historyRevision = 0;
     private remoteStarts = new Map<
@@ -273,7 +329,8 @@ export class TransferManager {
             destination: string;
             singleThreaded: boolean;
             requestId: string;
-            kind: "remote" | "torrent";
+            kind: ImportKind;
+            filename?: string;
         }
     >();
     private remoteSubmitting = new Set<string>();
@@ -489,7 +546,7 @@ export class TransferManager {
         this.progressTimer = undefined;
         const now = Date.now();
         if (this.enabled && !this.admissionPaused)
-            this.batchProgress.observe(summarizeBatches(this.items, now), now);
+            this.batchProgress.observe(summarizeRunning(this.items, now), now);
         else this.batchProgress.clear();
         if (!persist) {
             this.items = [...this.items];
@@ -533,7 +590,10 @@ export class TransferManager {
             if (progressOnly && (item.sentCurrent ?? 0) < item.total)
                 this.progressTimer ??= setTimeout(
                     () => this.publish(false),
-                    PROGRESS_UPDATE_MS,
+                    Math.max(
+                        PROGRESS_UPDATE_MS,
+                        this.items.length / ROWS_PER_UPDATE_MS,
+                    ),
                 );
             else if (together) this.publishTogether(item);
             else this.publish(!progressOnly, [item]);
@@ -641,7 +701,7 @@ export class TransferManager {
         const folder = batch?.folderUpload;
         const createdAt = folder ? folder.created_at * 1000 : Date.now();
         const scheduleGroupId = folder?.id || crypto.randomUUID();
-        for (const { file, destination, relativePath } of accepted) {
+        accepted.forEach(({ file, destination, relativePath }, index) => {
             const key = crypto.randomUUID();
             this.items.push({
                 key,
@@ -650,7 +710,9 @@ export class TransferManager {
                 batchId: folder?.id || key,
                 scheduleGroupId,
                 batchName: folder?.name || file.name,
-                batchCreatedAt: createdAt,
+                batchCreatedAt: folder
+                    ? createdAt
+                    : createdAt + index * SELECTION_STEP,
                 relativePath,
                 ...(folder ? { folderUpload: folder } : {}),
                 name: file.name,
@@ -664,7 +726,7 @@ export class TransferManager {
                 file,
                 ...this.ownsFile(),
             });
-        }
+        });
         this.publish();
         void this.receipts.startNext();
         return rejected;
@@ -700,79 +762,30 @@ export class TransferManager {
         destination: string,
         singleThreaded: boolean,
         requestId: string,
-        kind: "remote" | "torrent" = "remote",
+        kind: ImportKind = "remote",
+        filename?: string,
     ): string {
         url = url.trim();
-        let parsed: URL;
-        try {
-            parsed = new URL(url);
-        } catch {
-            throw new Error(
-                kind === "torrent"
-                    ? "Enter a magnet link or a public HTTP or HTTPS .torrent URL."
-                    : "Enter a direct HTTP or HTTPS file link.",
-            );
-        }
-        const magnet = kind === "torrent" && parsed.protocol === "magnet:";
-        if (
-            (!["http:", "https:"].includes(parsed.protocol) && !magnet) ||
-            parsed.username ||
-            parsed.password ||
-            (magnet &&
-                !parsed.searchParams
-                    .getAll("xt")
-                    .some((value) =>
-                        /^urn:btih:(?:[a-f0-9]{40}|[a-z2-7]{32})$/i.test(value),
-                    ))
-        )
-            throw new Error(
-                kind === "torrent"
-                    ? "Enter a v1 or hybrid magnet link, or a public HTTP or HTTPS .torrent URL."
-                    : "Enter a direct HTTP or HTTPS file link.",
-            );
-        if (!this.canQueue(1))
-            throw new Error(
-                "Finish or cancel an existing transfer before adding more.",
-            );
+        const problem = importLinkProblem(url, kind);
+        if (problem) throw new Error(problem);
+        this.requireRoom(1);
         const key = crypto.randomUUID();
-        let name = magnet
-            ? parsed.searchParams.get("dn") || "Torrent import"
-            : parsed.pathname.split("/").at(-1) ||
-              (kind === "torrent" ? "Torrent import" : "URL import");
-        try {
-            name = decodeURIComponent(name);
-        } catch {
-            /* Keep the URL basename. */
-        }
-        const now = Date.now();
-        this.items.push({
-            key,
-            name,
-            destination,
-            batchId: key,
-            batchName: name,
-            batchCreatedAt: now,
-            createdAt: now,
-            initiatedHere: true,
-            size: 0,
-            lastModified: 0,
-            current: 0,
-            total: 0,
-            kind,
-            remoteRequestId: requestId,
-            state: "uploading",
-            stage: kind === "torrent" ? "torrent_metadata" : "checking_source",
-            phase:
-                kind === "torrent"
-                    ? "Starting torrent import…"
-                    : "Starting URL import…",
-        });
+        this.items.push(
+            newImport(
+                key,
+                filename || importLinkName(url, kind),
+                destination,
+                kind,
+                requestId,
+            ),
+        );
         this.remoteStarts.set(key, {
             url,
             destination,
             singleThreaded,
             requestId,
             kind,
+            filename,
         });
         this.publish();
         void this.submitRemote(key);
@@ -780,6 +793,71 @@ export class TransferManager {
     }
     startTorrent(url: string, destination: string, requestId: string): string {
         return this.startRemote(url, destination, false, requestId, "torrent");
+    }
+    /**
+     * Starts several imports with one request and reports the refused links.
+     * After a lost answer, the same request IDs never import a link twice.
+     */
+    async startLinks(
+        kind: ImportKind,
+        links: ImportLink[],
+        destination: string,
+        singleThreaded: boolean,
+    ): Promise<RefusedLink[]> {
+        this.requireRoom(links.length);
+        const { results } = await this.api.importLinks(
+            kind === "torrent" ? "torrent" : "url",
+            links,
+            destination,
+            singleThreaded,
+        );
+        const byRequest = new Map(
+            results.map((result) => [result.client_request_id, result]),
+        );
+        const known = new Map(this.items.map((item) => [item.jobId, item]));
+        const refused: RefusedLink[] = [];
+        links.forEach(({ url, client_request_id }, index) => {
+            const result = byRequest.get(client_request_id);
+            if (!result?.id) {
+                refused.push({
+                    url,
+                    reason:
+                        result?.error ||
+                        "The server did not accept this link. Try again.",
+                });
+                return;
+            }
+            // Polling may have found this job before the answer arrived.
+            const found = known.get(result.id);
+            if (found) {
+                found.initiatedHere = true;
+                return;
+            }
+            const item = newImport(
+                crypto.randomUUID(),
+                importLinkName(url, kind),
+                destination,
+                kind,
+                client_request_id,
+                index,
+            );
+            this.items.push(
+                Object.assign(
+                    item,
+                    result.data ? fromJob(result.data, kind) : {},
+                    { jobId: result.id },
+                ),
+            );
+        });
+        this.publish();
+        void this.poll();
+        return refused;
+    }
+    private requireRoom(count: number) {
+        if (!this.canQueue(count))
+            throw new Error(
+                "Finish or cancel an existing transfer before adding more.",
+            );
     }
     async chooseTorrentFiles(key: string, files: number[]) {
         const item = this.items.find((row) => row.key === key);
@@ -872,6 +950,7 @@ export class TransferManager {
                           pending.destination,
                           pending.singleThreaded,
                           pending.requestId,
+                          pending.filename,
                       ),
             );
         } catch (error) {
@@ -1068,7 +1147,52 @@ export class TransferManager {
         this.refreshJobs();
     }
 
-    async retry(key: string, password?: string, newPassword?: string) {
+    /** Whether this action still waits for the server, so its button is busy. */
+    isPending(action: TransferAction, target = ""): boolean {
+        return (
+            this.actions.has(action + ":" + target) ||
+            (action === "cancel" && this.cancelRequests.has(target))
+        );
+    }
+    private once(
+        action: TransferAction,
+        target: string,
+        work: () => Promise<void>,
+    ): Promise<void> {
+        const id = action + ":" + target;
+        const pending = this.actions.get(id);
+        if (pending) return pending;
+        const started = work().finally(() => {
+            this.actions.delete(id);
+            this.notifySoon();
+        });
+        this.actions.set(id, started);
+        this.notifySoon();
+        return started;
+    }
+    /** Many files change their buttons together, and an instant action never. */
+    private notifySoon() {
+        if (this.actionTimer) return;
+        this.actionTimer = setTimeout(() => {
+            this.actionTimer = undefined;
+            const pending = [...this.actions.keys()].join("\n");
+            if (pending === this.shownActions) return;
+            this.shownActions = pending;
+            this.items = [...this.items];
+            for (const listener of this.listeners) listener();
+        });
+    }
+
+    retry(key: string, password?: string, newPassword?: string) {
+        return this.once("retry", key, () =>
+            this.sendRetry(key, password, newPassword),
+        );
+    }
+    private async sendRetry(
+        key: string,
+        password?: string,
+        newPassword?: string,
+    ) {
         const item = this.items.find((item) => item.key === key);
         if (!item || !canRetryTransfer(item)) return;
         if (item.jobId) {
@@ -1102,7 +1226,12 @@ export class TransferManager {
                 );
         }
     }
-    async cancel(key: string) {
+    cancel(key: string) {
+        // A group that is being cancelled already covers this file.
+        if (this.cancelRequests.has(key)) return Promise.resolve();
+        return this.once("cancel", key, () => this.sendCancellation(key));
+    }
+    private async sendCancellation(key: string) {
         const item = this.items.find((item) => item.key === key);
         if (
             !item ||
@@ -1342,15 +1471,26 @@ export class TransferManager {
         );
         return failed;
     }
-    async cancelBatch(batchId: string) {
-        await this.cancelItems(
-            this.items.filter(
-                (item) =>
-                    transferTaskId(item) === batchId && canCancelTransfer(item),
+    cancelBatch(batchId: string) {
+        return this.once("cancelBatch", batchId, () =>
+            this.cancelItems(
+                this.items.filter(
+                    (item) =>
+                        transferTaskId(item) === batchId &&
+                        this.canStartCancelling(item),
+                ),
             ),
         );
     }
-    async retryBatch(batchId: string) {
+    private canStartCancelling(item: Transfer): boolean {
+        return canCancelTransfer(item) && !this.cancelRequests.has(item.key);
+    }
+    retryBatch(batchId: string) {
+        return this.once("retryBatch", batchId, () =>
+            this.sendBatchRetry(batchId),
+        );
+    }
+    private async sendBatchRetry(batchId: string) {
         const items = this.items.filter(
             (item) =>
                 transferTaskId(item) === batchId && canRetryTransfer(item),
@@ -1371,13 +1511,19 @@ export class TransferManager {
     }
     async cancelAll(keys?: string[]) {
         const selected = keys ? new Set(keys) : null;
-        await this.cancelItems(
-            this.items.filter(
+        const pending = this.actions.get("cancelAll:");
+        const work = () => {
+            const items = this.items.filter(
                 (item) =>
-                    canCancelTransfer(item) &&
+                    this.canStartCancelling(item) &&
                     (!selected || selected.has(item.key)),
-            ),
-        );
+            );
+            return items.length ? this.cancelItems(items) : Promise.resolve();
+        };
+        // A second selection can name other files. Only those are sent.
+        await (pending
+            ? Promise.all([pending, work()])
+            : this.once("cancelAll", "", work));
     }
     private async poll() {
         if (!this.enabled || this.polling) return;
@@ -1449,7 +1595,7 @@ export class TransferManager {
                     item?.jobId === job.id &&
                     item.jobUpdatedAt === job.updated_at &&
                     item.serverStatus === job.status &&
-                    item.state === fromJob(job).state
+                    item.state === jobState(job)
                 )
                     continue;
                 if (job.history_cleared && !item && !cleanupPending) continue;

@@ -683,3 +683,32 @@ async def test_old_history_rows_are_removed_but_never_the_latest(drive, monkeypa
     rows = list(drive.backend.db.backups.find({}))
     assert len(rows) == 3
     assert max(row["revision"] for row in rows) == store.revision
+
+
+def test_logs_hear_of_a_failing_backup_only_while_nothing_else_protects(
+    drive, monkeypatch
+):
+    service = drive.service
+    config, status = {"enabled": True}, {}
+    monkeypatch.setattr(service, "_channel_state", lambda: (config, status))
+    saved = datetime(2026, 12, 1, tzinfo=UTC)
+    service._last_success_at = saved.isoformat()
+    service._last_success_trigger = "manual"
+
+    status["error"] = {"code": "REPLICA_CHANNEL", "detail": "No access"}
+    # The main channel makes the backups while the backup channel cannot.
+    assert service.health() == (saved.timestamp(), True, False)
+    service._failing = True
+    assert service.health()[2] is True
+    status["error"]["code"] = "REPLICA_FLOOD_WAIT"
+    assert service.health()[2] is False
+    service._failing = False
+    status.update(phase="error", error={"code": "REPLICA_CHANNEL"})
+    assert service.health()[2] is True
+
+    status.clear()
+    status["last_success_at"] = datetime(2026, 12, 2, tzinfo=UTC).isoformat()
+    assert service.health() == (saved.timestamp() + DAY, False, False)
+    config["enabled"] = False
+    service._last_error = "Telegram refused the backup."
+    assert service.health() == (saved.timestamp(), True, True)

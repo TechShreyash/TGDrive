@@ -759,6 +759,9 @@ navigation label.
   local upload still needs the browser, then switch to Telegram progress after
   every remaining file has an accepted server job. Follow the
   [upload display rules](guides/transfers.md#what-upload-progress-means); never invent queued timers/ETAs.
+  The transfer store changes its items in place, so `rowVersion` in
+  `TransferRow.tsx` decides whether a row is drawn again; add anything new that
+  a row reads from outside its item.
 - Folder confirmation shows selection/count/size/destination/actions. Show skipped
   files only when present. Move conflicts use explicit themed choices.
 

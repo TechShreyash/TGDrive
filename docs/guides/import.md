@@ -41,11 +41,24 @@ Use an HTTP or HTTPS link that returns the **file itself** and works from **your
 
 1. Open the destination folder and choose **New → Upload from URL**.
 2. Paste the direct download link and choose **Start Import**.
-3. Check **Transfers**. The file appears in **My Files** when the job completes.
+3. Check **Transfers**. The row shows the file's real name as soon as the source answers. The file appears in **My Files** when the job completes.
 
 ![The Upload from URL dialog with a sample direct link and Compatibility Mode switched on](../assets/guides/url-import.jpg)
 
+To save the file under another name, fill in **File name**. The name needs its extension, such as `.zip`.
+
 You can close the tab once the job starts. Keep TGDrive running.
+
+### Import several links at once
+
+Both **Upload from URL** and **Import torrent** accept up to 100 links.
+
+1. Paste one link per line, or choose **Add another link**. Press **Enter** to start a single link. In a list, **Enter** adds a line and **Ctrl+Enter** starts the imports.
+2. Choose **Start N Imports**. All links go to the same folder and use the same **Compatibility Mode** setting.
+
+Every link becomes its own import in **Transfers**, so you can cancel or retry them one by one. Empty lines are ignored and repeated links are imported once.
+
+A link that cannot start stays in the field with the reason, for example a magnet link in **Upload from URL**. The other links start normally. If the connection drops, your links stay in the field. Start them again: a link that already arrived is not imported twice.
 
 ### If the URL import fails
 
@@ -81,6 +94,8 @@ Use a `magnet:?` link or a public HTTP(S) download link to a `.torrent` file. Lo
 | **Multiple files or folders** | Choose **Choose files** in **Transfers**. All selectable files start selected (padding and 0-byte files are omitted, and empty subfolders for omitted entries are not created). Untick anything you want to skip, then choose **Import N files**. TGDrive makes a folder for the torrent and keeps the subfolders of the files you selected. |
 
 ![The torrent file picker with two files selected and a third file unchecked](../assets/guides/torrent-files.jpg)
+
+For several links, paste [one per line](#import-several-links-at-once). Torrents with several files wait until you choose their files, one after another.
 
 You can close the tab after the download starts. Keep TGDrive running. If no peer sends data, TGDrive waits and tries again for up to 24 hours without new data. After that, try again when peers are online or use another source. Use **Retry** if offered. After a server restart, check **My Files**, then reimport anything missing.
 

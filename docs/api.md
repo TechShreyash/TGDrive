@@ -110,9 +110,10 @@ additional response fields. See [Architecture](architecture.md) and
 
 | Method and route | Access | Purpose | Notes and errors |
 | --- | --- | --- | --- |
-| `GET /api/config` | Public | `status`, `max_file_size`, `timezone`, `recovery_only`, `demo_mode`, `demo_read_only`, `demo_admin` | `no-store` |
+| `GET /api/config` | Public | `status`, `max_file_size`, `timezone`, `recovery_only`, `demo_mode`, `demo_read_only`, `demo_admin`, `demo_open` | `no-store` |
 | `POST /api/checkPassword` | Public | `{"pass": "..."}` signs in and sets the cookie | `401` wrong password; `429` after five failures per IP (IPv6: per /64) in five minutes, or `LOGIN_BUSY` when other sign-ins take too long |
 | `POST /api/logout` | Cookie | Revokes the session and clears the cookie | |
+| `POST /api/demo/session` | Public | Starts or extends a visit to an open demo and sets the cookie. `renew_after` is when to call again, in seconds | `404` unless `DEMO_MODE` and `DEMO_OPEN` are on; `429 DEMO_BUSY` after 60 visits per IP (IPv6: per /64) in five minutes. Keeps an existing session. Browsers must send it from the same origin |
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
 | `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues`, `temporary_data` | `temporary_data` is `true` when the data directory is not on a mounted volume, so an update of the container deletes it. Does not query Telegram backup history |
 | `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `200` with `saved`: `main_channel` is `true`; `backup_channel` is `true`, `false` when it is paused, waits or fails and gets the backup later, or `null` when it is not enabled. `202` with `saved: null` when it still runs after 25 seconds, and `recovery` in the status shows the result; another request follows the same backup. `409` during recovery; `503` with the reasons if no channel could confirm it |
@@ -125,7 +126,9 @@ additional response fields. See [Architecture](architecture.md) and
 **Demo mode.** Restricted visitors get `403 DEMO_MODE_READ_ONLY` for writes under
 `/api/v1/settings`, `/api/v1/replica`, `POST /api/v1/backup` and
 `GET /api/v1/replica/file`, and `403 DEMO_FILES_READ_ONLY` for changes that touch
-Demo Files (ID `tgdrive-demo-files`). See [demo access boundaries](architecture.md#demo-access-boundaries).
+Demo Files (ID `tgdrive-demo-files`). A script needs `POST /api/demo/session` first; no
+other route starts a visit. See
+[demo access boundaries](architecture.md#demo-access-boundaries).
 
 ## Independent channel backup and recovery
 
@@ -576,12 +579,29 @@ Use [transfer history](#transfer-history) for older work and see
 
 `GET /api/v1/logs` returns `events` newest first and `oldest_at` in Unix
 seconds, or `null` when the timeline is empty. Each event includes an
-`event_id`, `at`, `area`, and `outcome`. It can include a `filename`, a
-diagnostic `code`, a `summary`, and a `next_step`. Connection checks can
-include `connection_position`, the account's position in the saved list.
+`event_id`, `at`, `area`, a `summary` in plain words, and an `outcome`: `Completed`,
+`Failed`, `Warning` or `Cancelled`. It can include a `filename`, a diagnostic
+`code`, and a `next_step`. Connection checks can include `connection_position`, the
+account's position in the saved list.
+
+`details` is `null` or holds the facts that are known for the event. Clients must
+accept a missing field.
+
+| Fields in `details` | Meaning |
+| --- | --- |
+| `size`, `seconds`, `items`, `destination` | Bytes, duration, files in a torrent or an extracted archive, name of the target folder |
+| `count`, `first_at`, `examples` | Several events were joined into one: how many, when the first one started, and up to three file names of failures |
+| `job`, `account`, `attempt`, `error` | Transfer ID, Telegram account, number of the try, and the internal error type |
+| `wait` | Seconds that Telegram asked an account to pause |
+| `version`, `uploads`, `downloads`, `disk_cache`, `memory_cache`, `staging` | Version, and the limits that automatic tuning chose at the start |
+
+Repeated events share one row and keep its `event_id`: the files of a folder upload,
+the failed files of a torrent or archive, permanent deletions, backups of a day,
+refused sign-ins, and connections that fail again and again.
+
 The `support_text` field is assembled from fixed descriptions and suggested
-actions, plus the timestamp, area, and outcome. It omits filenames, paths,
-URLs, account positions, identifiers, and credentials.
+actions, plus the timestamp, area, outcome, error code, size, duration, and version.
+It omits filenames, folder names, paths, URLs, accounts, identifiers, and credentials.
 Logs require a signed-in owner. Public-demo sessions receive `403`. The owner
 can read retained events during a MongoDB or Telegram outage.
 
@@ -720,6 +740,7 @@ All routes are **Owner** `POST`.
 | --- | --- | --- |
 | `/api/getFileInfoFromUrl` | `{"url"}` | Name, size (`-1` unknown), content type |
 | `/api/v1/transfers/url` | `url`, `path`, `filename`, `singleThreaded`, `client_request_id` | Job `id` |
+| `/api/v1/transfers/links` | `kind`, `path`, `links`, `singleThreaded`, `select_files` | [One result for each link](#import-several-links-at-once) |
 | `/api/v1/transfers/requests/lookup` | `{"client_request_id"}` | Job snapshot |
 | `/api/v1/transfers/cancel` | `id` or `client_request_id`, not both | Cancellation snapshot |
 | `/api/startFileDownloadFromUrl` | `url`, `path`, `filename`, `singleThreaded`, `client_request_id` | Compatibility adapter for `/api/v1/transfers/url` |
@@ -727,6 +748,10 @@ All routes are **Owner** `POST`.
 | `/api/getTransferProgress` | `{"id"}` | Job snapshot |
 | `/api/cancelUpload` | `id` or `client_request_id`, not both | Compatibility adapter for `/api/v1/transfers/cancel` |
 | `/api/upload` | Multipart `file`, `path`, optional `client_request_id` | One-shot upload without resume |
+
+Without a `filename`, the job's `name` starts as the last part of the link. It
+changes to the real name as soon as the source answers, before the first byte,
+and stays after a failure or a cancellation.
 
 Source, size and storage checks run inside the job, so they show as job errors,
 not HTTP errors. Reusing a `client_request_id` with different values returns
@@ -740,6 +765,57 @@ cancelled start cannot be retried with that same request ID. These intents are
 process-local, not durable across restarts. Once you have a job ID, retain it
 and inspect the job after interruption; cancellation cannot undo an already
 committed upload.
+
+A start that failed before a job was made, such as during a database outage, can
+be sent again with the same request ID.
+
+### Import several links at once
+
+`POST /api/v1/transfers/links` (**Owner**) starts 1 to 100 imports for one
+folder with a single database write. Each link becomes its own job.
+
+```json
+{
+  "kind": "url",
+  "path": "/",
+  "singleThreaded": false,
+  "links": [
+    {"url": "https://example.com/a.zip", "client_request_id": "import-0001-000001"},
+    {"url": "http://192.168.1.10/b.zip", "client_request_id": "import-0001-000002"}
+  ]
+}
+```
+
+- `kind` is `url` or `torrent`. `singleThreaded` applies to every `url` link and
+  `select_files` to every `torrent` link. File names cannot be chosen here.
+- Every link needs its own `client_request_id`. The routes for one link know the
+  same IDs, so a request whose answer was lost can be sent again without a
+  second import.
+- The body can have up to 2 MiB. A link can have up to 16,384 characters.
+
+`results` has one entry for each link, in the same order:
+
+```json
+{
+  "status": "ok",
+  "results": [
+    {"client_request_id": "import-0001-000001", "status": 200, "id": "…", "data": {}},
+    {"client_request_id": "import-0001-000002", "status": 422, "code": "INVALID_LINK",
+     "error": "Remote URL uses a non-public IP address"}
+  ]
+}
+```
+
+| `status` | `code` | Meaning |
+| --- | --- | --- |
+| `200` | | The job `id` and its snapshot in `data` |
+| `409` | `REQUEST_CONFLICT`, `REQUEST_IN_PROGRESS` | The ID was cancelled, belongs to another import, or is still being accepted |
+| `422` | `INVALID_LINK` | The link can never work. Host names are checked later, in the job |
+| `429` | `TRANSFER_LIMIT_REACHED` | Too many unfinished transfers. Links at the end are left out first |
+| `503` | `REQUEST_LIMIT_REACHED` | Too many recent import requests |
+
+Problems that concern the whole request, such as a missing folder or a paused
+drive, return the usual HTTP error and start nothing.
 
 ## Torrent imports
 

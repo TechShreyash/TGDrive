@@ -33,6 +33,7 @@ _DEFAULT_BOT_LIMIT = 2000 * 1024**2
 _DEPLOYMENT_ONLY_SETTINGS = frozenset(
     {
         "DEMO_MODE",
+        "DEMO_OPEN",
         "DEMO_ADMIN_PASSWORD",
         "DEMO_ADMIN_PASSWORD_HASH",
         "DATA_BACKING_CAPACITY_DIR",
@@ -110,7 +111,7 @@ def _mongodb_uri_from_file(configured: Mapping[str, object]) -> str | None:
 _MISSING_SETTINGS = {
     "ENCRYPTION_KEY": "Use the original key of an existing drive. For a new drive, "
     "generate one with: openssl rand -hex 32",
-    "SESSION_SECRET": "Use the saved one, or generate one with: openssl rand -hex 32. "
+    "SESSION_SECRET": "Use the saved one, or generate one with: openssl rand -hex 32. "  # nosec B105 - a hint
     "TGDRIVE_AUTO_SECRETS=true lets TGDrive do that for a new drive",
 }
 
@@ -253,6 +254,8 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = Field(default=86400, alias="SESSION_TTL_SECONDS", ge=300)
     cookie_secure: bool = Field(default=True, alias="COOKIE_SECURE")
     demo_mode: bool = Field(default=False, alias="DEMO_MODE")
+    # Visitors of a demo need no password. Ignored while DEMO_MODE is off.
+    demo_open: bool = Field(default=True, alias="DEMO_OPEN")
     allow_private_remote_urls: bool = Field(
         default=False, alias="ALLOW_PRIVATE_REMOTE_URLS"
     )
@@ -646,6 +649,11 @@ class Settings(BaseSettings):
             self.staging_budget_bytes,
             self.max_file_size or self.staging_budget_bytes,
         )
+
+    @property
+    def open_demo(self) -> bool:
+        """Whether anyone who opens the website gets restricted visitor access."""
+        return self.demo_mode and self.demo_open
 
     @property
     def session_key(self) -> bytes:

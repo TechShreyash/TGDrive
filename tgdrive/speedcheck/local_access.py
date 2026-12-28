@@ -19,7 +19,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
-TOKEN_FILE = ".speedcheck-token"  # noqa: S105 - a file name, not a secret.
+TOKEN_FILE = ".speedcheck-token"  # noqa: S105  # nosec B105 - a file name
 TOKEN_SECONDS = 600
 _TOKEN_BYTES = 32
 # A reverse proxy or tunnel on the same server also connects from this machine.

@@ -1,0 +1,521 @@
+/* One row for files and folders: name, percentage and actions, then a status
+ * line that shares its space with the other numbers. The bar lies on the lower
+ * edge. The floating panel uses these rules as they are. */
+.transfer-item,
+.transfer-batch-summary {
+    --kind: var(--action);
+    position: relative;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-rows: minmax(30px, auto) minmax(18px, auto);
+    align-items: center;
+    gap: 1px 8px;
+    padding: 7px 12px 10px;
+}
+.transfer-item {
+    border-bottom: 1px solid var(--line-subtle);
+}
+.transfer-item:last-child {
+    border-bottom: 0;
+}
+.transfer-batch-summary:has(.transfer-batch-toggle:hover) {
+    background: var(--hover);
+}
+.transfer-batch[data-expanded="true"] > .transfer-batch-summary {
+    background: var(--surface-subtle);
+}
+.transfer-item:is([data-status="error"], [data-status="awaiting_file"]),
+.transfer-batch[data-status="attention"] > .transfer-batch-summary {
+    --kind: var(--danger);
+}
+.transfer-item[data-status="completed"],
+.transfer-batch[data-status="finished"] > .transfer-batch-summary {
+    --kind: var(--success);
+}
+.transfer-item:is(
+    [data-status="cancelled"],
+    [data-status="cancelling"],
+    [data-queued]
+),
+.transfer-batch[data-cancelled="true"] > .transfer-batch-summary {
+    --kind: var(--muted);
+}
+
+.transfer-state-icon {
+    grid-area: 1 / 1 / 3 / 2;
+    align-self: start;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--kind) 13%, transparent);
+    color: var(--kind);
+}
+.transfer-state-icon svg {
+    width: 17px;
+    height: 17px;
+}
+
+.transfer-item-title {
+    grid-area: 1 / 2;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.transfer-item-name,
+.transfer-batch-name {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.transfer-batch-toggle {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink);
+    text-align: start;
+    cursor: pointer;
+}
+/* The whole height of the row opens the folder, also for a finger. */
+.transfer-batch-toggle::after {
+    content: "";
+    position: absolute;
+    inset: -12px 0;
+}
+.transfer-batch-toggle:focus-visible {
+    outline: 2px solid var(--action);
+    outline-offset: 3px;
+}
+.transfer-batch-toggle > svg {
+    flex-shrink: 0;
+    color: var(--muted);
+}
+.transfer-batch-count {
+    flex-shrink: 0;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: var(--hover);
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 18px;
+    white-space: nowrap;
+}
+.transfer-batch-percent {
+    grid-area: 1 / 3;
+    min-inline-size: 4ch;
+    color: var(--ink);
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 650;
+    text-align: end;
+}
+
+.transfer-item-actions {
+    grid-area: 1 / 4;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 2px;
+}
+.transfer-item-actions .icon-button {
+    width: 30px;
+    height: 30px;
+}
+.transfer-item-actions .transfer-retry {
+    min-height: 30px;
+    padding: 4px 8px;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.transfer-item-actions .spinner {
+    width: 16px;
+    height: 16px;
+}
+
+.transfer-row-body {
+    grid-area: 2 / 2 / 3 / -1;
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+.transfer-row-status {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 18px;
+}
+.transfer-row-status > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.transfer-row-status > span:not(:first-child)::before {
+    content: "· ";
+}
+/* The stage stays readable while a longer text gives way. */
+.transfer-row-status
+    > :is(.transfer-location, .transfer-batch-location, .transfer-source-wait) {
+    flex-shrink: 1000;
+}
+.transfer-row-status > .transfer-batch-failed {
+    flex-shrink: 0;
+    color: var(--danger);
+    font-weight: 600;
+}
+.transfer-row-status[data-wraps] {
+    display: block;
+}
+.transfer-row-status[data-wraps] > span {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+.transfer-row-status[data-wraps] > span:not(:first-child)::before {
+    content: " · ";
+}
+.transfer-row-status .transfer-error {
+    color: var(--danger);
+}
+.transfer-verification .spinner {
+    width: 13px;
+    height: 13px;
+    margin-inline-end: 6px;
+    vertical-align: -2px;
+}
+
+.transfer-recovery {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+.transfer-recovery-message {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.transfer-row-status :is(.transfer-recovery-button, .torrent-choose-button) {
+    position: relative;
+    z-index: 1;
+    flex-shrink: 0;
+    min-height: 28px;
+    padding: 3px 10px;
+    gap: 6px;
+    font-size: 12px;
+}
+.transfer-row-status .transfer-intake-review {
+    flex-shrink: 0;
+    min-height: 28px;
+    padding: 3px 6px;
+    font-size: 12px;
+}
+
+.transfer-row-details {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-inline-start: auto;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    line-height: 18px;
+    white-space: nowrap;
+}
+.transfer-row-details:empty {
+    display: none;
+}
+.transfer-metrics,
+.transfer-batch-throughput {
+    display: contents;
+}
+.transfer-speed {
+    color: var(--ink);
+    font-weight: 600;
+}
+/* "4s left" for the eye, "About 4s remaining" for everyone else. */
+.transfer-eta[data-short] > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+.transfer-eta[data-short]::after {
+    content: attr(data-short);
+    content: attr(data-short) / "";
+}
+
+.transfer-item > progress,
+.transfer-batch-summary > progress,
+.transfer-precheck-progress {
+    position: absolute;
+    inset: auto 0 0;
+    width: 100%;
+    height: 3px;
+    border-radius: 0;
+}
+.transfer-precheck-progress {
+    overflow: hidden;
+    background: var(--hover);
+}
+.transfer-precheck-progress > span {
+    display: block;
+    width: 30%;
+    height: 100%;
+    background: var(--action);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .transfer-precheck-progress > span {
+        animation: transfer-checking 1.4s ease-in-out infinite alternate;
+    }
+    @keyframes transfer-checking {
+        to {
+            transform: translateX(233%);
+        }
+    }
+}
+
+/* A narrow panel has no room for the folder beside the live numbers. */
+.transfer-center:not(.transfer-page)
+    :is(
+        .transfer-item[data-live-metrics="true"] .transfer-location,
+        .transfer-batch:not([data-status="finished"]) .transfer-batch-location
+    ) {
+    display: none;
+}
+
+/* Buttons for a finger are higher than the name, so the icon follows it. */
+@media (max-width: 720px),
+    (max-width: 1000px) and (max-height: 600px) and (pointer: coarse) {
+    .transfer-center:not(.transfer-page) .transfer-state-icon {
+        margin-top: 7px;
+    }
+}
+
+/* The Transfers page: larger icons and controls, and rounded rows. */
+.transfer-page .transfer-item,
+.transfer-page .transfer-batch-summary {
+    column-gap: 12px;
+    padding: 7px 12px 11px;
+    border-bottom: 0;
+    border-radius: 14px;
+    transition: background-color var(--dur-1);
+}
+.transfer-page .transfer-item:hover {
+    background: var(--hover);
+}
+.transfer-page .transfer-state-icon {
+    width: 36px;
+    height: 36px;
+    margin-top: 2px;
+    border-radius: 10px;
+}
+.transfer-page .transfer-state-icon svg {
+    width: 19px;
+    height: 19px;
+}
+.transfer-page .transfer-item-actions .icon-button {
+    width: 36px;
+    height: 36px;
+}
+.transfer-page .transfer-item-actions .transfer-retry {
+    min-height: 36px;
+    padding-inline: 10px;
+    font-size: 13px;
+}
+.transfer-page .transfer-row-details {
+    gap: 14px;
+    font-size: 12.5px;
+}
+.transfer-page :is(.transfer-item, .transfer-batch-summary) > progress,
+.transfer-page .transfer-precheck-progress {
+    inset: auto 12px 2px;
+    width: calc(100% - 24px);
+    height: 4px;
+    border-radius: 999px;
+}
+
+@container (min-width: 600px) {
+    .transfer-page .transfer-eta[data-short] > span {
+        position: static;
+        clip-path: none;
+    }
+    .transfer-page .transfer-eta[data-short]::after {
+        content: none;
+    }
+}
+
+/* Every number has its own column, so nothing moves when one changes. */
+@container (min-width: 860px) {
+    .transfer-page .transfer-item,
+    .transfer-page .transfer-batch-summary {
+        grid-template-columns: 36px minmax(0, 1fr) 46px auto 148px;
+        grid-template-rows: minmax(21px, auto) minmax(18px, auto);
+    }
+    .transfer-page .transfer-item-actions {
+        grid-area: 1 / 5 / 3 / 6;
+    }
+    .transfer-page .transfer-row-body {
+        display: contents;
+    }
+    .transfer-page .transfer-row-status {
+        grid-area: 2 / 2 / 3 / 5;
+    }
+    .transfer-page .transfer-row-details {
+        grid-area: 1 / 4;
+        display: grid;
+        grid-template-columns: 132px 84px 152px;
+        justify-items: end;
+        align-items: baseline;
+    }
+    .transfer-page :is(.transfer-bytes, .transfer-batch-size) {
+        grid-area: 1 / 1;
+    }
+    .transfer-page .transfer-speed {
+        grid-area: 1 / 2;
+    }
+    .transfer-page .transfer-eta {
+        grid-area: 1 / 3;
+    }
+    .transfer-page
+        :is(
+            .transfer-timing-state,
+            .transfer-history-time,
+            .transfer-batch-time
+        ) {
+        grid-area: 1 / 2 / 2 / 4;
+    }
+}
+
+/* Phones: the numbers get their own line below the status. */
+@container (max-width: 599px) {
+    .transfer-page .transfer-item,
+    .transfer-page .transfer-batch-summary {
+        grid-template-columns: 36px minmax(0, 1fr) auto;
+        grid-template-rows:
+            minmax(22px, auto) minmax(20px, auto)
+            minmax(18px, auto);
+        column-gap: 10px;
+        padding-block: 10px 13px;
+    }
+    .transfer-page .transfer-item-actions {
+        grid-area: 1 / 3 / 3 / 4;
+        align-self: start;
+    }
+    /* A text that uses the whole width starts below the buttons. */
+    .transfer-page .transfer-item:has([data-wraps]) .transfer-item-actions {
+        grid-row-end: 2;
+    }
+    .transfer-page .transfer-item-actions .icon-button {
+        width: 44px;
+        height: 44px;
+    }
+    .transfer-page .transfer-item-actions .transfer-retry > svg {
+        display: none;
+    }
+    .transfer-page .transfer-item-actions .transfer-retry {
+        min-height: 44px;
+        padding-inline: 8px;
+    }
+    .transfer-page .transfer-row-body {
+        display: contents;
+    }
+    .transfer-page .transfer-row-status {
+        grid-area: 2 / 2;
+    }
+    .transfer-page .transfer-row-status[data-wraps] {
+        grid-column-end: -1;
+    }
+    .transfer-page .transfer-batch-percent {
+        grid-area: 3 / 2;
+        align-self: start;
+        justify-self: start;
+        line-height: 18px;
+        text-align: start;
+    }
+    .transfer-page .transfer-row-details {
+        grid-area: 3 / 2 / 4 / -1;
+        flex-wrap: wrap;
+        justify-content: flex-start;
+        gap: 0 9px;
+        margin: 0;
+        font-size: 12px;
+    }
+    .transfer-page .transfer-batch-percent + * .transfer-row-details {
+        margin-inline-start: calc(4ch + 9px);
+    }
+    .transfer-page .transfer-recovery {
+        flex-wrap: wrap;
+        gap: 4px 12px;
+    }
+    .transfer-page .transfer-recovery-message {
+        white-space: normal;
+    }
+    .transfer-page
+        .transfer-row-status
+        :is(
+            .transfer-recovery-button,
+            .torrent-choose-button,
+            .transfer-intake-review
+        ) {
+        min-height: 44px;
+    }
+    .transfer-page :is(.transfer-item-name, .transfer-batch-name) {
+        overflow-wrap: anywhere;
+        white-space: normal;
+    }
+    .transfer-page .transfer-item-name:not([data-expanded]),
+    .transfer-page
+        .transfer-batch[data-expanded="false"]
+        > .transfer-batch-summary
+        .transfer-batch-name {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+    }
+    /* A name on one line cannot push the rows below when Retry appears. */
+    .transfer-page
+        .transfer-batch[data-expanded="false"]:not([data-status="finished"])
+        > .transfer-batch-summary
+        .transfer-batch-name {
+        display: block;
+        white-space: nowrap;
+    }
+    .transfer-page .transfer-name-toggle {
+        flex: none;
+        width: 44px;
+        height: 44px;
+        margin-block: -12px;
+        color: var(--muted);
+    }
+}
+/* The smallest phones keep the room for the name. An open folder has its count. */
+@container (max-width: 320px) {
+    .transfer-page .transfer-batch-count {
+        display: none;
+    }
+}

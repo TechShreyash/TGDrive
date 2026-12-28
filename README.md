@@ -6,8 +6,9 @@
 </picture>
 
 <a name="a-file-drive-for-your-private-telegram-channel"></a>
+<a name="a-file-drive-powered-by-telegram"></a>
 
-# A file drive powered by Telegram
+# TGDrive: a file drive powered by Telegram
 
 An open-source, self-hosted Google Drive alternative that stores files in your private Telegram channel.
 
@@ -41,7 +42,7 @@ An open-source, self-hosted Google Drive alternative that stores files in your p
 <a name="try-the-demo"></a>
 <a name="try-the-public-demo"></a>
 
-- [**Try it in your browser**](https://tgdrive.nexgenbots.us/). Sign in with `password12345` and open **Demo Files**. Use sample files in this shared demo.
+- [**Try it in your browser**](https://tgdrive.nexgenbots.us/). The demo opens without a password; start with **Demo Files**. Every visitor shares it, so use sample files only.
 - [**Run it on your computer**](docs/setup.md). Build v2.3 from `dev` with Docker Compose.
 - [**Run it on a server**](docs/setup.md#hosting-beyond-your-machine). Deploy with Coolify or Docker Compose.
 

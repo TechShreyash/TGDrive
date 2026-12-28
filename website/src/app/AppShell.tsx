@@ -54,6 +54,8 @@ import {
 } from "../features/transfers/transfers";
 import TransferPanel from "../features/transfers/TransferPanel";
 import { MobileTransferSummary } from "../features/transfers/TransferPanelSummary";
+import DemoVisitNotice from "./DemoVisitNotice";
+import OwnerSignIn from "./OwnerSignIn";
 import SidebarLogout from "./SidebarLogout";
 import NewItemMenu from "./NewItemMenu";
 import type { TelegramWarning } from "./useDriveSession";
@@ -493,6 +495,8 @@ export interface AppShellNavigation {
         settingsSection?: SettingsSection,
     ) => void;
     onLoadSettingsPage: () => void;
+    /** Set while someone visits an open demo without a password. */
+    onOwnerSignIn?: () => void;
     onLoggedOut: () => void;
 }
 
@@ -857,13 +861,19 @@ export default function AppShell({
                                     <GitHubMark />
                                 </a>
                             </div>
-                            <SidebarLogout
-                                onLoggedOut={() => {
-                                    setMobileNav(false);
-                                    setNewOpen(false);
-                                    navigation.onLoggedOut();
-                                }}
-                            />
+                            {navigation.onOwnerSignIn ? (
+                                <OwnerSignIn
+                                    onOpen={navigation.onOwnerSignIn}
+                                />
+                            ) : (
+                                <SidebarLogout
+                                    onLoggedOut={() => {
+                                        setMobileNav(false);
+                                        setNewOpen(false);
+                                        navigation.onLoggedOut();
+                                    }}
+                                />
+                            )}
                         </div>
                     </div>
                 </aside>
@@ -978,6 +988,7 @@ export default function AppShell({
                             Could not reach TGDrive. Reconnecting…
                         </p>
                     )}
+                    {navigation.onOwnerSignIn && <DemoVisitNotice />}
                     {!isPublic && navigation.admissionPaused && (
                         <div className="restart-required-banner" role="status">
                             <ShieldAlert size={20} />

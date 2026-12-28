@@ -79,7 +79,8 @@ override permits localhost HTTP. [Docker environment details](https://docs.docke
 
 | Deployment flag | Default | Behavior |
 | --- | --- | --- |
-| `DEMO_MODE` | false | Give the usual password restricted visitor access; protect Demo Files and lock management writes/backup downloads. A separately configured demo administrator can bypass those restrictions. Requires container recreation/redeploy. See [public demo mode](configuration.md#public-demo-mode). |
+| `DEMO_MODE` | false | Give everyone who opens the website restricted visitor access; protect Demo Files and lock management writes/backup downloads. A separately configured demo administrator can bypass those restrictions. Requires container recreation/redeploy. See [public demo mode](configuration.md#public-demo-mode). |
+| `DEMO_OPEN` | true | Only with `DEMO_MODE=true`: visitors need no password. Set `false` to show the login screen and ask visitors for `ADMIN_PASSWORD`. Has no effect on a private drive. |
 
 > [!IMPORTANT]
 > Keep real credentials private. Example placeholders are not working credentials.
@@ -286,7 +287,9 @@ preserves sessions across restarts. Share links are separate credentials. See
 Each successful login creates an independent session. Different devices and
 browser profiles may use the same owner credentials concurrently; a later login
 does not replace earlier sessions. Logout revokes only the presented session.
-Tabs sharing a browser cookie jar share that session. Demo mode adds a signed
+Tabs sharing a browser cookie jar share that session. An open demo gives visitors
+a signed session without a password. It has its own key, lasts up to 6 hours, is not
+stored, and only grants visitor access. Demo mode adds a signed
 `demo_admin` capability only for the separate full-access password. Legacy and
 ordinary-password cookies remain restricted in demo mode; clients cannot add
 this capability to their cookies. Its signature derives from a separate key

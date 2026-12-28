@@ -97,6 +97,7 @@ export function createTestTransferApi(
         completeUpload:
             overrides.completeUpload ?? unexpected("completeUpload"),
         remote: overrides.remote ?? unexpected("remote"),
+        importLinks: overrides.importLinks ?? unexpected("importLinks"),
         torrent: overrides.torrent ?? unexpected("torrent"),
         chooseTorrentFiles:
             overrides.chooseTorrentFiles ?? unexpected("chooseTorrentFiles"),

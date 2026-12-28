@@ -20,6 +20,7 @@ import type {
     FolderUploadMetadata,
     TransferLocation,
     CancelledTransfer,
+    LinkImportResult,
     JobChanges,
 } from "./types";
 export class ApiError extends Error {
@@ -354,12 +355,27 @@ export function createTransferApiClient(fetcher: Fetcher = fetch) {
             path: string,
             singleThreaded: boolean,
             client_request_id: string,
+            filename?: string,
         ) =>
             send<{ id: string; data?: Job }>("/api/v1/transfers/url", {
                 url,
                 path,
                 singleThreaded,
                 client_request_id,
+                ...(filename ? { filename } : {}),
+            }),
+        importLinks: (
+            kind: "url" | "torrent",
+            links: { url: string; client_request_id: string }[],
+            path: string,
+            singleThreaded: boolean,
+        ) =>
+            send<{ results: LinkImportResult[] }>("/api/v1/transfers/links", {
+                kind,
+                path,
+                links,
+                singleThreaded,
+                select_files: kind === "torrent",
             }),
         torrent: (url: string, path: string, client_request_id: string) =>
             send<{ id: string; data?: Job }>("/api/v1/transfers/torrent", {
@@ -500,7 +516,18 @@ export const api = {
             authenticated: boolean;
             demo_read_only?: boolean;
             demo_admin?: boolean;
+            demo_open?: boolean;
         }>("/api/v1/session", undefined, { cache: "no-store", signal }),
+    /** Start or extend a visit to an open demo; `renew_after` is in seconds. */
+    startDemoVisit: async (signal?: AbortSignal) => {
+        const result = await request<{ renew_after: number }>(
+            "/api/demo/session",
+            {},
+            { signal, notifySessionExpiry: false },
+        );
+        sessionGeneration++;
+        return result;
+    },
     login: async (password: string) => {
         for (let attempt = 1; ; attempt++) {
             try {

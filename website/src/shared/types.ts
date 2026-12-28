@@ -129,6 +129,12 @@ export interface Job {
     queue?: { position: number; estimated_wait_seconds: number | null } | null;
     telegram_parts?: { total: number; stored: number };
     torrent_files?: { total: number; completed: number };
+    /** Files of an extraction: planned, saved so far, and left out by reason. */
+    archive_files?: {
+        total: number;
+        saved: number;
+        skipped?: Record<string, number>;
+    };
     /** Offered while a multi-file torrent waits for the owner to choose files. */
     torrent_choice?: { path: string; size: number }[];
     location?: TransferLocation;
@@ -181,6 +187,15 @@ export interface CancelledTransfer {
     error?: string;
     code?: string;
 }
+/** One link of a group import. Refused links carry an error. */
+export interface LinkImportResult {
+    client_request_id: string;
+    status: number;
+    id?: string;
+    data?: Job;
+    error?: string;
+    code?: string;
+}
 export interface TransferTaskHistoryPage {
     jobs: Job[];
     page: number;
@@ -223,6 +238,7 @@ export interface PublicConfig {
     demo_mode?: boolean;
     demo_read_only?: boolean;
     demo_admin?: boolean;
+    demo_open?: boolean;
     max_file_size: number;
     timezone?: string;
 }

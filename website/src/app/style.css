@@ -927,6 +927,15 @@ progress::-moz-progress-bar {
 .login-form form > label {
     font-size: 13px;
 }
+.login-form .login-back {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    margin-top: 8px;
+    color: var(--action);
+    font-weight: 500;
+}
 .password-field {
     position: relative;
     margin-bottom: 14px;
@@ -1267,6 +1276,21 @@ textarea,
 .connection-lost > svg {
     flex-shrink: 0;
     color: var(--warning);
+}
+.demo-visit-notice {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 14px;
+    padding: 6px 6px 6px 14px;
+    border-radius: 12px;
+    background: var(--action-soft);
+    color: var(--on-action-soft);
+    font-size: 13px;
+}
+.demo-visit-notice p {
+    flex: 1;
+    margin: 0;
 }
 .restart-required-banner {
     display: flex;

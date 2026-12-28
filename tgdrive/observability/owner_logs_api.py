@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from fastapi import FastAPI, HTTPException, Request, Response
 
@@ -12,8 +12,19 @@ from tgdrive.web.demo_access import session_access
 
 
 class LogEventResponse(LogEvent):
-    summary: str | None
+    summary: str
     support_text: str
+
+    @classmethod
+    def of(cls, event: LogEvent) -> LogEventResponse:
+        summary, next_step = event.describe()
+        fields: dict[str, Any] = {
+            name: getattr(event, name) for name in LogEvent.model_fields
+        }
+        fields["next_step"] = next_step
+        return cls(
+            **fields, summary=summary, support_text=event.format_support_details()
+        )
 
 
 class LogResponse(TypedDict):
@@ -66,13 +77,6 @@ def register_owner_logs(app: FastAPI, logs: OwnerLogs) -> None:
         except OSError:
             raise HTTPException(503, "Logs could not be read. Try again.") from None
         return {
-            "events": [
-                LogEventResponse(
-                    **event.model_dump(),
-                    summary=event.describe(),
-                    support_text=event.format_support_details(),
-                )
-                for event in snapshot["events"]
-            ],
+            "events": [LogEventResponse.of(event) for event in snapshot["events"]],
             "oldest_at": snapshot["oldest_at"],
         }

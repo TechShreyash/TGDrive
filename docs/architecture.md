@@ -366,11 +366,19 @@ authorizations are revoked.
 
 ## Demo access boundaries
 
-Demo mode keeps one shared drive with two session capabilities. The usual
-password grants visitor access; an optional separate demo administrator password
-grants full access. Its session signature uses a separate credential-bound key,
-so clients cannot promote a visitor cookie and credential rotation revokes the
-corresponding access. Deployment-only demo administrator credentials are
+Demo mode keeps one shared drive with two session capabilities. Everyone who opens
+the website gets visitor access; an optional separate demo administrator password
+grants full access. Each kind of session is signed with its own credential-bound
+key, so clients cannot promote a visitor cookie and credential rotation revokes the
+corresponding access.
+
+The page asks for a visitor session with `POST /api/demo/session` when it has no
+session. That route is the only one that creates one, so crawlers, API clients, share
+links and embeds stay without a session. A visitor session is proven by its signature
+and expiry alone. TGDrive stores nothing for it, so a flood of visitors costs one
+signature each and is limited per address. The key exists only while `DEMO_MODE` and
+`DEMO_OPEN` are on, so visitor cookies end when the demo closes. With
+`DEMO_OPEN=false`, visitors sign in with the usual password. Deployment-only demo administrator credentials are
 excluded from saved bootstrap settings. See [authentication](reference.md#owner-authentication).
 
 At startup, demo mode creates a catalog folder with reserved identity
@@ -1378,12 +1386,21 @@ secret with domain-separated HMAC-SHA256, then verifies against the stored hash.
 
 ## Diagnostic history
 
-Owner Logs retains transfer outcomes and selected owner actions in a private
-file on the data volume. Transfer events can include a screened filename.
-System events use fixed operation codes and retain their outcome with a
-suggested action. Support copies use allowlisted descriptions and suggestions.
-TGDrive prunes the file while running and filters out expired events when
-reading the timeline. See [reading logs](guides/transfers.md#read-logs).
+Owner Logs retains transfer outcomes, selected owner actions, and the state of the
+server in a private file on the data volume. Transfer events can include screened
+names of the file, folder, and account. System events use fixed operation codes. The
+texts belong to the codes, so older events also show the current wording. Support
+copies use allowlisted descriptions, codes, and measurements.
+
+The file holds at most 256 KiB and 30 days. When it is full, the oldest finished
+transfers leave first, so many uploads do not remove the event that explains a
+failure. A worker thread writes at most one time in two seconds, and progress never
+writes. TGDrive prunes the file while running and filters out expired events when
+reading the timeline.
+
+Every 15 seconds, `event_watch.py` compares the state of MongoDB, the Telegram
+accounts, the storage channel, and the backups with its last look. It reads only
+values in memory, so it adds no request and works during an outage. See [reading logs](guides/transfers.md#read-logs).
 
 MongoDB retains 31 days of performance history: minute rows for 3 days, merged
 into hourly rows after that; lifetime traffic checkpoints

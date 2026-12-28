@@ -10,6 +10,7 @@ import {
     rememberListing,
     searchHistoryOffset,
     searchHistoryOrigin,
+    signInLocation,
     writeSearchOffset,
     type LocationHost,
 } from "./location";
@@ -270,5 +271,22 @@ describe("Location URL and history.state synchronization", () => {
             tgdriveSearchOffset: 100,
         });
         expect(searchHistoryOffset(host.state)).toBe(100);
+    });
+
+    it("opens the sign-in form of an open demo and removes it after signing in", () => {
+        const host = createMemoryLocationHost(
+            "https://drive.test/?view=starred",
+            { tgdriveListing: { page: 2 } },
+        );
+        expect(readLocation(host).signIn).toBe(false);
+        expect(signInLocation(true, host).signIn).toBe(true);
+        expect(host.href).toBe("https://drive.test/?signin=1");
+        expect(signInLocation(false, host)).toMatchObject({
+            signIn: false,
+            path: "/",
+        });
+        expect(host.href).toBe("https://drive.test/");
+        // Every link inside the drive leaves the form.
+        expect(buildAppUrl("/", "files")).not.toContain("signin");
     });
 });

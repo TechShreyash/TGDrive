@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import secrets
+import time
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -48,6 +49,7 @@ from tgdrive.core.security import (
     client_group,
     credential_session_key,
     demo_admin_session_key,
+    demo_visitor_session_key,
     verify_password,
 )
 from tgdrive.core.workers import (
@@ -60,6 +62,7 @@ from tgdrive.media.port import MediaQueueFull
 from tgdrive.media.posters import load_poster, load_storyboard
 from tgdrive.media.previews import describe_media, describe_preview
 from tgdrive.media.thumbnails import ThumbnailCache, load_thumbnail
+from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.speedcheck.api import (
     close_speed_check,
@@ -88,7 +91,7 @@ from tgdrive.web.compression import (
     JsonCompressionMiddleware,
 )
 from tgdrive.web.context import AppWebContext
-from tgdrive.web.demo_access import session_access
+from tgdrive.web.demo_access import build_demo_router, session_access
 from tgdrive.web.file_delivery import (
     RECENT_WRITE_SECONDS,
     FileDeliveryHooks,
@@ -124,6 +127,8 @@ __all__ = ["RECENT_WRITE_SECONDS", "create_app", "require_admin"]
 logger = logging.getLogger(__name__)
 # How long, and how many at once, sign-ins wait for the one password check.
 LOGIN_WAIT_SECONDS = 2.0
+# Refused sign-ins of the same six hours are one event in the owner's Logs.
+SIGN_IN_GROUP_SECONDS = 6 * 3600
 LOGIN_QUEUE = 8
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 WEBSITE_DIR = PROJECT_DIR / "website"
@@ -270,6 +275,11 @@ def create_app(
                 settings.session_key, demo_credential.get_secret_value()
             )
             if demo_credential
+            else None
+        ),
+        demo_visitor_key=(
+            demo_visitor_session_key(settings.session_key, owner_credential)
+            if settings.open_demo
             else None
         ),
     )
@@ -660,6 +670,7 @@ def create_app(
             "demo_mode": settings.demo_mode,
             "demo_read_only": access["demo_read_only"],
             "demo_admin": access["demo_admin"],
+            "demo_open": access["demo_open"],
             "recovery_only": drive_admission(
                 _runtime(request), check_replica=False
             ).recovery_only,
@@ -724,6 +735,11 @@ def create_app(
         if not valid:
             # No address: proxies make it meaningless and it is personal data.
             logger.warning("Owner login failed: wrong password")
+            logs.record_system(
+                SystemOperation.OWNER_SIGN_IN,
+                "Warning",
+                group=f"refused-{int(time.time() // SIGN_IN_GROUP_SECONDS)}",
+            )
             return _json_error("Invalid password", 401)
         limiter.success(client_key)
         logger.info("Owner signed in%s", " (demo administrator)" if demo_admin else "")
@@ -759,6 +775,8 @@ def create_app(
             path="/",
         )
         return response
+
+    add_router(app, build_demo_router(settings, sessions))
 
     base_context = AppWebContext(
         settings=settings,

@@ -43,6 +43,7 @@ class ApiBodyGuardMiddleware:
         {
             "/api/checkPassword",
             "/api/logout",
+            "/api/demo/session",
             "/api/getDirectory",
             "/api/v1/shared/unlock",
             "/api/v1/shared/opens",
@@ -96,6 +97,9 @@ class ApiBodyGuardMiddleware:
             body_limit = 4096
         elif path in {"/api/v1/transfers/history/tasks", "/api/v1/jobs/cancel"}:
             body_limit = max(body_limit, 256 * 1024)
+        elif path == "/api/v1/transfers/links":
+            # A magnet link with many trackers can use 16 KiB.
+            body_limit = max(body_limit, 2 * 1024**2)
         lengths = [
             value
             for key, value in scope.get("headers", [])

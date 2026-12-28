@@ -303,11 +303,11 @@ class CatalogDeletionDomain:
                 self._session.change(
                     "deletions", "delete_many", {field: {"$in": pending}}
                 )
-            requests = self._requests()
+            waiting = self._requests()
             unlisted = [
                 identity
                 for identity in intent_ids
-                if (row := requests.get(identity)) is not None
+                if (row := waiting.get(identity)) is not None
                 and untouched.items() <= row.items()
             ]
             self._session.bump()

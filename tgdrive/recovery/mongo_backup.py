@@ -472,6 +472,22 @@ class MongoProtection:
             result["error"] = error
         return result
 
+    def health(self) -> tuple[float, bool, bool]:
+        """Read from memory: the newest confirmed backup, whether the owner asked
+        for it, and whether changes stay unprotected or need the owner."""
+        config, status = self._channel_state()
+        saved_at = timestamp(self._last_success_at)
+        manual = self._last_success_trigger == "manual"
+        if not config.get("enabled"):
+            return saved_at, manual, bool(self._last_error)
+        channel_at = timestamp(status.get("last_success_at"))
+        error = status.get("error") or {}
+        # Telegram asked for a pause; the next try follows on its own.
+        waiting = not error or error.get("code") == "REPLICA_FLOOD_WAIT"
+        # The main channel makes the backups while the backup channel cannot.
+        failing = not waiting and (self._failing or status.get("phase") == "error")
+        return max(saved_at, channel_at), manual and saved_at > channel_at, failing
+
     def _last_point(self, channel_status):
         """Return the revision and time of the newest confirmed restore point."""
         return max(

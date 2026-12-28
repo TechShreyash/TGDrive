@@ -7,12 +7,29 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from pydantic import ValidationError
 
 from tgdrive.storage.demo_files import check_path, check_transfer, restricted_writes
 from tgdrive.storage.mongo_store import MongoStore
-from tgdrive.transfers.tasks import TransferRecord, TransferRegistry
-from tgdrive.web.request_ids import RequestIdNotFound, TransferStart, TransferStarts
+from tgdrive.transfers.link_imports import LinkKind
+from tgdrive.transfers.remote import UnsafeRemoteURL
+from tgdrive.transfers.tasks import (
+    TransferCapacityError,
+    TransferRecord,
+    TransferRegistry,
+)
+from tgdrive.transfers.torrent import TorrentError
+from tgdrive.web.request_ids import (
+    RequestCapacityError,
+    RequestIdCancelled,
+    RequestIdConflict,
+    RequestIdNotFound,
+    TransferStart,
+    TransferStarts,
+)
 from tgdrive.web.schemas import (
+    LinkImport,
+    LinkImportsRequest,
     RemoteStartRequest,
     TorrentStartRequest,
     TransferCancelRequest,
@@ -40,6 +57,18 @@ class TransferManagerPort(Protocol):
         select_files: bool,
     ) -> Awaitable[TransferRecord]: ...
 
+    def check_link(self, kind: LinkKind, source: str) -> None: ...
+
+    def start_links(
+        self,
+        kind: LinkKind,
+        sources: list[str],
+        destination: str,
+        *,
+        single_threaded: bool,
+        select_files: bool,
+    ) -> Awaitable[list[TransferRecord]]: ...
+
     def cancel_job(self, job_id: str) -> Awaitable[TransferRecord]: ...
 
 
@@ -50,6 +79,19 @@ async def check_writable(check: Callable[..., None], *args: Any) -> None:
     """
     if restricted_writes.get():
         await asyncio.to_thread(check, *args)
+
+
+def _fingerprint(payload: RemoteStartRequest | TorrentStartRequest) -> tuple[str, ...]:
+    """Tell a repeated request from another import that uses the same ID."""
+    if isinstance(payload, TorrentStartRequest):
+        return ("torrent", payload.path, payload.url, str(payload.select_files))
+    return (
+        "remote",
+        payload.path,
+        str(payload.url),
+        payload.filename or "",
+        str(payload.single_threaded),
+    )
 
 
 async def _claim_and_start(
@@ -94,13 +136,7 @@ async def start_remote_transfer(
         starts,
         path=payload.path,
         client_request_id=payload.client_request_id,
-        fingerprint=(
-            "remote",
-            payload.path,
-            str(payload.url),
-            payload.filename or "",
-            str(payload.single_threaded),
-        ),
+        fingerprint=_fingerprint(payload),
         start=lambda: manager.start_remote(
             url=str(payload.url),
             destination=payload.path,
@@ -122,18 +158,133 @@ async def start_torrent_transfer(
         starts,
         path=payload.path,
         client_request_id=payload.client_request_id,
-        fingerprint=(
-            "torrent",
-            payload.path,
-            payload.url,
-            str(payload.select_files),
-        ),
+        fingerprint=_fingerprint(payload),
         start=lambda: manager.start_torrent(
             source=payload.url,
             destination=payload.path,
             select_files=payload.select_files,
         ),
     )
+
+
+def _link_request(
+    payload: LinkImportsRequest, link: LinkImport
+) -> RemoteStartRequest | TorrentStartRequest:
+    """The request that would import this link alone."""
+    values = {
+        "url": link.url,
+        "path": payload.path,
+        "client_request_id": link.client_request_id,
+    }
+    if payload.kind == "torrent":
+        return TorrentStartRequest.model_validate(
+            values | {"select_files": payload.select_files}
+        )
+    return RemoteStartRequest.model_validate(
+        values | {"singleThreaded": payload.single_threaded}
+    )
+
+
+def _refused_link(identity: str, exc: Exception) -> dict[str, Any]:
+    status, code, detail = 422, "INVALID_LINK", str(exc)
+    if isinstance(exc, ValidationError):
+        detail = "This is not a valid HTTP or HTTPS link."
+    elif isinstance(exc, UnsafeRemoteURL):
+        detail = detail[:1].upper() + detail[1:]
+    elif isinstance(exc, (RequestIdConflict, RequestIdCancelled)):
+        status, code = 409, "REQUEST_CONFLICT"
+    elif isinstance(exc, RequestCapacityError):
+        status, code = 503, "REQUEST_LIMIT_REACHED"
+    elif isinstance(exc, TransferCapacityError):
+        status, code = 429, exc.code
+    return {
+        "client_request_id": identity,
+        "status": status,
+        "code": code,
+        "error": detail,
+    }
+
+
+async def start_link_transfers(
+    store: MongoStore,
+    manager: TransferManagerPort,
+    starts: TransferStarts,
+    payload: LinkImportsRequest,
+) -> dict[str, Any]:
+    """Start several imports with one database write and report each link."""
+    await check_writable(check_path, store, payload.path)
+    refused: dict[str, dict[str, Any]] = {}
+    entries: dict[str, TransferStart] = {}
+    new: list[tuple[TransferStart, str]] = []
+    for link in payload.links:
+        identity = link.client_request_id
+        try:
+            item = _link_request(payload, link)
+            manager.check_link(payload.kind, str(item.url))
+            entry, created = starts.claim(identity, _fingerprint(item))
+        except (
+            ValidationError,
+            UnsafeRemoteURL,
+            TorrentError,
+            RequestIdConflict,
+            RequestIdCancelled,
+            RequestCapacityError,
+        ) as exc:
+            refused[identity] = _refused_link(identity, exc)
+            continue
+        entries[identity] = entry
+        if created:
+            new.append((entry, str(item.url)))
+    if new:
+        try:
+            records = await manager.start_links(
+                payload.kind,
+                [source for _, source in new],
+                payload.path,
+                single_threaded=payload.single_threaded,
+                select_files=payload.select_files,
+            )
+        except Exception as exc:
+            for entry, _ in new:
+                starts.fail(entry, str(exc) or type(exc).__name__)
+            raise
+        # Every job gets its request ID before anything else can wait.
+        cancelled = [
+            record.id
+            for (entry, _), record in zip(new, records, strict=False)
+            if starts.bind(entry, record)
+        ]
+        for entry, _ in new[len(records) :]:
+            full = TransferCapacityError()
+            starts.fail(entry, str(full))
+            refused[entry.request_id] = _refused_link(entry.request_id, full)
+        for identity in cancelled:
+            await manager.cancel_job(identity)
+    return {
+        "status": "ok",
+        "results": [
+            refused.get(link.client_request_id)
+            or _accepted_link(entries[link.client_request_id])
+            for link in payload.links
+        ],
+    }
+
+
+def _accepted_link(entry: TransferStart) -> dict[str, Any]:
+    if entry.record is None:
+        return {
+            "client_request_id": entry.request_id,
+            "status": 409,
+            "code": "REQUEST_IN_PROGRESS",
+            "error": "The server is still accepting this link. Try again in a moment.",
+        }
+    snapshot = entry.snapshot()
+    return {
+        "client_request_id": entry.request_id,
+        "status": 200,
+        "id": snapshot["id"],
+        "data": snapshot,
+    }
 
 
 def lookup_transfer_by_request(
@@ -192,6 +343,14 @@ def register_transfer_routes(
         payload: TorrentStartRequest, request: Request
     ) -> dict[str, Any]:
         return await start_torrent_transfer(
+            get_store(request), get_manager(request), starts, payload
+        )
+
+    @app.post("/api/v1/transfers/links", dependencies=admin)
+    async def start_links_v1(
+        payload: LinkImportsRequest, request: Request
+    ) -> dict[str, Any]:
+        return await start_link_transfers(
             get_store(request), get_manager(request), starts, payload
         )
 

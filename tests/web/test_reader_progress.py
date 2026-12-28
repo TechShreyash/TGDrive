@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -90,7 +91,8 @@ def test_unified_progress_routes_cross_context_and_remove_legacy_urls(reader_htt
     assert client.get(url).status_code == 422
     assert client.get(url, params={"kind": "audio"}).status_code == 422
 
-    with TestClient(client.app, base_url="https://testserver") as second:
+    # Entering a TestClient would start and stop the services of the open app.
+    with closing(TestClient(client.app, base_url="https://testserver")) as second:
         login(second)
         assert client.get(url, params={"kind": kind}).json() == {"progress": None}
         first = begin_session(client, url + "/session", kind).json()
