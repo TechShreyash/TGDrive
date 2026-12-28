@@ -415,8 +415,8 @@ class CatalogSession:
         change = self._pending
         assert change is not None
         increments = {"revision": revisions, "backed_up_revision": revisions}
-        if change.metadata is None:
-            increments["generation"] = 1  # Once per committing transaction.
+        if change.metadata is None and revisions:
+            increments["generation"] = 1  # Once per transaction.
         if (change.metadata or self._metadata).get("deletion_requests"):
             increments["deletion_requests_revision"] = revisions
         increments.update({name: value for name, value in counters.items() if value})

@@ -203,7 +203,7 @@ def batched_count(header):
 
 
 def continued_deletions(
-    catalog: dict[str, Any], deletions: Iterable[dict[str, Any]], channel_id: int
+    catalog: dict[str, Any], deletions: Iterable[dict[str, Any]], channel_id: int | None
 ) -> dict[str, Any]:
     """Catalog fields with which a restored drive finishes a backup's deletions.
 

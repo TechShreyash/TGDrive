@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import threading
 import time
 from contextlib import contextmanager
 from typing import Any, cast
@@ -10,7 +11,9 @@ from typing import Any, cast
 import pytest
 
 from tests.storage.test_catalog_session import UnreliableBackend
+from tests.support import previous_version_deletions
 from tests.support.mongo_fixtures import FakeMongoBackend
+from tests.support.previous_version_deletions import check_previous_version
 from tgdrive.core.errors import TrashedItemError, ValidationError
 from tgdrive.storage import (
     catalog_common,
@@ -265,7 +268,9 @@ def small_steps(monkeypatch):
     monkeypatch.setattr(catalog_common, "BATCH_SIZE", 3)
     monkeypatch.setattr(catalog_deletions, "LISTED_AT_ONCE", 3)
     monkeypatch.setattr(catalog_deletions, "_MANIFEST_ROWS", 1)
-    monkeypatch.setattr(deletion_batches, "BUCKET_SIZE", 2)
+    # Both versions use 512; the smaller number makes several rows.
+    for module in (deletion_batches, previous_version_deletions):
+        monkeypatch.setattr(module, "BUCKET_SIZE", 2)
 
 
 def shown(store) -> set[str]:
@@ -365,6 +370,7 @@ def test_a_deletion_killed_at_any_step_stays_hidden_and_goes_on(store, saved):
         after = opened(backend)
         present = {row["_id"] for row in backend.db.nodes.rows}
         assert kept <= present
+        accepted = check_previous_version(backend.rows())
         copied = after.export()  # Checks that the listed messages match the items.
         if after.pending_deletions():
             assert outer[1:] in present
@@ -374,6 +380,7 @@ def test_a_deletion_killed_at_any_step_stays_hidden_and_goes_on(store, saved):
             with pytest.raises(ValidationError, match="pending permanent deletion"):
                 after.delete(outer)
             whole = removed <= present
+            assert len(accepted) == len(copied["deletions"])
             seen.add((whole, bool(copied["deletions"])))
             assert whole or copied["deletions"]
             after.finish_deletion(intent, return_messages=False)
@@ -422,3 +429,169 @@ def test_a_deletion_stops_between_two_batches_and_is_never_taken_back(store):
     assert [row["_id"] for row in store.db.nodes.rows] == [ROOT_ID]
     assert store.export()["deletions"][0]["error"] is None
     store.close()
+
+
+@pytest.mark.usefixtures("small_steps")
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_kill_while_many_links_are_revoked_leaves_none_that_works(store, saved):
+    """Moving to Trash and revoking the links is one change, whatever their number."""
+    outer, inner = tree(store)
+    inside = [
+        store.create_share(path) for path in (outer, inner, *files(store, inner, 5))
+    ]
+    [other] = files(store, "/", 1)
+    outside = store.create_share(other)
+    backend = MortalBackend(
+        {name: rows.rows for name, rows in store.db.collections.items()}
+    )
+    first = opened(backend)
+    calls = []
+    change = first._catalog_session.change
+
+    def noted(collection, operation, *args, **kwargs):
+        calls.append((collection, operation))
+        return change(collection, operation, *args, **kwargs)
+
+    first._catalog_session.change = noted
+    backend.left, backend.saved = 0, saved
+    with pytest.raises(Killed):
+        first.set_trashed(outer, True)
+    assert calls.count(("shares", "delete_many")) > 1  # Really in batches.
+
+    after = opened(MortalBackend(backend.rows()))
+    trashed = outer[1:] in after.list_trash()
+    assert trashed is saved
+    assert after.db.shares.count_documents({}) == (1 if saved else 8)
+    for link in inside:
+        if saved:
+            with pytest.raises(PermissionError):
+                after.share_password_hash(link)
+        else:
+            assert after.share_password_hash(link) is None
+    assert after.share_password_hash(outside) is None
+    after.close()
+
+
+def test_a_link_into_a_trashed_folder_is_refused_even_if_it_still_exists(store):
+    outer, inner = tree(store)
+    [inside] = files(store, inner, 1)
+    link, _ = store.create_share(inner), store.create_share(outer)
+    assert store.authorize_file(inside, link)
+    kept = copy.deepcopy(store.db.shares.rows)
+    store.set_trashed(outer, True)
+    store.db.shares.rows = kept
+    store = opened(store.backend)
+    assert store.db.shares.count_documents({}) == 2
+    assert not store.authorize_file(inside, link)
+    assert store.authorize_directory(inner, link) is None
+    store.close()
+
+
+@pytest.mark.usefixtures("small_steps")
+def test_a_deletion_not_begun_is_dropped_once_an_older_version_changed_something(store):
+    outer, _ = tree(store)
+    store.set_trashed(outer, True)
+    intent = store.begin_deletion(outer)["id"]
+    files(store, "/", 1)  # Further changes of this version keep it.
+    store.close()
+    store = opened(store.backend)
+    assert [row["id"] for row in store.pending_deletions()] == [intent]
+    assert not store.list_trash()
+    # The older version finds nothing unfinished, so it can use the item.
+    assert (
+        check_previous_version({n: c.rows for n, c in store.db.collections.items()})
+        == []
+    )
+    store.db.nodes.update_one({"_id": outer[1:]}, {"$set": {"starred": True}})
+    store.db.catalog.update_one({"_id": "catalog"}, {"$inc": {"revision": 1}})
+    store.close()
+
+    store = opened(store.backend)
+    assert store.pending_deletions() == []
+    assert store.deletion_intent(intent, include_completed=True) is None
+    assert outer[1:] in store.list_trash()
+    # It can be restored, or deleted again.
+    store.set_trashed(outer, False)
+    store.set_trashed(outer, True)
+    again = store.begin_deletion(outer)["id"]
+    files(store, "/", 1)
+    store.close()
+    store = opened(store.backend)
+    store.finish_deletion(again)
+    assert store.db.nodes.count_documents({"_id": outer[1:]}) == 0
+    store.close()
+
+
+@pytest.mark.usefixtures("small_steps")
+def test_an_unlisted_deletion_can_fail_and_be_retried_or_withdrawn(store):
+    outer, _ = tree(store)
+    other, _ = tree(store, "Other")
+    store.set_trashed_many([outer, other], True)
+    first, second = store.begin_deletions([outer, other])
+    store.fail_deletion(first["id"], "An upload could not be stopped")
+    assert store.deletion_intent(first["id"])["state"] == "failed"
+    assert outer[1:] in store.list_trash() and other[1:] not in store.list_trash()
+    store.withdraw_deletions([first["id"], second["id"]])
+    assert [row["id"] for row in store.pending_deletions()] == [first["id"]]
+    assert other[1:] in store.list_trash()
+    with pytest.raises(ValidationError, match="unrelated messages"):
+        store.confirm_deletion_messages(first["id"], [1])
+    store.confirm_deletion_messages(first["id"], [])
+    assert store.begin_deletion(outer)["id"] == first["id"]
+    assert store.deletion_intent(first["id"])["error"] is None
+    assert outer[1:] not in store.list_trash()
+    store.finish_deletion(first["id"])
+    assert store.deletion_intent(first["id"]) is None
+    done = store.deletion_intent(first["id"], include_completed=True)
+    assert done["state"] == "completed" and "message_count" not in done
+
+
+@pytest.mark.usefixtures("small_steps")
+def test_very_many_waiting_deletions_do_not_grow_the_catalog_document(
+    store, monkeypatch
+):
+    monkeypatch.setattr(catalog_deletions, "_MAX_REQUESTS", 1)
+    outer, _ = tree(store)
+    other, _ = tree(store, "Other")
+    store.set_trashed_many([outer, other], True)
+    first, second = (store.begin_deletion(path) for path in (outer, other))
+    assert first["message_count"] == 0 and second["message_count"] == 7
+    assert (
+        len(
+            check_previous_version(
+                {name: rows.rows for name, rows in store.db.collections.items()}
+            )
+        )
+        == 1
+    )
+    for intent in (first, second):
+        store.finish_deletion(intent["id"])
+    assert store.db.nodes.count_documents({}) == 1
+
+
+def test_closing_does_not_wait_for_a_running_count(store, monkeypatch):
+    monkeypatch.setattr(catalog_totals, "_DELAY_SECONDS", 0)
+    counting, answered = threading.Event(), threading.Event()
+    recount = catalog_totals.recount_totals
+
+    def slow(*args, **kwargs):
+        counting.set()
+        assert answered.wait(5)
+        return recount(*args, **kwargs)
+
+    monkeypatch.setattr(catalog_totals, "recount_totals", slow)
+    running = opened(store.backend, background=True)
+    outer, _ = tree(running)
+    running.set_trashed(outer, True)
+    assert counting.wait(5)
+    [thread] = [row for row in threading.enumerate() if row.name == "drive-totals"]
+    assert thread.daemon  # The process does not wait for it either.
+    started = time.monotonic()
+    running.close()
+    assert time.monotonic() - started < 1
+    before = copy.deepcopy(store.db.catalog.rows[0])
+    answered.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    # A late answer changes nothing; the next start counts again.
+    assert store.db.catalog.rows[0] == before and pending(store) == 1

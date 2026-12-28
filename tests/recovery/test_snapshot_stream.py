@@ -215,6 +215,33 @@ def test_derived_snapshot_rebases_catalog_and_clears_mutation_receipts(
         assert list(derived.records(name)) == []
 
 
+def test_a_copy_for_another_channel_goes_on_with_running_deletions(source, tmp_path):
+    """The records hold message numbers of the old channel; the item does not."""
+    settings, backend, store, _session = source
+    [node] = [row for row in backend.db.nodes.rows if row["kind"] == "file"]
+    path = "/" + node["_id"]
+    store.set_trashed(path, True)
+    intent = store.begin_deletion(path, channel_id=settings.storage_channel)
+    staged = staged_source(source, tmp_path)
+    target = -1002234567890
+    for round_, channel in enumerate((target, target - 1)):
+        # A second copy of the copy keeps it as well.
+        rebased = tmp_path / f"rebased-{round_}.json"
+        snapshot_stream.write_staged_json(
+            staged,
+            rebased,
+            settings,
+            target_channel=channel,
+            mapping=lambda message: message + 100,
+        )
+        staged = stage_snapshot(rebased, tmp_path / f"rebased-{round_}.sqlite")
+        assert list(staged.records("deletions")) == []
+        [waiting] = staged.catalog["deletion_requests"].values()
+        assert waiting["root_id"] == node["_id"] and waiting["path"] == path
+        assert waiting["channel_id"] == channel and waiting["id"] != intent["id"]
+        assert waiting["message_ids"] == []
+
+
 def test_invalid_staged_mapping_preserves_previous_confirmed_ciphertext(
     source, tmp_path
 ):

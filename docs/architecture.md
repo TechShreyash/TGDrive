@@ -821,18 +821,19 @@ revokes the links. From then on the item is hidden and cannot be restored, moved
 changed.
 
 A selection with at most 1,000 items below its folders also lists its Telegram
-messages in that transaction. With more, the intent starts with `message_count: 0`,
-which means "not listed yet", and its job lists the messages first. Lists of more
-than 512 messages use companion rows covering up to 512 distinct IDs each. A
-subtree of at most 1,000 items is removed in a single transaction with the
-completion marker.
+messages in that transaction and saves the intent in `deletions`. Lists of more than
+512 messages use companion rows covering up to 512 distinct IDs each. A subtree of at
+most 1,000 items is removed in a single transaction with the completion marker.
 
-For a larger one the job does this:
+With more items the intent first waits in `deletion_requests` in the catalog document,
+with `message_count: 0`, and its job lists the messages. (With 1,000 requests waiting,
+all messages are listed at once again, so that document stays small.) The job does
+this:
 
 1. It writes a disposable local plan of the subtree. The pending intent keeps the
    subtree as it is.
-2. It saves the message list in small transactions and publishes it with the count.
-   Nothing is removed before that.
+2. One transaction moves the intent to `deletions` together with its whole message
+   list, about 2,000 rows for a million messages. Nothing is removed before that.
 3. Each transaction removes up to 1,000 items, descendants before their parents,
    expires their upload records and updates the trash totals and the list together.
    A document leaves the list when its last reference in the subtree is removed.
@@ -845,14 +846,15 @@ gone, the intent says so, and neither a failed job nor a lost job record can sho
 the item again. Large folders are removed one after another.
 
 Every saved state is valid for a backup and is checked against the retained subtree.
-A backup made before the list is published leaves this intent out, so the restored
-drive has the whole item in Trash. An older version continues a removal that has
-started. It cannot start one that is not listed yet: the item stays hidden and
-complete, and the backups of that version fail until this version has finished the
-removal.
+An older version opens the drive in each of them. It continues a removal that is
+listed. It does not know requests: for it the whole item is in Trash and can be
+restored or deleted again. `deletion_requests_revision` rises together with the
+catalog revision. If the two differ at startup, an older version has changed
+something, so the requests are dropped and the items stay in Trash.
 
-Same-channel and independent restore continue to discard source deletion intents
-before replacing the destination catalog.
+A restore does not keep deletion records, because its channel can number the messages
+differently. It turns each pending deletion of the backup into a request, and the
+restored drive finishes it. A failed deletion is an ordinary item in Trash again.
 
 ### Finished history
 
