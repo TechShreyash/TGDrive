@@ -518,6 +518,17 @@ On 28 and 29 December 2026, with revision `7e88039b` of the `dev` branch, before
   longer in the first round than in the third. We do not know why. In the drive with 1,000,000 items, the
   slowest 5 % of 100 people waited 0.6 to 1.5 seconds.
 
+**Known mistakes of these runs.** All results on this page are of revision `7e88039b`. Later versions differ:
+
+- **8 files at once:** the runs with 8 and 16 concurrent transfers sent them right after a start of
+  TGDrive, all others later. After a start, that revision sent one file at a time and allowed one more every five
+  seconds. So these runs show the start and [not the setting](../speed.md#many-files-at-once). The 100 small
+  files were sent in the opposite order, so their difference says nothing about the setting either.
+- **600 and 1,000 people:** the waits of about 15 seconds were new connections. That revision accepted
+  one in each turn of its event loop, while people with an open connection went on.
+- **100 people in the drive with 1,000,000 items:** each search read the whole path of up to 2,000 folders one
+  by one. The folders of `grow` are nested 200 deep on average, more than in most real drives.
+
 ## Repeat the measurement
 
 > [!WARNING]

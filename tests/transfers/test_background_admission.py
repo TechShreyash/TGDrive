@@ -24,8 +24,30 @@ def sample(admission, *, cpu=25, preview_waiting=False, lanes=50, memory=1024**3
     )
 
 
+@pytest.mark.parametrize(
+    ("room", "places"),
+    [
+        ({}, 16),
+        ({"lanes": 3}, 3),  # One bot.
+        ({"memory": 40 * 1024**2}, 2),  # A very small server.
+        ({"cpu": 90}, 1),
+        ({"preview_waiting": True}, 1),
+    ],
+)
+def test_the_first_files_after_a_start_do_not_wait_for_each_other(room, places):
+    admission = BackgroundAdmission()
+    sample(admission, lanes=0)  # Telegram is not connected yet.
+    assert admission.limit == 1
+    sample(admission, **room)
+    assert admission.limit == places
+    # Afterwards only demand adds places.
+    sample(admission, **room)
+    assert admission.limit == places
+
+
 async def test_bot_jobs_grow_under_demand_and_keep_active_work_under_pressure():
     admission = BackgroundAdmission()
+    sample(admission, lanes=1)
     registry = TransferRegistry(ttl_seconds=60)
     manager = cast(
         TransferManager,

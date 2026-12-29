@@ -24,6 +24,10 @@ KEEP_ALIVE_SECONDS = 100
 # closing the drive this stays below the 30 s that Docker hosts often allow.
 GRACEFUL_SHUTDOWN_SECONDS = 10
 MAX_OPEN_FILES = 65536
+# uvloop accepts one new connection for each listener in a turn of the event loop,
+# and a turn takes long when many people click. With one listener, 1,000 people at
+# once let newcomers wait for 15 seconds. The others cost 0.2 ms per new connection.
+LISTENERS = 128
 
 
 # This name in TGDRIVE_PROXY_HOSTS means the container's own network gateway: Docker
@@ -101,6 +105,13 @@ def trusted_proxy_ips() -> str:
     return ProxyAddresses()()
 
 
+def listeners(config: uvicorn.Config) -> list[socket.socket]:
+    """The server's port, several times. All copies share one queue of newcomers."""
+    port = config.bind_socket()
+    port.set_inheritable(False)  # Helper programs must not keep the port open.
+    return [port, *(port.dup() for _ in range(LISTENERS - 1))]
+
+
 class Server(uvicorn.Server):
     """Uvicorn, plus an early shutdown signal and a stop after a fatal error."""
 
@@ -111,6 +122,9 @@ class Server(uvicorn.Server):
         """Stop cleanly with an error, so the container is started again."""
         self.exit_code = 1
         self.should_exit = True
+
+    def run(self, sockets: list[socket.socket] | None = None) -> None:
+        super().run(sockets or listeners(self.config))
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         state = self.app.state

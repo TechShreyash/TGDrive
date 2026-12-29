@@ -133,7 +133,8 @@ if you upload thousands of small files.
 
 ### Many files at once
 
-**Concurrent transfers** is the number of uploads that run together. More is not always faster:
+**Concurrent transfers** is the number of uploads that the server receives together. It does not decide how
+many files go to Telegram at once: that depends on the bots, and each bot sends one document at a time.
 
 <!-- transfers:start -->
 
@@ -150,8 +151,13 @@ if you upload thousands of small files.
 
 <!-- transfers:end -->
 
-With 8 at once, Telegram asked the bots to pause more often. Large files got slower and small ones a
-little faster. Leave the setting on automatic.
+**This table does not compare the setting.** The runs with 8 and 16 were the first uploads after a start of
+TGDrive, and the runs with 4 were not. After a start, that version sent one file at a time and
+allowed one more every five seconds.
+
+**Newer than the table:** since the version after revision `7e88039b`, TGDrive uses all bots at once from
+the start. The first 8 files after a start took 25 seconds instead of 36 to 41: two runs with 334 and 347 Mbps, after
+three with 208 to 240, on 29 December 2026. Leave the setting on automatic.
 
 ## A close database
 
@@ -253,8 +259,14 @@ The largest folder held a fifth of all items: 200,000 in the drive with a millio
 opened before. A large folder opens in a sixth of a second the first time.
 
 **What gets slow:** many people at once. In a drive with a million items, 100 people opened folders and
-searched for single letters. One answer in a hundred took more than ten seconds, and TGDrive's
-one core for web pages was full. One person alone does not notice this.
+searched for single letters. One answer in a hundred took more than ten seconds. One person alone does not
+notice this.
+
+**Newer than the table:** since the version after revision `7e88039b`, a search reads each folder above its
+results once, and no longer once for each result. With 100 people right after a start, half of the searches took
+0.2 seconds instead of 15, and 99 % of all answers came within 1.3 seconds instead of 15.8 (one run each,
+29 December 2026). The folders of this test drive are nested 200 deep on average, which made the old way very
+slow. In a drive with fewer levels, the difference is smaller.
 
 **What to do:** nothing for one person or a family. MongoDB used about 800 MB of memory with a million
 items.
@@ -263,10 +275,12 @@ items.
 
 - **More CPU for uploads and downloads from Telegram.** One core sent 438 Mbps, twelve sent 436.
 - **More than four bots for one large file,** or for people who watch videos from Telegram.
-- **More concurrent transfers for large files.** It made them [slower](#many-files-at-once).
+- **More concurrent transfers for large files.** The bots [decide](#many-files-at-once).
 - **More bots for files that are cached.** Telegram has nothing to do there.
 - **A stronger server for 1,000 people who all browse at the same moment.** The slowest 5 % of their
-  clicks took about 15 seconds on every size. With 100 people it was 34 ms or less.
+  clicks took about 15 seconds on every size. With 100 people it was 34 ms or less. The 15 seconds were a
+  mistake in TGDrive: it let new connections in too slowly. Since the version after revision `7e88039b` it is
+  2.7 seconds, and everybody waits about equally long (one run, 29 December 2026).
 - **More bots against a slow first byte.** In these measurements, the first download with 8 or 11 bots
   sometimes started after almost 3 seconds instead of half a second. One of the bots lives in another
   Telegram data center, and TGDrive waited while it connected. Now it asks a bot that is connected already.

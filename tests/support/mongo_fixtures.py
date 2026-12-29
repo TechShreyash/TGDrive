@@ -8,7 +8,7 @@ import threading
 from contextlib import contextmanager, nullcontext
 from functools import wraps
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 from pymongo import (
     DeleteMany,
@@ -288,7 +288,7 @@ class Collection:
     @_locked
     def aggregate(self, pipeline, **_kwargs):
         """Evaluate the aggregation shapes used by the catalog tests."""
-        rows = list(self.rows)
+        rows: list[Any] = list(self.rows)
         for stage in pipeline:
             if "$match" in stage:
                 _check_query(stage["$match"])
@@ -302,7 +302,12 @@ class Collection:
                 result = []
                 for row in rows:
                     found, seen, depth = [], set(), 0
-                    frontier = [row.get(spec["startWith"].removeprefix("$"))]
+                    start = spec["startWith"]
+                    frontier = (
+                        list(start["$literal"])
+                        if isinstance(start, dict)
+                        else [row.get(start.removeprefix("$"))]
+                    )
                     while frontier:
                         following = []
                         for key in frontier:
@@ -318,6 +323,14 @@ class Collection:
                         frontier, depth = following, depth + 1
                     result.append(dict(copy.deepcopy(row), **{spec["as"]: found}))
                 rows = result
+            elif "$unwind" in stage:
+                field = stage["$unwind"].removeprefix("$")
+                rows = [
+                    dict(row, **{field: item}) for row in rows for item in row[field]
+                ]
+            elif "$replaceRoot" in stage:
+                field = stage["$replaceRoot"]["newRoot"].removeprefix("$")
+                rows = [row[field] for row in rows]
             elif "$lookup" in stage:
                 spec = stage["$lookup"]
                 match, project = spec["pipeline"]

@@ -16,6 +16,7 @@ from tgdrive.core.errors import (
     TrashedItemError,
     ValidationError,
 )
+from tgdrive.storage.catalog_cache import join_chains
 from tgdrive.storage.catalog_session import CatalogSession
 from tgdrive.storage.demo_files import DEMO_FILES_ID, check_ids, restricted_writes
 from tgdrive.storage.store import (
@@ -241,40 +242,31 @@ class CatalogGraph:
             "nodes", {"_id": identity}, None if full else LIGHT_NODE_PROJECTION
         )
 
-    def _lookup_chains(
-        self,
-        match: dict[str, Any],
-        *,
-        full: bool = False,
-        batch_projection: bool = False,
-        share_hash: str | None = None,
-    ) -> list[Chain]:
-        if batch_projection:
-            project: dict[str, Any] = dict.fromkeys(_CHAIN_FIELDS, 1)
-            project |= {"up." + field: 1 for field in (*_CHAIN_FIELDS, "depth")}
-        else:
-            project = {
-                "tokens": 0,
-                "up.tokens": 0,
-                "up.parts": 0,
-                "up.poster": 0,
-                "up.thumbnail": 0,
-                "up.storyboard": 0,
-                "up.preview_failures": 0,
-                **(
-                    {}
-                    if full
-                    else {
-                        "parts": 0,
-                        "poster": 0,
-                        "thumbnail": 0,
-                        "storyboard": 0,
-                        "preview_failures": 0,
-                    }
-                ),
-            }
+    def _lookup_chain(
+        self, identity: str, *, full: bool = False, share_hash: str | None = None
+    ) -> Chain | None:
+        project = {
+            "tokens": 0,
+            "up.tokens": 0,
+            "up.parts": 0,
+            "up.poster": 0,
+            "up.thumbnail": 0,
+            "up.storyboard": 0,
+            "up.preview_failures": 0,
+            **(
+                {}
+                if full
+                else {
+                    "parts": 0,
+                    "poster": 0,
+                    "thumbnail": 0,
+                    "storyboard": 0,
+                    "preview_failures": 0,
+                }
+            ),
+        }
         stages: list[dict[str, Any]] = [
-            {"$match": match},
+            {"$match": {"_id": identity}},
             {
                 "$graphLookup": {
                     "from": "nodes",
@@ -300,13 +292,10 @@ class CatalogGraph:
                     }
                 }
             )
-        rows = list(
-            self._session.db.nodes.aggregate(stages, session=self._session.session)
-        )
-        chains: list[Chain] = []
-        for node in rows:
-            if not batch_projection:
-                node["_full"] = full
+        for node in self._session.db.nodes.aggregate(
+            stages, session=self._session.session
+        ):
+            node["_full"] = full
             up = sorted(node.pop("up"), key=lambda row: -row["depth"])
             chain = [*up, node]
             if chain[0]["_id"] != ROOT_ID or any(
@@ -314,24 +303,38 @@ class CatalogGraph:
                 for index in range(1, len(chain))
             ):
                 raise CorruptStoreError("Invalid catalog ancestry")
-            chains.append(chain)
-        return chains
+            return chain
+        return None
+
+    def _lookup_rows(self, identities: list[str]) -> dict[str, dict[str, Any]]:
+        """These items and every folder above them, each one once.
+
+        A search finds items in up to 1,000 folders. One path for each of them
+        repeated the folders near the root 1,000 times.
+        """
+        rows = self._session.db.nodes.aggregate(
+            [
+                {"$match": {"_id": ROOT_ID}},  # One document to start from.
+                {
+                    "$graphLookup": {
+                        "from": "nodes",
+                        "startWith": {"$literal": identities},
+                        "connectFromField": "parent_id",
+                        "connectToField": "_id",
+                        "as": "row",
+                    }
+                },
+                {"$unwind": "$row"},
+                {"$replaceRoot": {"newRoot": "$row"}},
+                {"$project": dict.fromkeys(_CHAIN_FIELDS, 1)},
+            ],
+            session=self._session.session,
+        )
+        return {row["_id"]: row for row in rows}
 
     def _state(self) -> int | None:
         """The version that remembered rows must have inside a snapshot."""
         return self._session.version() if self._session.session is not None else None
-
-    def _remember(self, version: int | None, chains: Iterable[Chain]) -> None:
-        if (cache := self._session.cache()) is None:
-            return
-        for chain in chains:
-            node = chain[-1]
-            folder = node["kind"] == "folder"
-            cache.remember(
-                version,
-                chain if folder else chain[:-1],
-                file=node if node.get("_full") and not folder else None,
-            )
 
     def ancestors(
         self,
@@ -360,16 +363,23 @@ class CatalogGraph:
                 # Both answers are one state only if nothing changed in between.
                 if version is not None and cache.version() == version:
                     return chain
-        chains = self._lookup_chains(
-            {"_id": identity}, full=full, share_hash=share_hash
-        )
-        if not chains:
+        chain = self._lookup_chain(identity, full=full, share_hash=share_hash)
+        if chain is None:
             raise NotFoundError("Item not found")
-        self._remember(version, chains)
-        return chains[0]
+        if (cache := self._session.cache()) is not None:
+            folder = chain[-1]["kind"] == "folder"
+            cache.remember(
+                version,
+                chain if folder else chain[:-1],
+                file=chain[-1] if full and not folder else None,
+            )
+        return chain
 
     def chains(self, identities: set[str] | list[str]) -> dict[str, Chain]:
-        """Root-first ancestor chains (names, trash state) for many items at once."""
+        """Root-first ancestor chains (names, trash state) for many items at once.
+
+        Chains can share the rows of the folders above their items.
+        """
         return self._chains(identities)
 
     def _chains(
@@ -378,19 +388,22 @@ class CatalogGraph:
         result: dict[str, Chain] = {}
         cache = None if fresh else self._session.cache()
         if cache is not None:
-            state = self._state()
-            for identity in identities:
-                if (chain := cache.chain(identity, version=state)) is not None:
-                    result[identity] = chain
+            result = cache.chains(identities, version=self._state())
         missing = sorted(set(identities) - result.keys())
         for start in range(0, len(missing), self.batch_size):
             version = self._session.version()
-            found = self._lookup_chains(
-                {"_id": {"$in": missing[start : start + self.batch_size]}},
-                batch_projection=True,
-            )
-            self._remember(version, found)
-            result.update((chain[-1]["_id"], chain) for chain in found)
+            wanted = missing[start : start + self.batch_size]
+            rows = self._lookup_rows(wanted)
+            # Callers may change the row of an item, but not the folders above it.
+            items = {key: dict(rows[key]) for key in wanted if key in rows}
+            found = join_chains(items, rows.get)
+            if len(found) != len(items):
+                raise CorruptStoreError("Invalid catalog ancestry")
+            if (cache := self._session.cache()) is not None:
+                cache.remember(
+                    version, [row for row in rows.values() if row["kind"] == "folder"]
+                )
+            result |= found
         return result
 
     @staticmethod

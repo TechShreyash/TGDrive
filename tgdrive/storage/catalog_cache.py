@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from tgdrive.storage.store import ROOT_ID
@@ -63,6 +63,32 @@ type Counts = tuple[int, int]
 type Page = tuple[tuple[Row, ...], Counts]
 
 
+def join_chains(
+    items: dict[str, Row], folder: Callable[[str], Row | None]
+) -> dict[str, list[Row]]:
+    """The ancestry of each item from the root down, without the incomplete ones.
+
+    A search asks for 1,000 folders that are often in the same few places, so their
+    chains share the rows above the item itself. Do not change those.
+    """
+    joined: dict[str, list[Row]] = {}
+    above: dict[str | None, list[Row] | None] = {None: []}
+    for identity, item in items.items():
+        way = []
+        parent = item["parent_id"]
+        while parent not in above and (row := folder(parent)) is not None:
+            way.append(row)
+            parent = row["parent_id"]
+        rows = above.get(parent)  # None: a folder is missing.
+        for row in reversed(way):
+            if rows is not None:
+                rows = [*rows, row]
+            above[row["_id"]] = rows
+        if rows is not None and (rows or [item])[0]["_id"] == ROOT_ID:
+            joined[identity] = [*rows, item]
+    return joined
+
+
 class CatalogCache:
     """Shared by every store opened on one database connection."""
 
@@ -92,29 +118,35 @@ class CatalogCache:
     def chain(
         self, identity: str, *, full: bool = False, version: int | None = None
     ) -> list[Row] | None:
-        """Copies of the root-first ancestry of a remembered item.
+        """Copies of the root-first ancestry of a remembered item."""
+        return self.chains((identity,), full=full, version=version).get(identity)
+
+    def chains(
+        self,
+        identities: Iterable[str],
+        *,
+        full: bool = False,
+        version: int | None = None,
+    ) -> dict[str, list[Row]]:
+        """The ancestry of every remembered item among these; see ``join_chains``.
 
         With ``version`` the answer must still belong to that state.
         """
+        items: dict[str, Row] = {}
         with self._lock:
             if self._suspended or (version is not None and version != self._version):
-                return None
-            if (file := self._files.get(identity)) is not None:
-                self._files.move_to_end(identity)
-                node = dict(file, _full=True)
-            elif identity in self._folders:
-                node = self._folder(identity)
-                if full:
-                    node["_full"] = True
-            else:
-                return None
-            chain = [node]
-            while (parent := chain[-1]["parent_id"]) is not None:
-                if parent not in self._folders:
-                    return None
-                chain.append(self._folder(parent))
-        chain.reverse()
-        return chain if chain[0]["_id"] == ROOT_ID else None
+                return {}
+            for identity in identities:
+                if (file := self._files.get(identity)) is not None:
+                    self._files.move_to_end(identity)
+                    items[identity] = dict(file, _full=True)
+                elif identity in self._folders:
+                    items[identity] = self._folder(identity)
+                    if full:
+                        items[identity]["_full"] = True
+            return join_chains(
+                items, lambda key: self._folder(key) if key in self._folders else None
+            )
 
     def _folder(self, identity: str) -> Row:
         row = {"_id": identity, "kind": "folder"}

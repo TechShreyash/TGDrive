@@ -10,13 +10,17 @@ from contextvars import ContextVar
 
 _active_slot: ContextVar[object] = ContextVar("background_slot", default=None)
 JOB_MEMORY_HEADROOM = 16 * 1024**2
+# Places after a start, if the server and the accounts have room. With one, and one
+# more every five seconds, the first files after a start went to Telegram one by one.
+START_PLACES = 16
 
 
 class BackgroundAdmission:
     """Grow with sustained demand and shrink without interrupting active work."""
 
     def __init__(self):
-        self.target = 1
+        self.target = 1  # Until the server and the accounts are known.
+        self._started = False
         self.active = 0
         self.pending_previews = 0
         self._waiters: deque[object] = deque()
@@ -68,8 +72,12 @@ class BackgroundAdmission:
                 <= disk_reserve
             )
         )
+        first = lanes > 0 and not self._started
+        self._started |= first
         if pressure:
             self.target = max(1, min(ceiling, self.target // 2))
+        elif first:
+            self.target = min(ceiling, START_PLACES)
         elif (
             self.target < ceiling
             and not self.pending_previews

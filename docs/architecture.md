@@ -140,7 +140,7 @@ sizes and checksums.
 | Folder page | Index on parent, Trash state and sort field. A jump skips index entries from the nearer end and reads only its page. With a type filter sorted by size or date, it also reads what it skips |
 | Sorted Starred or Trash page | Partial index on the mark, the kind and the sort field |
 | Duplicate name | Unique index on parent and case-folded name |
-| Location, breadcrumbs, scope of a link, Trash state | One `$graphLookup` up the parents |
+| Location, breadcrumbs, scope of a link, Trash state | One `$graphLookup` up the parents. For many items, such as search results, it returns each folder once |
 | Search | Index of word starts, at most 1,000 matches ranked. The first ones of the index are taken, so a common word costs no more than a rare one, and names that start with the text come from an index on names |
 | Drive totals | Counters that every write updates |
 | Old deletions, folder preparations, expired links | TTL indexes, after 7 or 30 days |
@@ -449,9 +449,10 @@ copy to the private storage channel, so that all accounts read it. The owner can
 ### URL and torrent imports
 
 **Background work shares one number of places,** the resource governor (`core/governor.py`): sending to Telegram,
-URL and torrent downloads, preloads and bot imports. It starts with one place and adds more while CPU, memory, disk
-and Telegram have room. Under pressure it gives out fewer; running work is not stopped. **Receiving chunks does not
-use it,** so a browser never waits behind Telegram.
+URL and torrent downloads, preloads and bot imports. It starts with up to 16 places, as many as CPU, memory and
+the Telegram accounts have room for, and adds more while files wait. Under pressure it gives out fewer; running work
+is not stopped. **Receiving chunks does not use it,** so a browser never waits behind Telegram. How many large files
+go to Telegram at once depends on these places and on the bots, because each bot sends one document at a time.
 
 - **Concurrent transfers** changes the limits of URL, torrent and upload work without a restart. Twice as many
   chunks can arrive at once if the memory allows it.

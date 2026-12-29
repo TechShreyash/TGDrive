@@ -57,6 +57,33 @@ def test_repeated_access_checks_ask_for_the_folders_once(store, shared, lookups)
     assert len(lookups) == 1  # The file itself; its folders were known already.
 
 
+def test_a_search_reads_the_folders_above_its_matches_once(store, monkeypatch):
+    path = ""
+    for level in range(5):
+        path += "/" + store.create_folder(path or "/", f"level {level}")["id"]
+    inner = ""
+    for number in range(8):
+        inner = f"{path}/{store.create_folder(path, f'folder {number}')['id']}"
+        store.add_file(inner, f"apple {number}.txt", 5, number + 1)
+    store.set_trashed(inner, True)
+    before = store.search_page("apple")
+    store.backend.catalog_cache.reset(store.revision)  # As after a start.
+    read = []
+    aggregate = store.db.nodes.aggregate
+
+    def counted(stages, **options):
+        rows = list(aggregate(stages, **options))
+        read.append(len(rows))
+        return iter(rows)
+
+    monkeypatch.setattr(store.db.nodes, "aggregate", counted)
+    found = store.search_page("apple")
+    assert found == before
+    assert found["total"] == 7  # Not the one in a trashed folder.
+    assert found["items"][0]["parent_names"][:5] == [f"level {n}" for n in range(5)]
+    assert read == [1 + 5 + 8]  # The drive, the levels and the folders.
+
+
 @pytest.mark.parametrize("change", ["revoke", "trash", "trash above", "move", "delete"])
 def test_a_change_applies_to_the_very_next_check(store, shared, change):
     home, inner, file, token = shared
@@ -299,6 +326,27 @@ def test_answers_are_copies():
         | dict.fromkeys(("size", "starred", "upload_date", "part_count"))
     ]
     assert cache.deletions() == {"x": "failed"}
+
+
+def test_many_chains_are_the_same_as_each_one_alone():
+    cache = CatalogCache()
+    deep = [folder("root", None)]
+    for level in range(6):
+        deep.append(folder(f"level {level}", deep[-1]["_id"]))
+    lost = folder("lost", "not remembered")
+    file = folder("file", "level 5") | {"kind": "file"}
+    cache.remember(cache.version(), [*deep, lost, folder("below", "lost")], file=file)
+    names = [*(row["_id"] for row in reversed(deep)), "file", "lost", "below", "?"]
+    together = cache.chains(names)
+    assert together.keys() == set(names) - {"lost", "below", "?"}
+    assert together == {name: cache.chain(name) for name in together}
+    assert [row["_id"] for row in together["file"]] == [
+        *(row["_id"] for row in deep),
+        "file",
+    ]
+    # A change moves an item by editing its own row, which no other chain holds.
+    together["level 2"][-1]["parent_id"] = "elsewhere"
+    assert together["level 5"][3]["parent_id"] == "level 1"
 
 
 def test_the_number_of_remembered_items_is_limited(monkeypatch):
