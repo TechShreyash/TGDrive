@@ -22,8 +22,9 @@ disk on your device. You can also copy and sync whole folders with it. To show i
 [Limits](#limits)
 
 **What was tested with TGDrive so far:** on Linux, rclone 1.76 (copying and both ways to mount), davfs2 1.7.3,
-and the tools of GNOME (gio 1.57), KDE (kioclient 6.13) and cadaver. For File Explorer and Finder, a test sent
-the same requests that they send, but nobody has tried them on a real computer yet. Android was not tested at
+and the tools of GNOME (gio 1.57), KDE (kioclient 6.13) and cadaver. On Windows 11, rclone 1.76 showed the drive
+as T: in File Explorer. For File Explorer and Finder **without rclone**, a test sent the same requests that they
+send, but nobody has tried them on a real computer yet. Android was not tested at
 all. [Tell us how it went](https://t.me/TechZBots_Support).
 
 ## Turn it on
@@ -92,23 +93,39 @@ drive **T:** in File Explorer, also for large files.
    rclone mount tgdrive: T: --vfs-cache-mode full --dir-cache-time 1m
    ~~~
 
-   PowerShell says that the service has started, and then nothing more. Open **This PC** in File Explorer: T: is
+   PowerShell says that the service has started, and then nothing more. A line about `symlinks not supported`
+   does no harm. Open **This PC** in File Explorer: T: is
    there. Keep the PowerShell window open, because the drive goes away with it. **Ctrl+C** ends it. Do you use T:
    already? Take another letter, here and below. [What the options mean](#what-the-options-mean)
 5. **Does TGDrive run on this same computer?** Then make [TGDrive start by
    itself](../setup.md#start-tgdrive-by-itself) first. Otherwise T: stays empty after a restart.
-6. **Show T: each time you sign in.** Press **Ctrl+C** first, then paste these lines. They put a
-   shortcut into your Startup folder and start it, without a window:
+6. **Start it from the Start menu, without a window.** Press **Ctrl+C** first, then paste these lines. They
+   add **TGDrive** and **TGDrive stop** to your Start menu:
 
    ~~~powershell
-   $link = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Startup'))\TGDrive.lnk")
-   $link.TargetPath = (Get-Command rclone).Source
-   $link.Arguments = "mount tgdrive: T: --vfs-cache-mode full --dir-cache-time 1m --no-console"
+   $shell = New-Object -ComObject WScript.Shell
+   $programs = [Environment]::GetFolderPath('Programs')
+   $link = $shell.CreateShortcut("$programs\TGDrive.lnk")
+   $link.TargetPath = "$env:SystemRoot\System32\conhost.exe"
+   $link.Arguments = "`"$((Get-Command rclone).Source)`" mount tgdrive: T: --vfs-cache-mode full --dir-cache-time 1m --no-console"
    $link.Save()
-   Invoke-Item $link.FullName
+   $link = $shell.CreateShortcut("$programs\TGDrive stop.lnk")
+   $link.TargetPath = "$env:SystemRoot\System32\conhost.exe"
+   $link.Arguments = '--headless powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq ''rclone.exe'' -and $_.CommandLine -like ''*mount tgdrive:*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"'
+   $link.Save()
    ~~~
 
-   To undo this, press **Windows+R**, type `shell:startup`, delete **TGDrive** there, and sign out of Windows.
+   Press the **Windows** key, type `TGDrive` and press **Enter**. T: appears after a few seconds. **TGDrive
+   stop** removes it. Let uploads finish first: rclone sends the rest only when you start TGDrive again.
+7. **Do you want T: each time you sign in?** This line puts a copy of the shortcut into your Startup folder:
+
+   ~~~powershell
+   Copy-Item "$([Environment]::GetFolderPath('Programs'))\TGDrive.lnk" ([Environment]::GetFolderPath('Startup'))
+   ~~~
+
+   To undo this, press **Windows+R**, type `shell:startup` and delete **TGDrive** there.
+
+**Does a window stay open with your older shortcut?** Do steps 6 and 7 again. They replace it.
 
 **T: does not come back after a restart?** Wait a minute or two. The shortcut hides all messages. Open PowerShell and type the command from step 4: now
 you see what is wrong.
