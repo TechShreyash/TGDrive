@@ -85,6 +85,7 @@ The newest release is v2.2.0: [setup guide of v2.2.0](https://github.com/TechShr
 - **Pack and unpack.** [Create a ZIP](docs/guides/files.md#create-zips-and-extract-archives) or extract an archive into your drive.
 - **Use them from your computer.** [Copy, sync or mount your drive](docs/guides/webdav.md) with rclone. Windows, macOS and Linux file managers can connect over WebDAV too, but so far only rclone is tested.
 - **Put them on your website.** [Embed a file or folder](docs/guides/share.md#embed-a-file-or-folder-in-a-website).
+- **Get more speed with more bots.** One bot sent a large file to Telegram at 134 Mbps, four bots at 427. [How fast is TGDrive](docs/speed.md)
 - **Be ready for a loss.** TGDrive [backs up names and folders](docs/backup-recovery.md) by itself. A second channel can keep a copy of the files too.
 
 **New in v2.3:** WebDAV, Copy, archives that open without extracting, passwords for links, a speed check and redesigned pages. [See all changes](docs/whats-new.md) · [See more pictures](docs/showcase.md)

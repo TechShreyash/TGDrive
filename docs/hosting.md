@@ -36,6 +36,9 @@ stop. Your files stay in Telegram.
 **The disk** does not hold your files, but each upload waits there until Telegram has it.
 [A 40 GB file needs a large disk](configuration.md#transfer-limits).
 
+**How much faster is a larger server?** Less than you may expect: more bots and a close database help
+more. [Measured for six sizes](speed.md#a-better-server)
+
 **You do not need to tune anything.** TGDrive measures the processor and the memory and
 chooses its own limits. On a small server, add
 [1 GB of swap space](setup.md#docker-compose-on-a-server) and use a

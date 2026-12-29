@@ -123,7 +123,7 @@ checks are compared only with small ones, and a check on a busy drive with none.
 | Server to your browser | 25 Mbps or more | less than 8 Mbps |
 | Your browser to the server | 10 Mbps or more | less than 3 Mbps |
 
-Values in between count as slow. To compare whole servers, use the [benchmarks](benchmarks/README.md).
+Values in between count as slow. See [what TGDrive reached on a good server](speed.md).
 
 <a name="start-with-the-website-stats"></a>
 <a name="find-the-bottleneck"></a>
@@ -214,9 +214,11 @@ the database and back:
 
 | Action | Requests | At 1 ms | At 20 ms | At 60 ms |
 | --- | --- | --- | --- | --- |
-| Open a folder | 1 | 1 ms | 20 ms | 60 ms |
+| Open a folder for the first time | 2 to 3 | 3 ms | 50 ms | 150 ms |
 | Move a file | 7 | 7 ms | 140 ms | 420 ms |
 | Upload a small file | 11 | 11 ms | 220 ms | 660 ms |
+
+[Measured with 0, 10, 40 and 100 ms](speed.md#a-close-database)
 
 The line **MongoDB answer** of the [speed check](#run-a-speed-check) shows your distance.
 Under 5 ms is good. Above 15 ms, move the database closer: choose the Atlas region nearest to
@@ -262,6 +264,8 @@ Compare the results of the [speed check](#run-a-speed-check):
 | Disk speed | The speed check shows a slow disk | |
 | Network speed | Many people download at once | The viewers' own connections |
 
+[How much each server size brings](speed.md#a-better-server)
+
 Never start a second TGDrive for the same drive to make it faster.
 [It does not work](operations.md#two-servers-on-one-database)
 
@@ -275,4 +279,4 @@ The [speed check](#run-a-speed-check) compares **One account** with **All accoun
 are about equal, more bots do not help. [Add a bot](setup.md#additional-bots-and-premium-accounts)
 
 If Telegram asks an account to wait, TGDrive waits and slows down by itself. Changing bots to
-avoid the wait does not work. [Measured speeds](performance.md#automatic-parts)
+avoid the wait does not work. [Measured with 1 to 11 bots](speed.md#more-bots)

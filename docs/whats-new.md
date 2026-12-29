@@ -50,9 +50,8 @@
 
 - **Several bots work together.** With more than one bot, a file of 256 MiB or more goes to
   Telegram through up to four bots at once. [Large files](guides/upload.md#upload-a-large-file)
-- **One bot is faster too.** A 1 GiB file went from the server to Telegram at 124 Mbps
-  instead of 63 Mbps with v2.2 (one run each, one bot, 2 CPUs, 2 GB of memory).
-  [All measurements](benchmarks/README.md#comparisons-by-hand)
+- **One bot is faster too,** for large files in both directions.
+  [Compared with v2.2](speed.md#version-22-and-23) · [What makes TGDrive faster](speed.md)
 - **Interrupted uploads continue by themselves** while the tab stays open, also after a lost
   connection, a new sign-in or a server restart.
   [Interrupted uploads](guides/upload.md#recover-an-interrupted-upload)
@@ -68,8 +67,8 @@
 - **No tuning needed.** TGDrive measures the processor and memory and chooses its own limits.
   512 MB is enough for TGDrive alone, with the database somewhere else.
   [Choose a server size](hosting.md#choose-a-server-size)
-- **Large drives.** TGDrive no longer keeps the whole drive in memory. In the test above, a
-  folder page took 6.7 ms instead of 2.7 ms (p95), but this no longer grows with the drive.
+- **Large drives.** TGDrive no longer keeps the whole drive in memory. [How fast a drive
+  with a million items is](speed.md#a-larger-drive)
 - **MongoDB on your own server.** An extra Compose file sets it up.
   [How to](setup.md#mongodb-on-the-same-server)
 

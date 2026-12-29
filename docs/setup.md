@@ -387,7 +387,7 @@ docker compose logs --tail=100 app
 ## Additional bots and Premium accounts
 
 More bots speed up files of 256 MiB or more, and many files at once. A small upload is not
-faster. [Measured speeds](performance.md#automatic-parts)
+faster. [Measured speeds](speed.md#more-bots)
 
 1. Create the bot with BotFather. Add it to the **same channel** as an administrator with
    [the same three rights](#2-prepare-telegram).

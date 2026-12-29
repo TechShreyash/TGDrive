@@ -5,7 +5,7 @@
 These screenshots show version 2.3 on 28 December 2026. They come from the public demo
 with sample files, or from a local test drive with made-up files and data. The pages of
 the test drive carry a **Local demo** note where they have a menu. Its numbers are
-examples. For measured numbers, see the [benchmark](benchmarks/README.md).
+examples. For measured numbers, see [How fast is TGDrive](speed.md).
 [Where each picture comes from](assets/README.md)
 
 **On this page**

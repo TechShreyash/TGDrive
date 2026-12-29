@@ -1,6 +1,6 @@
 # How TGDrive decides: caching, queues and limits
 
-[Docs home](README.md) · [Find out why TGDrive is slow](performance-tuning.md) · [Architecture](architecture.md) · [Benchmarks](benchmarks/README.md)
+[Docs home](README.md) · [Find out why TGDrive is slow](performance-tuning.md) · [Architecture](architecture.md) · [How fast is TGDrive](speed.md)
 
 The rules behind the speed of TGDrive, with their numbers. **Is your drive slow?** Start with a
 [speed check](performance-tuning.md#run-a-speed-check): it names the slow part and the fix.
@@ -320,13 +320,7 @@ them by half of the current value. Never change accounts to get around a wait.
 
 **Large files go through several bots.** One bot sends much slower than a server can. With a split size of
 2000 MiB, TGDrive divides a file from 256 MiB into two to four parts of at least 128 MiB, one for each healthy
-storage account. A 1 GiB upload on a server with 2 CPUs and 11 bots:
-
-| Parts | Time to Telegram | Speed |
-| --- | --- | --- |
-| 1 | 67.5 s | 127 Mbps |
-| 2 | 40.6 s | 212 Mbps |
-| 4 | 24.6 s | 349 Mbps |
+storage account. [Measured with 1 to 11 bots](speed.md#more-bots)
 
 More parts did not help: with 512 MiB, eight were slower than four. With one account, a file stays whole.
 

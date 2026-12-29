@@ -35,7 +35,7 @@ people](good-to-know.md).** It can save your files.
 - [Back up or recover your drive](backup-recovery.md)
 - [Update or go back](operations.md#upgrade-and-rollback)
 - [Restart](operations.md) · [Move to another server](operations.md#move-to-another-host) · [Forgot the password](operations.md#forgotten-login-password) · [Troubleshoot a problem](operations.md#troubleshooting)
-- [Change settings](configuration.md) · [Find out why TGDrive is slow](performance-tuning.md#run-a-speed-check) · [Manage thumbnails](thumbnails.md)
+- [Change settings](configuration.md) · [Find out why TGDrive is slow](performance-tuning.md#run-a-speed-check) · [Make TGDrive faster](speed.md) · [Manage thumbnails](thumbnails.md)
 
 <a name="contribute"></a>
 
