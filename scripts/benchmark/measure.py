@@ -73,9 +73,14 @@ class Watch:
         self.cpu: list[float] = []
         self.memory: list[int] = []
         self.elapsed = 0.0
+        #: CPU seconds of this suite. Near 100 % of a core, the suite is the limit.
+        self._work = 0.0
+        #: How often Telegram asked the accounts to wait since the start of the app.
+        self.waits: list[int] = []
 
     async def __aenter__(self) -> Watch:
         self._started = time.perf_counter()
+        self._work = time.process_time()
         self._tasks = [
             asyncio.create_task(self._ping()),
             asyncio.create_task(self._sample()),
@@ -84,9 +89,11 @@ class Watch:
 
     async def __aexit__(self, *_error: object) -> None:
         self.elapsed = time.perf_counter() - self._started
+        self._work = time.process_time() - self._work
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        await self._read()
 
     async def _ping(self) -> None:
         connection = self._target.connect()
@@ -101,17 +108,19 @@ class Watch:
             connection.close()
 
     async def _sample(self) -> None:
+        while True:
+            await self._read()
+            await asyncio.sleep(SAMPLE_PAUSE)
+
+    async def _read(self) -> None:
         connection = self._target.connect()
         try:
-            while True:
-                try:
-                    answer = await connection.request(
-                        "GET", "/api/v1/performance?include=server"
-                    )
-                    self._keep(answer.json() if answer.status == 200 else {})
-                except FAILED:
-                    pass  # The pings already count a server that does not answer.
-                await asyncio.sleep(SAMPLE_PAUSE)
+            answer = await connection.request(
+                "GET", "/api/v1/performance?include=server,telegram"
+            )
+            self._keep(answer.json() if answer.status == 200 else {})
+        except FAILED:
+            pass  # The pings already count a server that does not answer.
         finally:
             connection.close()
 
@@ -119,6 +128,12 @@ class Watch:
         percent = (reading.get("server", {}).get("cpu") or {}).get("percent")
         used = (reading.get("resource_summary", {}).get("memory") or {}).get(
             "used_bytes"
+        )
+        accounts = (reading.get("telegram") or {}).get("accounts") or []
+        self.waits.append(
+            sum(
+                (account.get("requests") or {}).get("floods", 0) for account in accounts
+            )
         )
         if percent is not None:
             self.cpu.append(percent)
@@ -131,6 +146,8 @@ class Watch:
             "ping_max_ms": milliseconds(max(self.pings.seconds, default=None)),
             "cpu_percent": round(max(self.cpu), 1) if self.cpu else None,
             "memory_mib": round(max(self.memory) / MIB) if self.memory else None,
+            "load_cpu_percent": round(100 * self._work / max(self.elapsed, 1e-6)),
+            "telegram_waits": self.waits[-1] - self.waits[0] if self.waits else None,
         }
 
 
@@ -141,6 +158,7 @@ async def environment(target: Target) -> Result:
         answer = await connection.request(
             "GET", "/api/v1/performance?include=server,telegram,drive"
         )
+        settings = await connection.request("GET", "/api/v1/settings/performance")
     finally:
         connection.close()
     if answer.status != 200:
@@ -150,10 +168,18 @@ async def environment(target: Target) -> Result:
     memory = summary.get("memory") or {}
     limit = memory.get("limit_bytes") or memory.get("environment_total_bytes")
     drive = reading.get("drive") or {}
+    used = memory.get("used_bytes")
+    accounts = (reading.get("telegram") or {}).get("accounts") or []
+    saved = settings.json() if settings.status == 200 else {}
+    uploads = (saved.get("values") or saved).get("max_concurrent_transfers")
     return {
         "cpu_cores": (summary.get("cpu") or {}).get("capacity_cores"),
         "memory_mib": round(limit / MIB) if limit else None,
-        "accounts": len((reading.get("telegram") or {}).get("accounts") or []),
+        # Before the first scenario, so nothing is running yet.
+        "used_mib": round(used / MIB) if used else None,
+        "accounts": sum(account.get("connected", True) for account in accounts),
+        "uploads_at_once": uploads
+        or (saved.get("auto_resource_limits") or {}).get("max_concurrent_transfers"),
         "files": drive.get("files"),
         "folders": drive.get("folders"),
     }

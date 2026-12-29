@@ -73,6 +73,7 @@ class Connection:
         self.target = target
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
+        self._received = 0
 
     async def request(
         self,
@@ -107,7 +108,8 @@ class Connection:
                     return await self._exchange(method, message, started, sink)
                 except LOST:
                     self.close()
-                    if not reused:
+                    # A sink keeps what it got, so a second try would double it.
+                    if not reused or self._received:
                         raise
                     return await self._exchange(method, message, started, sink)
         except BaseException:
@@ -129,6 +131,7 @@ class Connection:
                 limit=2 * BLOCK,
             )
         reader, writer = self._reader, self._writer
+        self._received = 0
         writer.write(message)
         await writer.drain()
         head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1")
@@ -147,6 +150,7 @@ class Connection:
                     # The headers can come long before the file does.
                     first_byte = time.perf_counter() - started
                 size += len(block)
+                self._received = size
                 (sink or kept.append)(block)
         if headers.get("connection", "").lower() == "close":
             self.close()

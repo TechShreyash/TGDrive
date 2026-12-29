@@ -10,12 +10,14 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from scripts.benchmark.client import FAILED, Answer, Connection, Target
+from scripts.benchmark.client import FAILED, LOST, Answer, Connection, Target
 
 #: Answers that ask for patience instead of reporting a failure.
 WAIT = {429, 503}
 WAIT_PAUSE = 1.0
 WAITS = 120
+#: After so many breaks a download has failed.
+BREAKS = 10
 JOB_PAUSE = 0.25
 PAGE = 200
 
@@ -140,12 +142,48 @@ async def children(connection: Connection, parent: str) -> list[dict[str, Any]]:
         cursor = "&cursor=" + page["next_cursor"]
 
 
-async def download(connection: Connection, path: str) -> tuple[Answer, str]:
+@dataclass(frozen=True)
+class Download:
+    sha256: str
+    #: Until the first byte, and until the last one.
+    first_byte: float
+    seconds: float
+    #: How often the server gave up in the middle and was asked for the rest.
+    broken: int
+
+
+async def download(connection: Connection, path: str) -> Download:
+    """Read a whole file. After a break, go on like a download manager does."""
     digest = hashlib.sha256()
-    answer = await connection.request(
-        "GET", "/file?path=" + path, seconds=3600, sink=digest.update
-    )
-    return _checked(answer, 200), digest.hexdigest()
+    received = broken = 0
+    first_byte: float | None = None
+    started = time.perf_counter()
+
+    def keep(block: bytes) -> None:
+        nonlocal received, first_byte
+        if first_byte is None:
+            first_byte = time.perf_counter() - started
+        received += len(block)
+        digest.update(block)
+
+    while True:
+        headers = {"Range": f"bytes={received}-"} if received else {}
+        expected = 206 if received else 200
+        try:
+            answer = await connection.request(
+                "GET", "/file?path=" + path, headers=headers, seconds=3600, sink=keep
+            )
+            if answer.status < 500:
+                _checked(answer, expected)
+                break
+            failure: Exception = Refused(f"HTTP {answer.status}")
+        except LOST as error:
+            failure = error
+        broken += 1
+        if broken == BREAKS:
+            raise failure
+    seconds = time.perf_counter() - started
+    return Download(digest.hexdigest(), first_byte or seconds, seconds, broken)
 
 
 class Workspace:

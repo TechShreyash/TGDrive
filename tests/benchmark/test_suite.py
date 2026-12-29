@@ -38,6 +38,7 @@ async def run(drive, tmp_path, *arguments: str):
             *("--label", "test", "--revision", "abc", "--hardware", "synthetic"),
             *("--output", str(tmp_path / "out" / "run.json"), "--seconds", "0.05"),
             *("--people", "2", "--viewers", "2", "--small-files", "6"),
+            *("--cold-viewers", "2", "--several-files", "3", "--several-mib", "2"),
             *("--large-mib", "1", *arguments),
         ]
     )
@@ -60,6 +61,8 @@ async def test_a_full_run_measures_everything_and_removes_its_files(drive, tmp_p
         "Large download",
         "Seeking, first byte",
         "Viewers",
+        "Several files, upload",
+        "Several files, download",
     }
     assert not result["unfinished"]
     assert set(drive.items) == before
@@ -71,18 +74,32 @@ async def test_a_full_run_measures_everything_and_removes_its_files(drive, tmp_p
     for cache in ("cold", "warm"):
         assert rows["Large download", f"1 MiB, {cache}"]["checksum"] == "equal"
         assert rows["Seeking, first byte", f"{cache} cache"]["requests"] == 20
-    viewers = rows["Viewers", "2 at 6 Mbps"]
-    assert viewers["requests"] >= 2 and viewers["errors"] == {}
-    # Only the cached copy of the suite's file is cleared, before the cold jumps.
-    (cleared,) = drive.cleared
-    assert cleared.startswith("copy-") and cleared[5:] not in before
+    for cache in ("cached", "not cached"):
+        viewers = rows["Viewers", f"2 at 6 Mbps, {cache}"]
+        assert viewers["requests"] >= 2 and viewers["errors"] == {}
+    several = rows["Several files, upload", "3 files of 2 MiB"]
+    assert several["jobs"] == {"completed": 3} and several["mbps"] > 0
+    several = rows["Several files, download", "3 files of 2 MiB, cold"]
+    assert several["checksum"] == "equal"
+    # Only cached copies of the suite's files are cleared: twice for one large file.
+    assert len(drive.cleared) == 2
+    for cleared in drive.cleared:
+        assert cleared.startswith("copy-") and cleared[5:] not in before
     assert result["environment"] == {
         "cpu_cores": 2.0,
         "memory_mib": 4096,
+        "used_mib": 300,
         "accounts": 1,
+        "uploads_at_once": 2,
         "files": 7,
         "folders": 3,
     }
+
+
+async def test_people_browse_while_others_download(drive, tmp_path):
+    rows, _ = await run(drive, tmp_path, "--scenarios", "busy")
+    busy = rows["People browsing", "25 people during 4 downloads"]
+    assert busy["errors"] == {} and busy["mbps"] > 0
 
 
 async def test_a_result_names_no_account_address_or_password(drive, tmp_path):
@@ -94,6 +111,15 @@ async def test_a_result_names_no_account_address_or_password(drive, tmp_path):
         assert private not in text
 
 
+async def test_new_waits_for_telegram_and_usable_accounts_are_counted(drive, tmp_path):
+    drive.waits = 5  # Before the run, so they do not count.
+    drive.waits_per_file = 1
+    drive.unusable = 2
+    rows, result = await run(drive, tmp_path, "--scenarios", "large")
+    assert result["environment"]["accounts"] == 1
+    assert rows["Large upload", "1 MiB"]["telegram_waits"] == 1
+
+
 async def test_lost_doubled_and_damaged_files_are_counted(drive, tmp_path):
     drive.lose = {"small-00000.bin"}
     drive.double = {"small-00001.bin"}
@@ -102,6 +128,38 @@ async def test_lost_doubled_and_damaged_files_are_counted(drive, tmp_path):
     small = rows["Small uploads", "6 files of 100 KiB"]
     assert (small["lost"], small["twice"], small["wrong_checksums"]) == (1, 1, 1)
     assert rows["Large download", "1 MiB, cold"]["checksum"] == "DIFFERENT"
+
+
+async def test_a_broken_download_is_finished_and_counted(drive, tmp_path):
+    drive.cut = {"large.bin", "1.bin"}
+    rows, _ = await run(drive, tmp_path, "--scenarios", "large,several")
+    large = rows["Large download", "1 MiB, cold"]
+    assert (large["broken_downloads"], large["checksum"]) == (1, "equal")
+    several = rows["Several files, download", "3 files of 2 MiB, cold"]
+    assert (several["broken_downloads"], several["checksum"]) == (1, "equal")
+
+
+async def test_the_speed_over_a_long_time_is_measured(drive, tmp_path, monkeypatch):
+    monkeypatch.setattr(scenarios, "STEP", 0.05)
+    monkeypatch.setattr(scenarios, "BURST", 0.1)
+    rows, result = await run(
+        drive,
+        tmp_path,
+        *("--scenarios", "sustained,recovery", "--sustained-seconds", "0.3"),
+        *("--recovery-seconds", "0"),
+    )
+    assert result["unfinished"] == {}
+    for name in ("Long upload", "Long download"):
+        row = rows[name, "for 0 s"]
+        assert len(row["steps_mbps"]) >= 4
+        assert row["burst_mbps"] > 0 and row["sustained_mbps"] > 0
+    assert rows["Speed after a pause", "0 s"]["burst_mbps"] > 0
+
+
+def test_the_start_and_the_end_of_a_long_run_are_kept_apart():
+    steps = [600.0] * 4 + [300.0] * 4 + [100.0] * 4
+    found = scenarios._steady(steps)
+    assert (found["burst_mbps"], found["sustained_mbps"]) == (600, 100)
 
 
 async def test_nothing_is_called_cold_while_the_file_is_still_cached(drive, tmp_path):
@@ -204,7 +262,7 @@ async def test_a_viewer_with_a_slow_server_has_stalls(drive, tmp_path, monkeypat
     monkeypatch.setattr(scenarios, "VIEWER_MBPS", 100_000)
     monkeypatch.setattr(scenarios, "VIEWER_BUFFER", 0.0)
     rows, _ = await run(drive, tmp_path, "--scenarios", "viewers")
-    assert rows["Viewers", "2 at 100000 Mbps"]["stalls"] > 0
+    assert rows["Viewers", "2 at 100000 Mbps, cached"]["stalls"] > 0
 
 
 async def test_the_first_byte_is_one_of_the_file_and_not_of_the_headers():

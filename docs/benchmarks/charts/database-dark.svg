@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 528" width="520" height="528" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+<title>Open a folder and Rename a folder</title>
+<desc>Open a folder (ms, 95 % are at least this fast, less is better). Same server: First time 9.6, Opened before 1.9; 10 ms away: First time 37, Opened before 2.3; 40 ms away: First time 110, Opened before 2; 100 ms away: First time 258, Opened before 2.5. Rename a folder (ms, 95 % are at least this fast, less is better). Same server: 11.1; 10 ms away: 67; 40 ms away: 218; 100 ms away: 518.</desc>
+<rect x="0.5" y="0.5" width="519" height="527" rx="10" fill="#11161e" stroke="#354151"/>
+<text x="16.0" y="31.0" fill="#edf2fa" font-size="15" font-weight="600">Open a folder</text>
+<text x="16.0" y="50.0" fill="#acb8c9" font-size="13">ms, 95 % are at least this fast, less is better</text>
+<rect x="16.0" y="63.0" width="12" height="12" rx="3" fill="#5b9bff"/>
+<text x="34.0" y="74.0" fill="#edf2fa" font-size="13">First time</text>
+<rect x="127.4" y="63.0" width="12" height="12" rx="3" fill="#c96f35"/>
+<text x="145.4" y="74.0" fill="#edf2fa" font-size="13">Opened before</text>
+<path d="M121.7 89.0V289.0" stroke="#2c3543"/>
+<text x="121.7" y="306.0" fill="#acb8c9" font-size="13" text-anchor="middle">0</text>
+<path d="M255.8 89.0V289.0" stroke="#2c3543"/>
+<text x="255.8" y="306.0" fill="#acb8c9" font-size="13" text-anchor="middle">100</text>
+<path d="M389.9 89.0V289.0" stroke="#2c3543"/>
+<text x="389.9" y="306.0" fill="#acb8c9" font-size="13" text-anchor="middle">200</text>
+<text x="16.0" y="119.0" fill="#edf2fa" font-size="15">Same server</text>
+<path fill="#5b9bff" d="M121.7 95h8.9a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-8.9z"/>
+<text x="140.6" y="109.0" fill="#edf2fa" font-size="15" font-weight="600">9.6</text>
+<path fill="#c96f35" d="M121.7 115h0.0a2.54756 2.54756 0 0 1 2.54756 2.54756v12.9049a2.54756 2.54756 0 0 1 -2.54756 2.54756h-0.0z"/>
+<text x="130.2" y="129.0" fill="#edf2fa" font-size="15" font-weight="600">1.9</text>
+<text x="16.0" y="169.0" fill="#edf2fa" font-size="15">10 ms away</text>
+<path fill="#5b9bff" d="M121.7 145h46.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-46.0z"/>
+<text x="177.7" y="159.0" fill="#edf2fa" font-size="15" font-weight="600">37</text>
+<path fill="#c96f35" d="M121.7 165h0.0a3.08389 3.08389 0 0 1 3.08389 3.08389v11.8322a3.08389 3.08389 0 0 1 -3.08389 3.08389h-0.0z"/>
+<text x="130.8" y="179.0" fill="#edf2fa" font-size="15" font-weight="600">2.3</text>
+<text x="16.0" y="219.0" fill="#edf2fa" font-size="15">40 ms away</text>
+<path fill="#5b9bff" d="M121.7 195h144.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-144.0z"/>
+<text x="275.7" y="209.0" fill="#edf2fa" font-size="15" font-weight="600">110</text>
+<path fill="#c96f35" d="M121.7 215h0.0a2.68164 2.68164 0 0 1 2.68164 2.68164v12.6367a2.68164 2.68164 0 0 1 -2.68164 2.68164h-0.0z"/>
+<text x="130.4" y="229.0" fill="#edf2fa" font-size="15" font-weight="600">2</text>
+<text x="16.0" y="269.0" fill="#edf2fa" font-size="15">100 ms away</text>
+<path fill="#5b9bff" d="M121.7 245h342.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-342.2z"/>
+<text x="473.9" y="259.0" fill="#edf2fa" font-size="15" font-weight="600">258</text>
+<path fill="#c96f35" d="M121.7 265h0.0a3.35205 3.35205 0 0 1 3.35205 3.35205v11.2959a3.35205 3.35205 0 0 1 -3.35205 3.35205h-0.0z"/>
+<text x="131.1" y="279.0" fill="#edf2fa" font-size="15" font-weight="600">2.5</text>
+<text x="16.0" y="343.0" fill="#edf2fa" font-size="15" font-weight="600">Rename a folder</text>
+<text x="16.0" y="362.0" fill="#acb8c9" font-size="13">ms, 95 % are at least this fast, less is better</text>
+<path d="M121.7 375.0V495.0" stroke="#2c3543"/>
+<text x="121.7" y="512.0" fill="#acb8c9" font-size="13" text-anchor="middle">0</text>
+<path d="M255.4 375.0V495.0" stroke="#2c3543"/>
+<text x="255.4" y="512.0" fill="#acb8c9" font-size="13" text-anchor="middle">200</text>
+<path d="M389.2 375.0V495.0" stroke="#2c3543"/>
+<text x="389.2" y="512.0" fill="#acb8c9" font-size="13" text-anchor="middle">400</text>
+<text x="16.0" y="395.0" fill="#edf2fa" font-size="15">Same server</text>
+<path fill="#5b9bff" d="M121.7 381h3.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-3.4z"/>
+<text x="135.1" y="395.0" fill="#edf2fa" font-size="15" font-weight="600">11.1</text>
+<text x="16.0" y="425.0" fill="#edf2fa" font-size="15">10 ms away</text>
+<path fill="#5b9bff" d="M121.7 411h40.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-40.7z"/>
+<text x="172.4" y="425.0" fill="#edf2fa" font-size="15" font-weight="600">67</text>
+<text x="16.0" y="455.0" fill="#edf2fa" font-size="15">40 ms away</text>
+<path fill="#5b9bff" d="M121.7 441h141.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-141.7z"/>
+<text x="273.4" y="455.0" fill="#edf2fa" font-size="15" font-weight="600">218</text>
+<text x="16.0" y="485.0" fill="#edf2fa" font-size="15">100 ms away</text>
+<path fill="#5b9bff" d="M121.7 471h342.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-342.2z"/>
+<text x="473.9" y="485.0" fill="#edf2fa" font-size="15" font-weight="600">518</text>
+</svg>

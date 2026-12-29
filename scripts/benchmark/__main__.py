@@ -1,4 +1,4 @@
-"""python -m scripts.benchmark run | grow | shrink | report"""
+"""python -m scripts.benchmark run | grow | shrink | report | charts"""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from getpass import getpass
 from pathlib import Path
 from typing import Any
 
+from scripts.benchmark import page as speed_page
 from scripts.benchmark import report
 from scripts.benchmark.client import FAILED, Target
 from scripts.benchmark.measure import environment
@@ -20,7 +21,11 @@ from scripts.benchmark.transfers import Workspace
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs" / "benchmarks" / "README.md"
+SPEED = ROOT / "docs" / "speed.md"
+CHARTS = ROOT / "docs" / "benchmarks" / "charts"
 RESULTS = ROOT / "docs" / "benchmarks" / "results"
+#: Scenarios that only run when they are named, because they take long or stop the app.
+SPECIAL = {"busy", "sustained", "recovery", "restart"}
 PASSWORD = "TGDRIVE_BENCHMARK_PASSWORD"  # noqa: S105 - the name of a variable
 
 
@@ -53,15 +58,25 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--output", type=Path, required=True, help="The JSON file.")
     run.add_argument(
         "--scenarios",
-        default=",".join(name for name in SCENARIOS if name != "restart"),
+        default=",".join(name for name in SCENARIOS if name not in SPECIAL),
         help="Comma-separated: " + ", ".join(SCENARIOS) + ".",
     )
     defaults = Options()
     run.add_argument("--seconds", type=float, default=defaults.seconds)
     run.add_argument("--people", type=numbers, default=defaults.people)
     run.add_argument("--viewers", type=numbers, default=defaults.viewers)
+    run.add_argument("--cold-viewers", type=numbers, default=defaults.cold_viewers)
     run.add_argument("--small-files", type=int, default=defaults.small_files)
     run.add_argument("--large-mib", type=int, default=defaults.large_mib)
+    run.add_argument("--several-files", type=int, default=defaults.several_files)
+    run.add_argument("--several-mib", type=int, default=defaults.several_mib)
+    run.add_argument("--rest-seconds", type=float, default=defaults.rest_seconds)
+    run.add_argument(
+        "--sustained-seconds", type=float, default=defaults.sustained_seconds
+    )
+    run.add_argument(
+        "--recovery-seconds", type=numbers, default=defaults.recovery_seconds
+    )
     run.add_argument(
         "--restart-command",
         default="",
@@ -73,6 +88,7 @@ def parser() -> argparse.ArgumentParser:
     page = commands.add_parser("report", help="Write the tables of the page.")
     page.add_argument("files", type=Path, nargs="*")
     page.add_argument("--page", type=Path, default=PAGE)
+    commands.add_parser("charts", help="Draw the charts and tables of docs/speed.md.")
     return main
 
 
@@ -88,8 +104,14 @@ async def measure(options: argparse.Namespace) -> dict[str, Any]:
         seconds=options.seconds,
         people=options.people,
         viewers=options.viewers,
+        cold_viewers=options.cold_viewers,
         small_files=options.small_files,
         large_mib=options.large_mib,
+        several_files=options.several_files,
+        several_mib=options.several_mib,
+        rest_seconds=options.rest_seconds,
+        sustained_seconds=options.sustained_seconds,
+        recovery_seconds=options.recovery_seconds,
         restart_command=options.restart_command,
     )
     started = datetime.now(UTC)
@@ -133,6 +155,10 @@ def main(arguments: list[str] | None = None) -> None:
         files = options.files or RESULTS.glob("*.json")
         report.write_page(options.page, report.load(files))
         print(f"Updated {options.page}")
+        return
+    if options.command == "charts":
+        speed_page.write(SPEED, CHARTS, report.load(RESULTS.glob("*.json")))
+        print(f"Updated {SPEED} and {CHARTS}")
         return
     from scripts.benchmark import synthetic
 

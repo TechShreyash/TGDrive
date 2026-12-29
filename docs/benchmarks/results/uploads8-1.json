@@ -1,0 +1,114 @@
+{
+  "format": "tgdrive-benchmark/1",
+  "label": "4 CPU, 8 GB, Concurrent transfers 8",
+  "date": "2026-12-28",
+  "revision": "7e88039b",
+  "hardware": "App limited to 4 CPU, 8 GB, MongoDB on the same server",
+  "load_from": "the same server, other cores",
+  "environment": {
+    "cpu_cores": 4.0,
+    "memory_mib": 8192,
+    "used_mib": 144,
+    "accounts": 11,
+    "uploads_at_once": 8,
+    "files": 24,
+    "folders": 3
+  },
+  "options": {
+    "seconds": 15,
+    "people": [
+      25,
+      100,
+      300
+    ],
+    "viewers": [
+      40,
+      80,
+      120,
+      160,
+      200
+    ],
+    "cold_viewers": [
+      10,
+      20,
+      40,
+      80
+    ],
+    "small_files": 100,
+    "small_bytes": 102400,
+    "parallel_uploads": 8,
+    "large_mib": 1024,
+    "busy_people": 25,
+    "several_files": 8,
+    "several_mib": 128,
+    "seeks": 20,
+    "repeats": 20,
+    "wait_seconds": 900,
+    "rest_seconds": 0,
+    "sustained_seconds": 240,
+    "recovery_seconds": [
+      60,
+      300,
+      600
+    ]
+  },
+  "results": [
+    {
+      "scenario": "Several files, upload",
+      "load": "8 files of 128 MiB",
+      "ping_p95_ms": 9.9,
+      "ping_max_ms": 206.4,
+      "cpu_percent": 52.5,
+      "memory_mib": 1307,
+      "load_cpu_percent": 10,
+      "telegram_waits": 23,
+      "accepted_seconds": 5.9,
+      "saved_seconds": 41.5,
+      "mbps": 206.9,
+      "jobs": {
+        "completed": 8
+      }
+    },
+    {
+      "scenario": "Several files, download",
+      "load": "8 files of 128 MiB, cold",
+      "ping_p95_ms": 42.0,
+      "ping_max_ms": 113.3,
+      "cpu_percent": 29.2,
+      "memory_mib": 2074,
+      "load_cpu_percent": 4,
+      "telegram_waits": 0,
+      "seconds": 39.6,
+      "mbps": 216.7,
+      "checksum": "equal",
+      "broken_downloads": 0
+    },
+    {
+      "scenario": "Small uploads",
+      "load": "100 files of 100 KiB",
+      "requests": 100,
+      "p50_ms": 506.3,
+      "p95_ms": 667.8,
+      "p99_ms": 724.6,
+      "errors": {},
+      "ping_p95_ms": 22.7,
+      "ping_max_ms": 53.1,
+      "cpu_percent": 30.2,
+      "memory_mib": 2087,
+      "load_cpu_percent": 1,
+      "telegram_waits": 0,
+      "lost": 0,
+      "twice": 0,
+      "wrong_checksums": 0,
+      "broken_downloads": 0,
+      "accepted_seconds": 6.4,
+      "saved_seconds": 42.4,
+      "files_per_minute": 142,
+      "busy_answers": {},
+      "jobs": {
+        "completed": 100
+      }
+    }
+  ],
+  "unfinished": {}
+}

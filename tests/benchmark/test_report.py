@@ -42,8 +42,10 @@ def test_the_command_writes_the_tables_between_the_markers(tmp_path):
     text = page.read_text()
     assert text.startswith("Before\n") and text.endswith("\nAfter\n")
     assert "old" not in text
-    assert "| small server | 2026-12-27 | v2.3.0 | 2 vCPU / 4 GB | 2 | 4096 |" in text
-    assert "| small server | 25 people | 400 | 12 | 30.5 | - |" in text
+    assert (
+        "| small server | 1 | 2026-12-27 | v2.3.0 | 2 vCPU / 4 GB | 2 | 4096 |" in text
+    )
+    assert "| small server | 25 people | 1 | 400 | 12 | 30.5 | - |" in text
     assert "2 x HTTP 503" in text
     assert "“viewers” did not finish (Refused)" in text
     # Scenarios without a result get no empty table.
@@ -51,6 +53,26 @@ def test_the_command_writes_the_tables_between_the_markers(tmp_path):
     before = page.read_text()
     command.main(["report", str(tmp_path / "run.json"), "--page", str(page)])
     assert page.read_text() == before
+
+
+def test_repeated_runs_show_the_median_and_every_error(tmp_path):
+    runs = [
+        save(
+            tmp_path,
+            f"run-{number}.json",
+            results=[BROWSING | {"p95_ms": p95, "errors": errors}],
+        )
+        for number, (p95, errors) in enumerate(
+            [(90.0, {"HTTP 503": 1}), (10.0, {}), (20.0, {"HTTP 503": 1})]
+        )
+    ]
+    [row] = [
+        line
+        for line in report.tables(report.load(runs)).splitlines()
+        if line.startswith("| small server | 25 people")
+    ]
+    assert row.startswith("| small server | 25 people | 3 | 400 | 12 | 20 | - |")
+    assert "2 x HTTP 503" in row
 
 
 def test_a_foreign_file_or_page_is_refused(tmp_path):

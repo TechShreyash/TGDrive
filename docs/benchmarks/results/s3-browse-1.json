@@ -1,0 +1,222 @@
+{
+  "format": "tgdrive-benchmark/1",
+  "label": "2 CPU, 4 GB",
+  "date": "2026-12-28",
+  "revision": "7e88039b",
+  "hardware": "App limited to 2 CPU, 4 GB, MongoDB on the same server",
+  "load_from": "the same server, other cores",
+  "environment": {
+    "cpu_cores": 2.0,
+    "memory_mib": 4096,
+    "used_mib": 138,
+    "accounts": 11,
+    "uploads_at_once": 2,
+    "files": 24,
+    "folders": 3
+  },
+  "options": {
+    "seconds": 15,
+    "people": [
+      100,
+      300,
+      600,
+      1000
+    ],
+    "viewers": [
+      40,
+      80,
+      120,
+      160,
+      200
+    ],
+    "cold_viewers": [
+      10,
+      20,
+      40,
+      80
+    ],
+    "small_files": 100,
+    "small_bytes": 102400,
+    "parallel_uploads": 8,
+    "large_mib": 1024,
+    "busy_people": 25,
+    "several_files": 8,
+    "several_mib": 128,
+    "seeks": 20,
+    "repeats": 20,
+    "wait_seconds": 900,
+    "rest_seconds": 0,
+    "sustained_seconds": 240,
+    "recovery_seconds": [
+      60,
+      300,
+      600
+    ]
+  },
+  "results": [
+    {
+      "scenario": "People browsing",
+      "load": "100 people",
+      "requests": 2400,
+      "p50_ms": 3.1,
+      "p95_ms": 38.0,
+      "p99_ms": 66.8,
+      "errors": {},
+      "ping_p95_ms": 23.1,
+      "ping_max_ms": 38.5,
+      "cpu_percent": 27.5,
+      "memory_mib": 142,
+      "load_cpu_percent": 6,
+      "telegram_waits": 0,
+      "per_second": 150.2
+    },
+    {
+      "scenario": "People browsing",
+      "load": "300 people",
+      "requests": 4991,
+      "p50_ms": 187.2,
+      "p95_ms": 788.6,
+      "p99_ms": 3349.1,
+      "errors": {},
+      "ping_p95_ms": 187.8,
+      "ping_max_ms": 267.1,
+      "cpu_percent": 51.4,
+      "memory_mib": 153,
+      "load_cpu_percent": 12,
+      "telegram_waits": 0,
+      "per_second": 303.6
+    },
+    {
+      "scenario": "People browsing",
+      "load": "600 people",
+      "requests": 5472,
+      "p50_ms": 472.1,
+      "p95_ms": 6251.6,
+      "p99_ms": 14424.5,
+      "errors": {},
+      "ping_p95_ms": 240.5,
+      "ping_max_ms": 423.3,
+      "cpu_percent": 51.4,
+      "memory_mib": 162,
+      "load_cpu_percent": 13,
+      "telegram_waits": 0,
+      "per_second": 333.3
+    },
+    {
+      "scenario": "People browsing",
+      "load": "1000 people",
+      "requests": 5887,
+      "p50_ms": 410.4,
+      "p95_ms": 15536.5,
+      "p99_ms": 16076.9,
+      "errors": {},
+      "ping_p95_ms": 256.5,
+      "ping_max_ms": 340.1,
+      "cpu_percent": 52.3,
+      "memory_mib": 162,
+      "load_cpu_percent": 13,
+      "telegram_waits": 0,
+      "per_second": 324.6
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "a folder with 100 items, first time",
+      "requests": 20,
+      "p50_ms": 9.1,
+      "p95_ms": 10.6,
+      "p99_ms": 11.5,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "a folder with 100 items, by size",
+      "requests": 20,
+      "p50_ms": 8.7,
+      "p95_ms": 10.5,
+      "p99_ms": 11.1,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "a folder with 100 items, opened before",
+      "requests": 20,
+      "p50_ms": 2.3,
+      "p95_ms": 2.6,
+      "p99_ms": 2.7,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "search for a common word",
+      "requests": 20,
+      "p50_ms": 6.4,
+      "p95_ms": 9.1,
+      "p99_ms": 9.2,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "search for a rare word",
+      "requests": 20,
+      "p50_ms": 2.7,
+      "p95_ms": 3.3,
+      "p99_ms": 3.5,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "recent files",
+      "requests": 20,
+      "p50_ms": 3.1,
+      "p95_ms": 4.2,
+      "p99_ms": 4.2,
+      "errors": {}
+    },
+    {
+      "scenario": "Drive pages",
+      "load": "status",
+      "requests": 20,
+      "p50_ms": 1.6,
+      "p95_ms": 1.8,
+      "p99_ms": 2.0,
+      "errors": {}
+    },
+    {
+      "scenario": "Changes",
+      "load": "create a folder",
+      "requests": 20,
+      "p50_ms": 8.5,
+      "p95_ms": 11.2,
+      "p99_ms": 11.5,
+      "errors": {}
+    },
+    {
+      "scenario": "Changes",
+      "load": "rename a folder",
+      "requests": 20,
+      "p50_ms": 9.1,
+      "p95_ms": 10.1,
+      "p99_ms": 10.2,
+      "errors": {}
+    },
+    {
+      "scenario": "Changes",
+      "load": "trash a folder",
+      "requests": 20,
+      "p50_ms": 9.1,
+      "p95_ms": 14.6,
+      "p99_ms": 38.8,
+      "errors": {}
+    },
+    {
+      "scenario": "Changes",
+      "load": "restore a folder",
+      "requests": 20,
+      "p50_ms": 11.3,
+      "p95_ms": 14.9,
+      "p99_ms": 16.2,
+      "errors": {}
+    }
+  ],
+  "unfinished": {}
+}

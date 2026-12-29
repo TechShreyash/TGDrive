@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 538" width="520" height="538" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+<title>Open the largest folder, first time and Search for a common word and 100 people browse at once</title>
+<desc>Open the largest folder, first time (ms, 95 % are at least this fast, less is better). 1,000 items: 15.4; 100,000 items: 35; 1,000,000 items: 160. Search for a common word (ms, 95 % are at least this fast, less is better). 1,000 items: 10.9; 100,000 items: 103; 1,000,000 items: 165. 100 people browse at once (ms, 95 % are at least this fast, less is better). 1,000 items: 10.2; 100,000 items: 336; 1,000,000 items: 1,106.</desc>
+<rect x="0.5" y="0.5" width="519" height="537" rx="10" fill="#11161e" stroke="#354151"/>
+<text x="16.0" y="31.0" fill="#edf2fa" font-size="15" font-weight="600">Open the largest folder, first time</text>
+<text x="16.0" y="50.0" fill="#acb8c9" font-size="13">ms, 95 % are at least this fast, less is better</text>
+<path d="M156.5 63.0V153.0" stroke="#2c3543"/>
+<text x="156.5" y="170.0" fill="#acb8c9" font-size="13" text-anchor="middle">0</text>
+<path d="M350.9 63.0V153.0" stroke="#2c3543"/>
+<text x="350.9" y="170.0" fill="#acb8c9" font-size="13" text-anchor="middle">100</text>
+<text x="16.0" y="83.0" fill="#edf2fa" font-size="15">1,000 items</text>
+<path fill="#5b9bff" d="M156.5 69h25.9a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-25.9z"/>
+<text x="192.4" y="83.0" fill="#edf2fa" font-size="15" font-weight="600">15.4</text>
+<text x="16.0" y="113.0" fill="#edf2fa" font-size="15">100,000 items</text>
+<path fill="#5b9bff" d="M156.5 99h64.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-64.0z"/>
+<text x="230.5" y="113.0" fill="#edf2fa" font-size="15" font-weight="600">35</text>
+<text x="16.0" y="143.0" fill="#edf2fa" font-size="15">1,000,000 items</text>
+<path fill="#5b9bff" d="M156.5 129h307.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-307.4z"/>
+<text x="473.9" y="143.0" fill="#edf2fa" font-size="15" font-weight="600">160</text>
+<text x="16.0" y="207.0" fill="#edf2fa" font-size="15" font-weight="600">Search for a common word</text>
+<text x="16.0" y="226.0" fill="#acb8c9" font-size="13">ms, 95 % are at least this fast, less is better</text>
+<path d="M156.5 239.0V329.0" stroke="#2c3543"/>
+<text x="156.5" y="346.0" fill="#acb8c9" font-size="13" text-anchor="middle">0</text>
+<path d="M345.2 239.0V329.0" stroke="#2c3543"/>
+<text x="345.2" y="346.0" fill="#acb8c9" font-size="13" text-anchor="middle">100</text>
+<text x="16.0" y="259.0" fill="#edf2fa" font-size="15">1,000 items</text>
+<path fill="#5b9bff" d="M156.5 245h16.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-16.6z"/>
+<text x="183.1" y="259.0" fill="#edf2fa" font-size="15" font-weight="600">10.9</text>
+<text x="16.0" y="289.0" fill="#edf2fa" font-size="15">100,000 items</text>
+<path fill="#5b9bff" d="M156.5 275h190.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-190.6z"/>
+<text x="357.1" y="289.0" fill="#edf2fa" font-size="15" font-weight="600">103</text>
+<text x="16.0" y="319.0" fill="#edf2fa" font-size="15">1,000,000 items</text>
+<path fill="#5b9bff" d="M156.5 305h307.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-307.4z"/>
+<text x="473.9" y="319.0" fill="#edf2fa" font-size="15" font-weight="600">165</text>
+<text x="16.0" y="383.0" fill="#edf2fa" font-size="15" font-weight="600">100 people browse at once</text>
+<text x="16.0" y="402.0" fill="#acb8c9" font-size="13">ms, 95 % are at least this fast, less is better</text>
+<path d="M156.5 415.0V505.0" stroke="#2c3543"/>
+<text x="156.5" y="522.0" fill="#acb8c9" font-size="13" text-anchor="middle">0</text>
+<path d="M289.4 415.0V505.0" stroke="#2c3543"/>
+<text x="289.4" y="522.0" fill="#acb8c9" font-size="13" text-anchor="middle">500</text>
+<path d="M422.4 415.0V505.0" stroke="#2c3543"/>
+<text x="422.4" y="522.0" fill="#acb8c9" font-size="13" text-anchor="middle">1,000</text>
+<text x="16.0" y="435.0" fill="#edf2fa" font-size="15">1,000 items</text>
+<path fill="#5b9bff" d="M156.5 421h0.0a2.71188 2.71188 0 0 1 2.71188 2.71188v12.5762a2.71188 2.71188 0 0 1 -2.71188 2.71188h-0.0z"/>
+<text x="165.2" y="435.0" fill="#edf2fa" font-size="15" font-weight="600">10.2</text>
+<text x="16.0" y="465.0" fill="#edf2fa" font-size="15">100,000 items</text>
+<path fill="#5b9bff" d="M156.5 451h85.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-85.5z"/>
+<text x="252.0" y="465.0" fill="#edf2fa" font-size="15" font-weight="600">336</text>
+<text x="16.0" y="495.0" fill="#edf2fa" font-size="15">1,000,000 items</text>
+<path fill="#5b9bff" d="M156.5 481h290.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-290.0z"/>
+<text x="456.5" y="495.0" fill="#edf2fa" font-size="15" font-weight="600">1,106</text>
+</svg>

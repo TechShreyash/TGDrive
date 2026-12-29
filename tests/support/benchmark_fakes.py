@@ -28,7 +28,12 @@ class FakeDrive:
         self.lose: set[str] = set()
         self.double: set[str] = set()
         self.damage: set[str] = set()
+        self.received = self.sent = 0
+        #: Names whose next answer ends in the middle.
+        self.cut: set[str] = set()
         self.keep_open = True
+        #: How often Telegram asked for patience, and accounts that are not connected.
+        self.waits = self.waits_per_file = self.unusable = 0
         self._number = 0
 
     async def __aenter__(self) -> FakeDrive:
@@ -69,6 +74,8 @@ class FakeDrive:
                 body = await reader.readexactly(int(headers.get("content-length", 0)))
                 status, extra, content = self._answer(method, path, headers, body)
                 fields = {"Content-Length": str(len(content)), **extra}
+                if cut := self._cut(path):
+                    content = content[: len(content) // 2]
                 if not self.keep_open:
                     fields["Connection"] = "close"
                 writer.write(
@@ -78,12 +85,20 @@ class FakeDrive:
                     + (b"" if status == 204 else content)
                 )
                 await writer.drain()
-                if not self.keep_open:
+                if cut or not self.keep_open:
                     return
         except asyncio.IncompleteReadError, ConnectionError:
             return
         finally:
             writer.close()
+
+    def _cut(self, path: str) -> bool:
+        parts = urlsplit(path)
+        item = self.items.get(parts.query.rsplit("/", 1)[-1], {})
+        if parts.path != "/file" or item.get("name") not in self.cut:
+            return False
+        self.cut.discard(item["name"])
+        return True
 
     def _answer(self, method, path, headers, body):
         self.requests.append((method, path))
@@ -113,6 +128,7 @@ class FakeDrive:
     def _file(self, query, headers):
         identity = query["path"].rsplit("/", 1)[-1]
         content = self.bytes[identity]
+        self.sent += len(content)
         self.cached[f"copy-{identity}"] = {
             "id": f"copy-{identity}",
             "name": self.items[identity]["name"],
@@ -122,7 +138,7 @@ class FakeDrive:
         if "range" not in headers:
             return 200, {}, content
         first, last = headers["range"].removeprefix("bytes=").split("-")
-        return 206, {}, content[int(first) : int(last) + 1]
+        return 206, {}, content[int(first) : int(last) + 1 if last else None]
 
     def _upload(self, method, route, headers, body):
         identity, _, step = (
@@ -140,6 +156,8 @@ class FakeDrive:
             upload["bytes"] += body
             return 204, {}, b""
         assert step == "complete" and len(upload["bytes"]) == upload["total_size"]
+        self.waits += self.waits_per_file
+        self.received += upload["total_size"]
         name = upload["name"]
         content = b"damaged" if name in self.damage else upload["bytes"]
         for _ in range(0 if name in self.lose else 2 if name in self.double else 1):
@@ -155,6 +173,10 @@ class FakeDrive:
             end = start + int(query["limit"])
             answer = {"items": found[start:end], "total": len(found)}
             answer["next_cursor"] = str(end) if end < len(found) else None
+        elif route == "/api/v1/folders/tree":
+            root = self.add(payload["root_name"], payload["destination"], "folder")
+            for [name] in payload["folders"]:
+                self.add(name, "/" + root, "folder")
         elif route == "/api/v1/folders":
             answer = {"id": self.add(payload["name"], payload["path"], "folder")}
         elif route == "/api/v1/nodes/bulk":
@@ -178,8 +200,26 @@ class FakeDrive:
                     "cpu": {"capacity_cores": 2.0},
                     "memory": {"limit_bytes": 4 * 1024**3, "used_bytes": 300 * 1024**2},
                 },
-                "telegram": {"accounts": [{"name": "secret-bot"}]},
+                "telegram": {
+                    "accounts": [
+                        {
+                            "name": "secret-bot",
+                            "connected": True,
+                            "requests": {
+                                "floods": self.waits,
+                                "upload_bytes": self.received,
+                                "download_bytes": self.sent,
+                            },
+                        },
+                        *[{"name": "secret-bot", "connected": False}] * self.unusable,
+                    ]
+                },
                 "drive": {"files": 7, "folders": 3},
+            }
+        elif route == "/api/v1/settings/performance":
+            answer = {
+                "max_concurrent_transfers": None,
+                "auto_resource_limits": {"max_concurrent_transfers": 2},
             }
         return 200, {}, json.dumps(answer).encode()
 
