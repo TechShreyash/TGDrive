@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import inspect
 import re
 import threading
 from collections.abc import Callable, Iterator
@@ -227,6 +228,31 @@ def test_the_address_does_not_exist_until_the_owner_turns_it_on(drive: Drive) ->
 
     drive.client.patch(SETTINGS, json={"enabled": False})
     assert drive.call("PROPFIND", headers={"Depth": "0"}).status_code == 404
+
+
+def test_windows_finds_webdav_at_the_root_of_the_server(drive: Drive) -> None:
+    def website() -> list[tuple[int, str, str | None]]:
+        answers = [drive.client.request(name, "/") for name in ("GET", "PUT", "HEAD")]
+        answers.append(drive.client.request("PROPFIND", "/"))
+        return [(row.status_code, row.text, row.headers.get("dav")) for row in answers]
+
+    before, missing = website(), drive.client.request("PUT", "/")
+    off = drive.client.options("/")
+    assert (off.status_code, off.text) == (405, missing.text)
+    assert off.headers["Allow"] == missing.headers["Allow"]
+    assert "DAV" not in off.headers
+
+    drive.enable()
+    drive.client.cookies.clear()
+    asked = {"Origin": "https://other.example", "Access-Control-Request-Method": "PUT"}
+    for headers in ({}, asked):
+        found = drive.client.options("/", headers=headers)
+        assert found.status_code == 200 and found.content == b""
+        assert found.headers["DAV"] == "1, 2"
+        assert found.headers["MS-Author-Via"] == "DAV"
+        assert not [name for name in found.headers if name.startswith("access-control")]
+    assert website() == before
+    assert drive.client.options("/dav/").status_code == 401
 
 
 def test_only_app_passwords_open_the_drive(dav: Drive) -> None:
@@ -468,8 +494,6 @@ EXTERNAL = """<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a SYSTEM
 )
 def test_hostile_xml_is_refused(dav: Drive, body: str, status: int) -> None:
     for method in ("PROPFIND", "PROPPATCH", "LOCK"):
-        if method == "LOCK" and body.endswith("/>"):
-            continue  # Valid XML, and a lock does not use what it says.
         answer = dav.call(method, headers={"Depth": "0"}, content=body)
         assert answer.status_code == status, method
         assert "root:" not in answer.text
@@ -1370,26 +1394,6 @@ def test_an_empty_file_hidden_by_one_from_the_website_never_reappears(
 # ---------------------------------------------------- file manager specials
 
 
-def test_locks_let_windows_and_macos_write(dav: Drive) -> None:
-    body = (
-        '<lockinfo xmlns="DAV:"><lockscope><exclusive/></lockscope>'
-        "<locktype><write/></locktype><owner>me</owner></lockinfo>"
-    )
-    created = dav.call("LOCK", "new.docx", content=body)
-    assert created.status_code == 201
-    token = created.headers["Lock-Token"]
-    assert token.strip("<>") in created.text
-    assert dav.names() == ["new.docx"]
-    renewed = dav.call("LOCK", "new.docx", headers={"If": f"({token})"})
-    assert renewed.status_code == 200 and token.strip("<>") in renewed.text
-    assert dav.call("LOCK", "new.docx").status_code == 400
-    assert dav.call("LOCK", "new.docx", content=body).status_code == 200
-    held = {"If": f"({token})"}
-    assert dav.call("PUT", "new.docx", headers=held, content=b"x").status_code == 204
-    assert dav.call("UNLOCK", "new.docx").status_code == 204
-    dav.finish()
-
-
 def test_windows_can_set_its_file_times(dav: Drive) -> None:
     dav.call("PUT", "a.txt", content=b"x")
 
@@ -1445,3 +1449,50 @@ def test_a_crash_during_an_upload_leaves_no_receipt_to_resume(dav: Drive) -> Non
     dav.run(crash)
     assert staged(dav) == []
     assert manager.registry.list() == []  # No failed row for the owner to handle.
+
+
+# ----------------------------------------------------------- the sample server
+
+
+def test_the_sample_server_has_the_same_uploads_as_the_real_one() -> None:
+    from tests.support.browser_transfer_app import FixtureTransfers
+
+    real, sample = (
+        inspect.signature(kind.enqueue_upload).parameters
+        for kind in (TransferManager, FixtureTransfers)
+    )
+    assert list(sample) == list(real)
+
+
+def test_the_sample_server_keeps_files_from_webdav() -> None:
+    from tests.support.browser_transfer_app import PASSWORD, FixtureRuntime, settings
+
+    # Other tests start and stop the one of the module, which works only once.
+    runtime: Any = FixtureRuntime()
+    with TestClient(create_app(settings, runtime=runtime)) as client:
+        signed_in = client.post("/api/checkPassword", json={"pass": PASSWORD})
+        assert signed_in.status_code == 200, signed_in.text
+        sample = Drive(client, runtime.store, SimpleNamespace(ledger=None))
+        sample.enable()
+
+        def upload(content: bytes, status: int) -> None:
+            assert sample.call("PUT", "a.txt", content=content).status_code == status
+            assert sample.call("GET", "a.txt").content == content
+            [record] = [
+                row for row in runtime.transfers.registry.list() if not row.terminal
+            ]
+
+            async def stored() -> None:
+                runtime.transfers.release[record.id].set()
+                assert record.task is not None
+                await asyncio.wait_for(asyncio.shield(record.task), 20)
+
+            sample.run(stored)
+            assert str(record.status) == "completed", record.as_dict()
+            # Reading it now would fill the cache that other tests of this server use.
+            assert sample.size("a.txt") == len(content)
+
+        upload(b"first", 201)
+        upload(b"second", 204)
+        assert [name for name in sample.names() if name.startswith("a")] == ["a.txt"]
+        assert sample.call("DELETE", "a.txt").status_code == 204

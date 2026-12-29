@@ -16,6 +16,7 @@ from tgdrive.observability.traffic import TrafficCounters
 from tgdrive.web.file_bandwidth import FILE_DELIVERY_CHECK
 from tgdrive.web.file_delivery import FileDeliveryService
 from tgdrive.webdav.call import Call, Refused, request_body
+from tgdrive.webdav.locks import LockTable
 from tgdrive.webdav.paths import href
 from tgdrive.webdav.view import DriveView, PendingEntry
 from tgdrive.webdav.xml import (
@@ -54,7 +55,7 @@ async def _quota(view: DriveView, wanted: PropertyRequest) -> dict[Name, str]:
     }
 
 
-async def propfind(call: Call, view: DriveView) -> Response:
+async def propfind(call: Call, view: DriveView, table: LockTable) -> Response:
     depth = call.request.headers.get("depth", "infinity").strip().lower()
     if depth not in {"0", "1"}:
         # A whole drive in one answer could have a million items.
@@ -68,10 +69,13 @@ async def propfind(call: Call, view: DriveView) -> Response:
     entry = place.entry
     if entry is None:
         raise Refused(404, "There is nothing with this name.")
-    locks = not call.password.read_only
+
+    def locks(names: list[str]) -> str | None:
+        return None if call.password.read_only else table.describe(names)
+
     address = href(call.names, folder=entry.folder)
     quota = await _quota(view, wanted) if entry.folder else {}
-    item = describe(entry, address, wanted, locks=locks, more=quota)
+    item = describe(entry, address, wanted, locks=locks(call.names), more=quota)
     start = HEADER + MULTISTATUS_START + item
     if depth == "0" or not entry.folder:
         return Response(start + MULTISTATUS_END, 207, media_type=CONTENT_TYPE)

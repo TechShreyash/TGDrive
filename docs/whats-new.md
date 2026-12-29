@@ -20,7 +20,7 @@
 
 - **A drive on your computer.** TGDrive can appear like a normal disk on Windows, macOS and Linux, and copy
   or sync whole folders. This works over WebDAV, a way for programs to reach files on a server. So far it
-  was tested with the program rclone on Linux, not on real Windows or macOS computers.
+  was tested with several programs on Linux, not on real Windows or macOS computers.
   [Choose your device](guides/webdav.md)
 - **App passwords.** Each device gets its own password. It can be read-only, and you can
   revoke it at any time.

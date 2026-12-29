@@ -21,9 +21,10 @@ disk on your device. You can also copy and sync whole folders with it. To show i
 [What happens to your files](#what-happens-to-your-files) · [Problems](#problems) ·
 [Limits](#limits)
 
-**What was tested with TGDrive so far:** rclone on Linux. The other ways follow the instructions of
-each program, but nobody has tried them with TGDrive yet.
-[Tell us how it went](https://t.me/TechZBots_Support).
+**What was tested with TGDrive so far:** on Linux, rclone 1.76 (copying and both ways to mount), davfs2 1.7.3,
+and the tools of GNOME (gio 1.57), KDE (kioclient 6.13) and cadaver. For File Explorer and Finder, a test sent
+the same requests that they send, but nobody has tried them on a real computer yet. Android was not tested at
+all. [Tell us how it went](https://t.me/TechZBots_Support).
 
 ## Turn it on
 
@@ -337,18 +338,46 @@ computer, it is gone. [More commands](#copy-and-sync-with-rclone)
 
 ### File managers and davfs2
 
-These need an `https://` address. The user name is `tgdrive`, and the password is the app password.
+These need an `https://` address. The user name is `tgdrive`, and the password is the app password. They do not
+keep [the date of a file](#limits).
 
-- **GNOME Files:** open **Network** or **Other Locations** and connect to
-  `davs://drive.example.com/dav/`.
-- **KDE Dolphin:** enter `webdavs://drive.example.com/dav/` in the address bar.
-- **davfs2,** for a folder without rclone. On Debian and Ubuntu:
+**GNOME Files:** open **Network** or **Other Locations** and connect to `davs://tgdrive@drive.example.com/dav/`.
+In a terminal:
 
-  ~~~bash
-  sudo apt install davfs2
-  sudo mkdir -p /mnt/tgdrive
-  sudo mount -t davfs -o uid=$(id -u) https://drive.example.com/dav/ /mnt/tgdrive
-  ~~~
+~~~bash
+gio mount davs://tgdrive@drive.example.com/dav/
+gio copy photo.jpg davs://tgdrive@drive.example.com/dav/
+gio mount -u davs://tgdrive@drive.example.com/dav/
+~~~
+
+The last line disconnects it.
+
+**KDE Dolphin:** enter `webdavs://tgdrive@drive.example.com/dav/` in the address bar. In a terminal:
+
+~~~bash
+kioclient copy photo.jpg webdavs://tgdrive@drive.example.com/dav/
+~~~
+
+**davfs2,** for a folder without rclone. On Debian and Ubuntu:
+
+~~~bash
+sudo apt install davfs2
+sudo mkdir -p /mnt/tgdrive
+sudo mount -t davfs https://drive.example.com/dav/ /mnt/tgdrive
+~~~
+
+It asks for the user name and the password. Only `root` can write there. To write as yourself, add
+`-o uid=$(id -u)` after `davfs`. This disconnects it, and waits until all files are sent:
+
+~~~bash
+sudo umount /mnt/tgdrive
+~~~
+
+- **Without questions:** add the line `https://drive.example.com/dav/ tgdrive APP_PASSWORD` to
+  `/etc/davfs2/secrets`. Only `root` may read this file: `sudo chmod 600 /etc/davfs2/secrets`.
+- **The folder can't be listed?** Version 1.7.1, which Debian 13 has, can't do it on the newest Linux kernels,
+  such as 7.3. Version 1.7.3 can. `mount.davfs -V` shows yours.
+- **Very long names** fail. 244 characters worked, about 250 did not.
 
 ## Android
 
@@ -484,8 +513,12 @@ same, add `--refresh-times` once: it only corrects their dates.
   Choose **Retry** there, or copy the file again.
 - **An interrupted upload** starts again from the first byte. For very large files on
   a bad connection, the browser is better: it continues where it stopped.
-- **Copying inside the drive** needs no download and no upload. If a very large folder
-  takes longer than 50 seconds, **Transfers** shows the rest of the way.
+- **Copying inside the drive** needs no download and no upload with `rclone copy`, GNOME and KDE. If a very
+  large folder takes longer than 50 seconds, **Transfers** shows the rest of the way. In a folder that rclone
+  or davfs2 shows, `cp` downloads every file and uploads it again.
+- **Two programs, one file.** A program can lock a file while you edit it, as Windows, macOS and davfs2 do. Others can
+  still read it, but not save over it. rclone does not lock, but it can't replace a locked file either. The
+  website and the API do not know these locks and can always change the file.
 - **Free space is always 1 PiB.** Telegram has no limit, but Windows and rclone want a number. The
   number for used space is real.
 - **Backups do not contain app passwords.** After a recovery on a new server, turn WebDAV on and
@@ -503,8 +536,10 @@ same, add `--refresh-times` once: it only corrects their dates.
 | `413` | The file is larger than your limit, or [the proxy](#behind-a-proxy) refused it |
 | A large upload stops after about 60 seconds | [The proxy](#behind-a-proxy) ended it |
 | `503` | TGDrive starts, recovers or is busy with earlier uploads. Try again |
+| `423` | Another program has the file open. Close it there. If that program crashed, wait ten minutes |
+| `412` | Somebody changed the file while your computer slept, or TGDrive restarted while you had it open. Save yours under another name |
 | `507` | The server has no free space for the file |
-| `429` | Too many wrong passwords. Wait five minutes. Programs that already work keep working |
+| `429` | Five wrong passwords came from your address. Wait five minutes. Programs that already work keep working |
 | `400` with “damaged” | The file changed on its way. Copy it again |
 
 ### Behind a proxy
@@ -529,11 +564,14 @@ request, not in pieces of 8 MiB like the browser, so the proxy must allow large 
   and never replaces the first.
 - **Empty files.** Telegram cannot store them. TGDrive remembers up to 10,000 for programs. They do not
   appear on the website and are not in backups.
-- **Dates.** Files keep the date from your computer, in whole seconds. Folders show when they were
+- **Dates.** With rclone, files keep the date from your computer, in whole seconds. File Explorer sends it too.
+  Finder, GNOME, KDE and davfs2 do not: there, a file gets the time of its upload. Folders show when they were
   created. **My Files** sorts by upload time.
 - **Repeated names.** Very old drives can have two items with one name. Programs see one of them: a
   folder first, else the one with the smaller ID. Rename the other on the website.
-- **Locks.** TGDrive accepts them, because Windows and macOS need that, but does not enforce them.
+- **Locks** end after ten minutes unless the program renews them, and when TGDrive restarts. Did your computer sleep
+  with a file open? You can still save it within 24 hours if nobody else has changed or opened it for editing
+  meanwhile. One app password can have 10,000 locks at a time.
 - **Public demo.** Only the demo administrator can connect, not visitors.
 
 [API details](../api.md#webdav)

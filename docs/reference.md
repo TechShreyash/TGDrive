@@ -305,7 +305,10 @@ saved files stay readable. It is a check and not a quota: other programs can sti
 
 - 32 random characters, stored as a SHA-256 hash and shown once. One opens the whole drive, or only
   reading. Revoking it also ends its running requests.
-- Wrong app passwords have their own limit, so an old computer can't block your sign-in.
+- Wrong app passwords have their own limit, five in five minutes for each address, so an old computer can't block
+  your sign-in.
+- A lock on a file ends after ten minutes, or when its app password is revoked. While WebDAV is on, the root
+  address tells anybody so (`OPTIONS /`), but nothing else.
 - Backups leave them out, so a restore never revives a revoked one. [Guide](guides/webdav.md)
 
 **Search engines**

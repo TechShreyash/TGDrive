@@ -556,6 +556,15 @@ A file's own date and its MD5 and SHA-1 are the optional fields `modified_at` an
 released versions refuse unknown fields there. Backups and Channel Replicas hold the
 records themselves, so a restore keeps both, and an older version ignores them.
 
+Locks (`webdav/locks.py`) are in memory, by address and not by item. One process serves the drive, so no database
+is needed, and RFC 4918 allows them to end with a restart. A change checks them when it begins and again right
+before it is saved. A new lock waits for a change that is just being saved. Without this, a client could lock a file,
+read it, and then overwrite a version that it never saw. Only WebDAV requests check locks.
+
+A laptop can sleep with a document open. TGDrive therefore remembers up to 1,000 file locks that ended by time, for 24
+hours, with the ID of the file that the client knows. It compares this ID only when the token comes back, so changes
+from the website and the API count too. If the ID is the same and nobody else has a lock, the client gets its lock back.
+
 App passwords, the switch and empty files are in the `webdav` collection, outside the
 catalog and its backups. Older versions ignore it, and also the extra fields of a job:
 they store an unfinished replacement under a free name such as `notes (1).txt`.

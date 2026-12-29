@@ -5,9 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import UTC, datetime
 from typing import Any
@@ -39,6 +38,16 @@ from tgdrive.transfers.uploads import CHUNK_SIZE, UploadError
 from tgdrive.web.file_bandwidth import paced_body
 from tgdrive.webdav.call import Call, Refused, request_body
 from tgdrive.webdav.empty import TooManyEmptyFiles
+from tgdrive.webdav.locks import (
+    ConditionList,
+    Lock,
+    LockTable,
+    Target,
+    lock_path,
+    note_version,
+    read_if,
+    wanted_seconds,
+)
 from tgdrive.webdav.paths import destination_names, href
 from tgdrive.webdav.pending import StillBusy, upload_details
 from tgdrive.webdav.view import (
@@ -53,7 +62,7 @@ from tgdrive.webdav.xml import (
     Entry,
     lock_answer,
     patched,
-    read_elements,
+    read_lockinfo,
     read_proppatch,
     refused_properties,
 )
@@ -73,7 +82,6 @@ FAILED_UPLOAD_SECONDS = 15.0
 MAX_FAILED_UPLOADS = 1000
 # Clients and proxies give up after about a minute without an answer.
 COPY_WAIT_SECONDS = 50.0
-LOCK_SECONDS = 3600
 
 
 def _is_rclone(request: Request) -> bool:
@@ -183,6 +191,7 @@ class DriveWriter:
         self,
         view: DriveView,
         manager: TransferManager,
+        locks: LockTable,
         receivers: Callable[[], ResizableSemaphore],
     ) -> None:
         self.view = view
@@ -190,6 +199,7 @@ class DriveWriter:
         self.pending = view.pending
         self.empty = view.empty
         self.manager = manager
+        self.locks = locks
         self.uploads = manager.uploads
         self.receivers = receivers
         # Uploads of rclone that failed a moment ago, and when.
@@ -209,11 +219,156 @@ class DriveWriter:
                 await held.enter_async_context(lock)
             yield
 
+    # ----------------------------------------------------------------- locks
+
+    async def _submitted(self, call: Call, *targets: Target) -> list[Lock]:
+        """Check the ``If`` header and return the locks of this client in it.
+
+        Without an address in the header, a token may belong to anything that the
+        request changes. RFC 4918 means only the address of the request, but clients
+        also send the lock of the destination of a MOVE in this way.
+        """
+        header = call.request.headers.get("if")
+        if header is None:
+            return []
+        password = call.password.id
+        lists = read_if(header)
+        changed = (*targets, Target(lock_path(call.names)))
+        for conditions in lists:
+            for condition in conditions.conditions:
+                if conditions.elsewhere:
+                    true = False
+                elif condition.is_etag:
+                    names = conditions.names
+                    place = await self.view.find(
+                        call.names if names is None else list(names)
+                    )
+                    entry = place.entry
+                    true = entry is not None and entry.etag == condition.value
+                else:
+                    lock = self.locks.held(condition.value, password)
+                    places = (
+                        changed
+                        if conditions.names is None
+                        else [Target(lock_path(conditions.names))]
+                    )
+                    if lock is None and not condition.negated:
+                        lock = await self._revived(condition.value, password)
+                    true = lock is not None and any(map(lock.touches, places))
+                if true is condition.negated:
+                    break
+            else:
+                found = {
+                    lock.token: lock
+                    for others in lists
+                    for condition in others.conditions
+                    if (lock := self.locks.held(condition.value, password)) is not None
+                }
+                return list(found.values())
+        if await self._knows_version(call, lists):
+            return []
+        raise Refused(412, "The file has changed, or its lock has ended.")
+
+    async def _settled(self, names: Sequence[str], *, deep: bool) -> Place:
+        """What is at an address when no change of it is being made.
+
+        Until the caller waits for something, that stays true.
+        """
+        path = lock_path(names)
+        deadline = time.monotonic() + FOLDER_WAIT_SECONDS
+        while True:
+            place = await self.view.find(list(names))
+            if not self.locks.in_change(path, deep=deep):
+                return place
+            if time.monotonic() >= deadline:
+                raise StillBusy
+            await asyncio.sleep(0.05)
+
+    async def _revived(self, token: str, password_id: str) -> Lock | None:
+        """A lock that ended by time, for a client that was asleep and goes on.
+
+        Only if nobody has changed the file since: then nothing can be lost.
+        """
+        lock = self.locks.ended(token, password_id)
+        if lock is None:
+            return None
+        entry = (await self._settled(lock.names, deep=lock.deep)).entry
+        if (
+            self.locks.ended(token, password_id) is lock
+            and self._is_version(entry, lock.version)
+            and self.locks.revive(lock)
+        ):
+            return lock
+        # Another request of this client can have been faster.
+        return self.locks.held(token, password_id)
+
+    def _is_version(self, entry: Entry | None, version: str | None) -> bool:
+        """Whether this is the file that a client knows.
+
+        An upload keeps its ID when Telegram has it. If it failed instead, the file
+        that it replaced is back, and nobody else has changed anything.
+        """
+        present = entry.id if entry is not None else None
+        if version is None or present == version:
+            return version is not None
+        replaced = self.pending.given_up(version)
+        if replaced is None:
+            return False
+        return present in replaced if replaced else present is None
+
+    async def _knows_version(self, call: Call, lists: list[ConditionList]) -> bool:
+        """Whether an upload names the present version, beside a lock that has ended.
+
+        A restart ends all locks. davfs2 then still has files to send and hides them
+        in a local folder after a refusal. Its ``If-Match`` proves that nobody has
+        changed the file meanwhile, and a lock of another client still refuses it.
+        """
+        header = call.request.headers.get("if-match", "").strip()
+        if (
+            call.request.method != "PUT"
+            or header in {"", "*"}
+            or any(
+                row.is_etag or row.negated for one in lists for row in one.conditions
+            )
+        ):
+            return False
+        entry = (await self.view.find(call.names)).entry
+        return entry is not None and header == entry.etag
+
+    @asynccontextmanager
+    async def _changing(
+        self, call: Call, *targets: Target
+    ) -> AsyncIterator[list[Lock]]:
+        """Change something, unless another client has a lock on it."""
+        submitted = await self._submitted(call, *targets)
+        with self.locks.changing(targets, submitted):
+            yield submitted
+
+    async def _note_replaced(
+        self, submitted: list[Lock], target: Target, folder: str, name: str
+    ) -> None:
+        """A client replaced a file that it has locked, so it knows the new one."""
+        if any(lock.path == target.path for lock in submitted):
+            entry = (await self.view.find_in(folder, name)).entry
+            if entry is not None and not entry.folder:
+                note_version(submitted, target.path, entry.id)
+
+    async def _locks_for_upload(self, call: Call) -> list[Lock]:
+        """Refuse a file before its bytes arrive. The end of the upload checks again."""
+        if self.locks.empty and "if" not in call.request.headers:
+            return []
+        new = (await self.view.find(call.names)).entry is None
+        target = Target(lock_path(call.names), membership=new)
+        submitted = await self._submitted(call, target)
+        self.locks.check([target], submitted)
+        return submitted
+
     # ----------------------------------------------------------------- files
 
     async def put(self, call: Call) -> Response:
         try:
-            answer = await self._put(call)
+            with self.locks.kept(await self._locks_for_upload(call)):
+                answer = await self._put(call)
         except BaseException:
             self._note_failed_upload(call)
             raise
@@ -235,7 +390,7 @@ class DriveWriter:
         if size == 0:
             if await request_body(request):
                 raise Refused(400, "The upload is longer than its announced size.")
-            return await self._put_empty(folder, name, modified_at=modified_at)
+            return await self._put_empty(call, folder, name, modified_at=modified_at)
         settings = self.uploads.settings
         limit = await current_upload_limit(
             settings, getattr(call.runtime, "pool", None)
@@ -260,15 +415,18 @@ class DriveWriter:
                 before = await self.view.find_in(folder, name)
                 _check_target(before)
                 self._check_conditions(request, before.entry)
-                details = upload_details(await self._replaced(folder, name, before))
-                record = await self.uploads.complete(item["id"], webdav=details)
-                accepted = True
-                self.pending.add(record)
-                if isinstance(before.entry, (PendingEntry, EmptyEntry)):
-                    # If this upload is being stored right now, the new one replaces
-                    # it like any other file.
-                    with suppress(StillBusy):
-                        await self._displace(before.entry)
+                target = Target(lock_path(call.names), membership=before.entry is None)
+                async with self._changing(call, target) as submitted:
+                    details = upload_details(await self._replaced(folder, name, before))
+                    record = await self.uploads.complete(item["id"], webdav=details)
+                    accepted = True
+                    self.pending.add(record)
+                    note_version(submitted, target.path, record.id)
+                    if isinstance(before.entry, (PendingEntry, EmptyEntry)):
+                        # If this upload is being stored right now, the new one
+                        # replaces it like any other file.
+                        with suppress(StillBusy):
+                            await self._displace(before.entry)
                 return before.entry, record
 
         try:
@@ -276,7 +434,9 @@ class DriveWriter:
                 await self._receive(call, item["id"], size)
             elif not await self._receive_unsized(call, item["id"], limit):
                 await self._abandon(item["id"])
-                return await self._put_empty(folder, name, modified_at=modified_at)
+                return await self._put_empty(
+                    call, folder, name, modified_at=modified_at
+                )
             self._check_received(request, item["id"])
             replaced, record = await accept()
         except BaseException:
@@ -372,20 +532,28 @@ class DriveWriter:
 
     async def _put_empty(
         self,
+        call: Call,
         folder: str,
         name: str,
         *,
         replace: bool = True,
         modified_at: str | None = None,
+        submitted: Collection[Lock] | None = None,
     ) -> Response:
-        async with self._hold((folder, name)):
+        async with AsyncExitStack() as held:
+            await held.enter_async_context(self._hold((folder, name)))
             before = await self.view.find_in(folder, name)
             _check_target(before)
+            target = Target(lock_path(call.names), membership=before.entry is None)
+            if submitted is None:
+                submitted = await self._submitted(call, target)
+            held.enter_context(self.locks.changing([target], submitted))
             if before.entry is not None and (
                 isinstance(before.entry, EmptyEntry) or not replace
             ):
                 if modified_at is not None and isinstance(before.entry, EmptyEntry):
                     await self.empty.set_modified(before.entry.id, modified_at)
+                note_version(submitted, target.path, before.entry.id)
                 return Response(
                     status_code=204,
                     headers={"ETag": before.entry.etag} | _time_answer(modified_at),
@@ -398,6 +566,7 @@ class DriveWriter:
                 await self.empty.set_modified(file.id, modified_at)
             if before.entry is not None:
                 await self._remove(before.entry)
+            note_version(submitted, target.path, file.id)
         return Response(
             status_code=201 if before.entry is None else 204,
             headers={"ETag": f'"{file.id}"'} | _time_answer(modified_at),
@@ -471,10 +640,14 @@ class DriveWriter:
         async with self._hold((folder, name)):
             if (await self.view.find_in(folder, name)).entry is not None:
                 raise Refused(405, "This name is already in use.")
-            try:
-                await owned_write(self.store.create_folder, _folder_path(folder), name)
-            except DuplicateNameError:
-                raise Refused(405, "This name is already in use.") from None
+            target = Target(lock_path(call.names), membership=True)
+            async with self._changing(call, target):
+                try:
+                    await owned_write(
+                        self.store.create_folder, _folder_path(folder), name
+                    )
+                except DuplicateNameError:
+                    raise Refused(405, "This name is already in use.") from None
         return Response(status_code=201)
 
     async def _uploads_inside(self, folder: str) -> None:
@@ -540,12 +713,18 @@ class DriveWriter:
             entry = (await self.view.find(call.names)).entry
             if entry is None:
                 raise Refused(404, "There is nothing with this name.")
-            await self._remove(entry)
-            await self._forget_empty(entry)
+            target = Target(lock_path(call.names), membership=True, below=entry.folder)
+            async with self._changing(call, target):
+                await self._remove(entry)
+                await self._forget_empty(entry)
+                self.locks.remove_all(target.path)
         return Response(status_code=204)
 
-    async def _target(self, call: Call) -> tuple[Place, Entry, str, bool]:
-        """What MOVE or COPY takes, its new folder and name, and if it may replace."""
+    async def _target(self, call: Call) -> tuple[Place, Entry, list[str], bool]:
+        """What MOVE or COPY takes, its new folder and address, and if it may replace.
+
+        The last name of the address is one that TGDrive can store.
+        """
         method = call.request.method
         header = call.request.headers.get("destination")
         if header is None:
@@ -564,10 +743,11 @@ class DriveWriter:
         if folder is None or not folder.folder:
             raise Refused(409, "The destination folder does not exist.")
         assert source.parent_id is not None
-        return source, folder, name, overwrite
+        return source, folder, [*target[:-1], name], overwrite
 
     async def move(self, call: Call) -> Response:
-        source, folder, name, overwrite = await self._target(call)
+        source, folder, target, overwrite = await self._target(call)
+        name = target[-1]
         assert source.parent_id is not None and source.entry is not None
         async with self._hold((source.parent_id, source.entry.name), (folder.id, name)):
             entry = (await self.view.find(call.names)).entry
@@ -583,9 +763,23 @@ class DriveWriter:
                 _check_target(before)
             if before.entry is not None and not overwrite:
                 raise Refused(412, "The destination already exists.")
-            await self._move(entry, folder.id, name, before.entry)
-            await self._forget_empty(entry)
+            old = Target(lock_path(call.names), membership=True, below=entry.folder)
+            new = self._replacing(target, before.entry)
+            async with self._changing(call, old, new) as submitted:
+                await self._move(entry, folder.id, name, before.entry)
+                await self._forget_empty(entry)
+                self.locks.remove_all(old.path)
+                self.locks.remove_all(new.path, itself=False)
+                await self._note_replaced(submitted, new, folder.id, name)
         return Response(status_code=201 if before.entry is None else 204)
+
+    @staticmethod
+    def _replacing(names: list[str], replaced: Entry | None) -> Target:
+        return Target(
+            lock_path(names),
+            membership=replaced is None,
+            below=replaced is not None and replaced.folder,
+        )
 
     async def _move(
         self, entry: Entry, folder: str, name: str, replaced: Entry | None
@@ -644,7 +838,8 @@ class DriveWriter:
         depth = call.request.headers.get("depth", "infinity").strip().lower()
         if depth not in {"0", "infinity"}:
             raise Refused(400, "COPY needs Depth 0 or infinity.")
-        _, folder, name, overwrite = await self._target(call)
+        _, folder, target, overwrite = await self._target(call)
+        name = target[-1]
         entry = await self._stored(call.names)
         async with self._hold((folder.id, name)):
             before = await self.view.find_in(folder.id, name)
@@ -656,31 +851,45 @@ class DriveWriter:
                 raise Refused(412, "The destination already exists.")
             if replaced is not None and replaced.folder:
                 await self._uploads_inside(replaced.id)
-            job = None
-            if isinstance(entry, EmptyEntry) or (entry.folder and depth == "0"):
-                if replaced is not None:
-                    await self._remove(replaced)
-                    await self._forget_empty(replaced)
-                if entry.folder:
-                    await owned_write(
-                        self.store.create_folder, _folder_path(folder.id), name
-                    )
-                else:
-                    await self.empty.add(folder.id, name, stored_time(entry.modified))
-            else:
-                job = await self._copy(
-                    entry, folder.id, name, replace=replaced is not None
+            new = self._replacing(target, replaced)
+            async with self._changing(call, new) as submitted:
+                job = await self._copy_to(
+                    entry, folder.id, name, replaced, whole=depth == "infinity"
                 )
-                if job is None or job.status is TransferStatus.COMPLETED:
-                    if isinstance(replaced, (PendingEntry, EmptyEntry)):
-                        await self._displace(replaced)
-                    elif replaced is not None:
-                        await self._forget_empty(replaced)
+                self.locks.remove_all(new.path, itself=False)
+                await self._note_replaced(submitted, new, folder.id, name)
         if job is not None and job.status is not TransferStatus.COMPLETED:
             if job.terminal:
                 raise Refused(409, job.error or "The copy did not finish.")
             return Response("The copy continues. Transfers shows its progress.", 202)
         return Response(status_code=201 if replaced is None else 204)
+
+    async def _copy_to(
+        self,
+        entry: Entry,
+        folder: str,
+        name: str,
+        replaced: Entry | None,
+        *,
+        whole: bool,
+    ) -> TransferRecord | None:
+        """Copy and replace. The answer is the job of a very large folder."""
+        if not isinstance(entry, EmptyEntry) and (whole or not entry.folder):
+            job = await self._copy(entry, folder, name, replace=replaced is not None)
+            if job is None or job.status is TransferStatus.COMPLETED:
+                if isinstance(replaced, (PendingEntry, EmptyEntry)):
+                    await self._displace(replaced)
+                elif replaced is not None:
+                    await self._forget_empty(replaced)
+            return job
+        if replaced is not None:
+            await self._remove(replaced)
+            await self._forget_empty(replaced)
+        if entry.folder:
+            await owned_write(self.store.create_folder, _folder_path(folder), name)
+        else:
+            await self.empty.add(folder, name, stored_time(entry.modified))
+        return None
 
     async def _stored(self, names: list[str]) -> Entry:
         """The item as soon as Telegram has all of it."""
@@ -751,8 +960,9 @@ class DriveWriter:
             raise Refused(404, "There is nothing with this name.")
         # A change of properties succeeds completely or not at all.
         refused = refused_properties(change, folder=entry.folder)
-        if change.modified_at is not None and not refused and not entry.folder:
-            await self._set_modified(call, entry, change.modified_at)
+        async with self._changing(call, Target(lock_path(call.names))):
+            if change.modified_at is not None and not refused and not entry.folder:
+                await self._set_modified(call, entry, change.modified_at)
         address = href(call.names, folder=entry.folder)
         content = patched(address, change.names, refused)
         return Response(content, 207, media_type=CONTENT_TYPE)
@@ -775,35 +985,91 @@ class DriveWriter:
                 )
 
     async def lock(self, call: Call) -> Response:
-        """Say yes. Windows and macOS write only to servers with locks.
-
-        TGDrive has one owner, and an overwritten file stays in Trash, so nothing
-        remembers or enforces these locks.
-        """
+        """Lock an item for this client, or renew a lock that it names."""
+        headers = call.request.headers
         body = await request_body(call.request)
+        seconds = wanted_seconds(headers.get("timeout", ""))
+        if not body.strip():
+            return await self._renew(call, seconds)
+        wanted = read_lockinfo(body)
+        depth = headers.get("depth", "infinity").strip().lower()
+        if depth not in {"0", "infinity"}:
+            raise Refused(400, "LOCK needs Depth 0 or infinity.")
+        deep = depth == "infinity"
+        path = lock_path(call.names)
+        submitted = await self._submitted(call, Target(path, membership=True))
+        place = await self._settled(call.names, deep=deep)
+        # A lock reserves a new name, which clients then expect to exist.
+        creates = place.entry is None
+        name = storable_name(call.names[-1]) if creates else ""
+        folder = _check_target(place) if creates else ""
+        # Nothing may wait from here on until the lock is there.
+        if creates:
+            self.locks.check([Target(path, membership=True)], submitted)
+        lock = self.locks.add(
+            call.names,
+            wanted,
+            folder=place.entry is not None and place.entry.folder,
+            deep=deep,
+            password_id=call.password.id,
+            seconds=seconds,
+        )
+        if place.entry is not None and not place.entry.folder:
+            lock.version = place.entry.id
         status = 200
-        if body.strip():
-            read_elements(body)  # Refuses what is not XML.
-            place = await self.view.find(call.names)
-            if place.entry is None:
-                # A lock reserves a new name, which clients then expect to exist.
-                name = storable_name(call.names[-1])
-                await self._put_empty(_check_target(place), name, replace=False)
-                status = 201
-            token = f"opaquelocktoken:{uuid.uuid4()}"
-            headers = {"Lock-Token": f"<{token}>"}
-        else:
-            # The client renews a lock that it names in this header.
-            _, _, token = call.request.headers.get("if", "").rpartition("<")
-            token, headers = token.partition(">")[0], {}
-            if not token:
-                raise Refused(400, "A lock request needs a body or an If header.")
+        if creates:
+            try:
+                created = await self._put_empty(
+                    call, folder, name, replace=False, submitted=[*submitted, lock]
+                )
+            except BaseException:
+                self.locks.remove(lock)
+                raise
+            status = 201 if created.status_code == 201 else 200
         return Response(
-            lock_answer(token, href(call.names, folder=False), LOCK_SECONDS),
+            lock_answer(lock.describe()),
             status,
-            headers=headers,
+            headers={"Lock-Token": f"<{lock.token}>"},
             media_type=CONTENT_TYPE,
         )
 
-    async def unlock(self, _call: Call) -> Response:
-        return Response(status_code=204)
+    async def _renew(self, call: Call, seconds: int) -> Response:
+        if "if" not in call.request.headers:
+            raise Refused(400, "A lock request needs a body or an If header.")
+        submitted = await self._submitted(call)
+        locks = [
+            lock
+            for lock in self.locks.covering(lock_path(call.names))
+            if lock in submitted
+        ]
+        if not locks:
+            raise Refused(
+                412,
+                "This lock has ended.",
+                condition="lock-token-matches-request-uri",
+            )
+        for lock in locks:
+            lock.renew(seconds)
+        answer = lock_answer("".join(lock.describe() for lock in locks))
+        return Response(answer, media_type=CONTENT_TYPE)
+
+    async def unlock(self, call: Call) -> Response:
+        # Windows sometimes leaves out the brackets around the token.
+        token = call.request.headers.get("lock-token", "").strip().strip("<>")
+        if not token:
+            raise Refused(400, "UNLOCK needs a Lock-Token header.")
+        for lock in self.locks.covering(lock_path(call.names)):
+            if lock.token == token:
+                if lock.password_id != call.password.id:
+                    raise Refused(403, "Another app password made this lock.")
+                self.locks.remove(lock)
+                return Response(status_code=204)
+        lock = self.locks.ended(token, call.password.id)
+        if lock is not None and lock.path == lock_path(call.names):
+            self.locks.remove(lock)  # Forget it: this client is finished.
+            return Response(status_code=204)
+        raise Refused(
+            409,
+            "There is no such lock here. It may have ended.",
+            condition="lock-token-matches-request-uri",
+        )

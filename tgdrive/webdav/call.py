@@ -20,11 +20,14 @@ class Refused(Exception):
         detail: str,
         *,
         condition: str = "",
+        address: str = "",
         headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(detail)
         self.status = status
+        # The precondition of RFC 4918 that failed, and the item that is the reason.
         self.condition = condition
+        self.address = address
         self.headers = headers or {}
 
 

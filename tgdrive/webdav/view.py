@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import mimetypes
 import unicodedata
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -153,9 +153,17 @@ class DriveView:
         return Place(folder, found)
 
     async def listing(
-        self, folder: Entry, names: list[str], request: PropertyRequest, *, locks: bool
+        self,
+        folder: Entry,
+        names: list[str],
+        request: PropertyRequest,
+        *,
+        locks: Callable[[list[str]], str | None],
     ) -> AsyncIterator[bytes]:
-        """The XML of everything in a folder, one database page at a time."""
+        """The XML of everything in a folder, one database page at a time.
+
+        ``locks`` describes the locks at an address, as in ``xml.describe``.
+        """
         extra: dict[str, Entry] = {
             _name_key(file.name): _empty_entry(file)
             for file in self.empty.inside(folder.id)
@@ -171,8 +179,9 @@ class DriveView:
         with_checksums = CHECKSUMS in (request.names or ())
 
         def render(entry: Entry) -> str:
-            address = href([*names, entry.name], folder=entry.folder)
-            return describe(entry, address, request, locks=locks)
+            path = [*names, entry.name]
+            address = href(path, folder=entry.folder)
+            return describe(entry, address, request, locks=locks(path))
 
         def page(after: str | None) -> tuple[bytes, str | None]:
             nonlocal previous

@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Path, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Path, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.routing import Mount, Route
 
@@ -16,7 +16,7 @@ from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.web.context import AppWebContext
 from tgdrive.web.demo_access import is_demo_restricted
 from tgdrive.web.file_delivery import FileDeliveryService
-from tgdrive.webdav.app import WebDav, signed_in
+from tgdrive.webdav.app import CLASSES, WebDav, signed_in
 from tgdrive.webdav.passwords import WebDavAccess
 from tgdrive.webdav.paths import PREFIX
 from tgdrive.webdav.reading import FileReader
@@ -63,7 +63,25 @@ def register_webdav(
     )
     reader = FileReader(settings, delivery, stream_file, lambda: app.state.traffic)
     webdav = WebDav(settings, context, access, reader)
-    app.router.routes += [Route(PREFIX, webdav), Mount(PREFIX, webdav)]
+
+    async def website_root(_request: Request) -> Response:
+        """Tell Windows that this server has WebDAV.
+
+        Windows asks the root of a server before it opens the address below it. It
+        gives up on an error and reads nothing else there.
+        https://github.com/nextcloud/server/issues/2979
+        """
+        await access.load()
+        if not access.enabled:
+            # The same answer as for any other method that a page does not have.
+            raise HTTPException(405, headers={"Allow": "GET"})
+        return Response(headers=CLASSES | {"Allow": "GET, OPTIONS"})
+
+    app.router.routes += [
+        Route("/", website_root, methods=["OPTIONS"]),
+        Route(PREFIX, webdav),
+        Mount(PREFIX, webdav),
+    ]
     _register_settings(app, context, access)
     return access
 

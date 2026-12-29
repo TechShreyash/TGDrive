@@ -788,7 +788,7 @@ that reason.
 
 | Method | Behavior |
 | --- | --- |
-| `OPTIONS` | Class `1, 2`; `1` for read-only passwords |
+| `OPTIONS` | Class `1, 2`; `1` for read-only passwords. `OPTIONS /` also answers this, without a sign-in, because Windows asks there first. It answers `405` while WebDAV is off |
 | `PROPFIND` | `Depth: 0` or `1`. Without `Depth`, or with `infinity`, `403 propfind-finite-depth`. Large folders are sent in pages while they are read. Named requests also get `oc:checksums` and, for folders, `quota-used-bytes` and `quota-available-bytes` |
 | `GET`, `HEAD` | Same ranges and `ETag` rules as [downloads](#shares-downloads-and-ranges). Always an attachment. `If-Modified-Since` counts only if it is exactly `Last-Modified`, and `If-Range` only with an `ETag` |
 | `PUT` | `201` for a new file and `204` for a replaced one, when this server has the whole file. The size is optional: `Content-Length`, or `X-Expected-Entity-Length` from macOS. Supports `If-Match`, `If-None-Match`, `X-OC-Mtime` and `OC-Checksum`. No partial uploads |
@@ -797,11 +797,21 @@ that reason.
 | `MOVE` | `Overwrite: F` gives `412`; else the replaced item moves to Trash |
 | `COPY` | Files, and folders with `Depth: 0` or `infinity`. `Overwrite: F` gives `412`; else the replaced item moves to Trash when the copy is complete. `202` if a very large folder needs more than 50 seconds; it goes on as a job. `409` without the parent folder, `403` onto or into itself, `503` while the file is still on its way to Telegram |
 | `PROPPATCH` | Sets the date of a file: `DAV:lastmodified`, `DAV:getlastmodified` or `Win32LastModifiedTime`. Accepts `oc:checksums` and the other Windows properties without keeping them; others get `403` |
-| `LOCK`, `UNLOCK` | Accepted, not enforced |
+| `LOCK` | Exclusive and shared write locks, `Depth: 0` or `infinity`. A new name becomes an empty file (`201`). `423` if another lock is in the way. Without a body it renews the lock in `If`, or answers `412` |
+| `UNLOCK` | `400` without `Lock-Token`, `409` if this lock is not here, `403` if another app password made it |
 
 XML bodies are limited to 64 KiB. Document types and entities are refused. The `ETag`
 is the item's ID, because the content of a stored file never changes. It is the same
 before and after Telegram has the file.
+
+**Locks.** Without the token in `If`, `PUT`, `DELETE`, `MOVE`, `COPY` onto it, `PROPPATCH` and `MKCOL` in a locked
+folder get `423`. A token counts only with the app password that made the lock. `If` takes tokens, `ETag`s, `Not`
+and addresses, and answers `412` when nothing in it is true. A lock lasts up to 600
+seconds, also if a client asks for more, and as long as an upload that names it. After that, its token still works for
+24 hours and gives the lock back, but only on a file, and only if nobody has changed the file or locked it since.
+Locks are only in memory, so a restart ends them. Then a `PUT` with an old token works only if its `If-Match` names the
+present version and nobody else has a lock. Each app password can have 10,000. `PROPFIND` shows them in `lockdiscovery` without their tokens. Only
+the answer to `LOCK` has the token. The website and the other routes of this API ignore locks.
 
 **Dates.** `X-OC-Mtime` has Unix seconds and is answered with `X-OC-Mtime: accepted`.
 The other forms may also be an HTTP or ISO 8601 date. Dates before 1970 or from the

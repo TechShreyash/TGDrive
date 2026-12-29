@@ -199,6 +199,7 @@ class FixtureTransfers:
         sha256: str | None = None,
         checksums: dict[str, str] | None = None,
         modified_at: str | None = None,
+        webdav: dict[str, Any] | None = None,
     ) -> TransferRecord:
         destination = self.store.upload_destination(
             destination, directory_id=destination_id
@@ -214,6 +215,15 @@ class FixtureTransfers:
             destination=destination,
             destination_id=destination_id,
         )
+        if webdav is not None:
+            # WebDAV clients see and change the file while it is on its way.
+            record.context.update(
+                webdav=webdav,
+                size=size,
+                local_path=str(local_path),
+                checksums=checksums,
+                modified_at=modified_at,
+            )
         if folder_upload is not None:
             record.context["folder_upload"] = dict(folder_upload)
         self._start(record, file_name, destination, local_path.read_bytes())
@@ -354,8 +364,17 @@ class FixtureTransfers:
             return
         message_id = max(self.payloads, default=100) + 1
         self.payloads[message_id] = content
+        options: dict[str, Any] = {}
+        if (webdav := record.context.get("webdav")) is not None:
+            record.context["catalog_started"] = True
+            name = record.context["name"]
+            destination = record.context["destination"]
+            options = webdav | {
+                key: record.context[key] for key in ("checksums", "modified_at")
+            }
+            options |= {"identity": record.id, "keep_both": True}
         self.store.add_file(
-            destination, name, message_id, total, operation_id=record.id
+            destination, name, message_id, total, operation_id=record.id, **options
         )
         (
             await self.registry.update(

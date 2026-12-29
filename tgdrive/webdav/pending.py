@@ -98,6 +98,21 @@ class PendingFiles:
         del self._shown[identity]
         return None
 
+    def given_up(self, identity: str) -> list[str] | None:
+        """What an upload would have replaced, if it failed or was cancelled."""
+        try:
+            record = self._registry.get(identity)
+        except TransferNotFound:
+            return None
+        if (
+            "webdav" not in record.context
+            or _on_its_way(record)
+            or record.status is TransferStatus.COMPLETED
+            or record.context.get("metadata_committed")
+        ):
+            return None
+        return record.context["webdav"]["replaces"]
+
     def named(self, folder: str, name: str) -> TransferRecord | None:
         identity = self._named.get(folder, {}).get(_name_key(name))
         return self.get(identity) if identity is not None else None

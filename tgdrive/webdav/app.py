@@ -42,6 +42,7 @@ from tgdrive.web.context import WebContext
 from tgdrive.webdav import xml
 from tgdrive.webdav.call import Call, Refused
 from tgdrive.webdav.empty import EmptyFiles, TooManyEmptyFiles
+from tgdrive.webdav.locks import LockTable
 from tgdrive.webdav.passwords import AppPassword, WebDavAccess
 from tgdrive.webdav.paths import PREFIX, BadAddress, requested_names
 from tgdrive.webdav.pending import PendingFiles, StillBusy
@@ -52,6 +53,8 @@ from tgdrive.webdav.writing import DriveWriter
 logger = logging.getLogger(__name__)
 
 SIGNED_IN = "tgdrive.webdav_signed_in"
+# Class 2 means locks. Without it Windows and macOS only read.
+CLASSES = {"DAV": "1, 2", "MS-Author-Via": "DAV"}
 _READS = ("OPTIONS", "GET", "HEAD", "PROPFIND")
 _WRITES = ("PUT", "DELETE", "MKCOL", "MOVE", "COPY", "PROPPATCH", "LOCK", "UNLOCK")
 # Connections that used a password lately stay usable while the limit on failed
@@ -137,6 +140,7 @@ class WebDav:
         self._known: OrderedDict[tuple[str, str], None] = OrderedDict()
         self._empty: EmptyFiles | None = None
         self._writer: DriveWriter | None = None
+        self.locks = LockTable(lambda password: access.allows(password, write=True))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -164,7 +168,7 @@ class WebDav:
             if refused is None:
                 raise
             return Response(
-                xml.error(str(refused), refused.condition),
+                xml.error(str(refused), refused.condition, refused.address),
                 refused.status,
                 headers=refused.headers,
                 media_type=xml.CONTENT_TYPE,
@@ -242,7 +246,9 @@ class WebDav:
         if self._writer is None or self._writer.store is not store:
             view = DriveView(store, PendingFiles(manager.registry), empty)
             runtime = self.context.runtime(request)
-            self._writer = DriveWriter(view, manager, lambda: self._receivers(runtime))
+            self._writer = DriveWriter(
+                view, manager, self.locks, lambda: self._receivers(runtime)
+            )
         return self._writer.view
 
     def _receivers(self, runtime: Any) -> ResizableSemaphore:
@@ -260,14 +266,9 @@ class WebDav:
         method = request.method
         allowed = {"Allow": self._methods(password)}
         if method == "OPTIONS":
-            # Class 2 means locks. Without it Windows and macOS only read.
+            classes = {"DAV": "1"} if password.read_only else {}
             return Response(
-                headers=allowed
-                | {
-                    "DAV": "1" if password.read_only else "1, 2",
-                    "MS-Author-Via": "DAV",
-                    "Accept-Ranges": "bytes",
-                }
+                headers=allowed | CLASSES | classes | {"Accept-Ranges": "bytes"}
             )
         if method not in {*_READS, *_WRITES}:
             raise Refused(
@@ -286,7 +287,7 @@ class WebDav:
         names = requested_names(request.scope)
         call = Call(request, runtime, self.access, password, names, writes)
         if method == "PROPFIND":
-            return await propfind(call, view)
+            return await propfind(call, view, self.locks)
         if not writes:
             return await self.reader.read(call, view)
         assert self._writer is not None

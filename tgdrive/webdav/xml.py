@@ -36,10 +36,13 @@ _FILE_TIMES = {
 }
 
 _NOT_IN_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|[\ud800-\udfff]")
-_LOCK_ENTRY = (
-    "<D:lockentry><D:lockscope><D:exclusive/></D:lockscope>"
+_LOCK_ENTRY = "".join(
+    f"<D:lockentry><D:lockscope><D:{scope}/></D:lockscope>"
     "<D:locktype><D:write/></D:locktype></D:lockentry>"
+    for scope in ("exclusive", "shared")
 )
+# Every listing repeats who has a lock.
+_MAX_OWNER = 200
 
 
 class BadXml(ValueError):
@@ -168,7 +171,32 @@ def read_proppatch(body: bytes) -> PropertyChange:
     return PropertyChange(tuple(names), modified_at)
 
 
-def _properties(entry: Entry, *, locks: bool) -> dict[str, str]:
+@dataclass(frozen=True, slots=True)
+class LockRequest:
+    exclusive: bool
+    # Who wants the lock, as the client calls it. Others can read it.
+    owner: str = ""
+    owner_is_address: bool = False
+
+
+def read_lockinfo(body: bytes) -> LockRequest:
+    elements = _read(body)
+    root = (DAV, "lockinfo")
+    paths = {path for path, _ in elements}
+    exclusive = (root, (DAV, "lockscope"), (DAV, "exclusive")) in paths
+    shared = (root, (DAV, "lockscope"), (DAV, "shared")) in paths
+    if exclusive == shared or (root, (DAV, "locktype"), (DAV, "write")) not in paths:
+        raise BadXml("Expected a request for an exclusive or shared write lock")
+    owner = [
+        (path, "".join(content).strip())
+        for path, content in elements
+        if path[:2] == (root, (DAV, "owner"))
+    ]
+    found, value = next((item for item in owner if item[1]), ((), ""))
+    return LockRequest(exclusive, value[:_MAX_OWNER], found[2:] == ((DAV, "href"),))
+
+
+def _properties(entry: Entry, *, locks: str | None) -> dict[str, str]:
     """The XML inside each property. Everything here is in the ``DAV:`` namespace."""
     values = {
         "displayname": text(entry.name),
@@ -182,8 +210,8 @@ def _properties(entry: Entry, *, locks: bool) -> dict[str, str]:
             "getcontenttype": text(entry.content_type),
             "getetag": text(entry.etag),
         }
-    if locks:
-        values |= {"supportedlock": _LOCK_ENTRY, "lockdiscovery": ""}
+    if locks is not None:
+        values |= {"supportedlock": _LOCK_ENTRY, "lockdiscovery": locks}
     return values
 
 
@@ -218,10 +246,11 @@ def describe(
     address: str,
     request: PropertyRequest,
     *,
-    locks: bool,
+    locks: str | None,
     more: Mapping[Name, str] | None = None,
 ) -> str:
-    """The answer for one item. ``locks`` offers locking to clients that write.
+    """The answer for one item. ``locks`` has the present ones, or is None for clients
+    that only read and cannot lock.
 
     ``more`` has properties that only a request that names them gets.
     """
@@ -287,21 +316,43 @@ MULTISTATUS_START = '<D:multistatus xmlns:D="DAV:">\n'
 MULTISTATUS_END = "</D:multistatus>\n"
 
 
-def lock_answer(token: str, address: str, seconds: int) -> str:
+def active_lock(
+    *,
+    token: str,
+    address: str,
+    exclusive: bool,
+    deep: bool,
+    owner: str,
+    owner_is_address: bool,
+    seconds: int,
+) -> str:
+    who = f"<D:href>{text(owner)}</D:href>" if owner_is_address else text(owner)
     return (
-        f'{HEADER}<D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>'
-        "<D:locktype><D:write/></D:locktype>"
-        "<D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth>"
-        f"<D:timeout>Second-{seconds}</D:timeout>"
-        f"<D:locktoken><D:href>{text(token)}</D:href></D:locktoken>"
-        f"<D:lockroot><D:href>{text(address)}</D:href></D:lockroot>"
-        "</D:activelock></D:lockdiscovery></D:prop>\n"
+        "<D:activelock><D:locktype><D:write/></D:locktype>"
+        f"<D:lockscope><D:{'exclusive' if exclusive else 'shared'}/></D:lockscope>"
+        f"<D:depth>{'infinity' if deep else '0'}</D:depth>"
+        + (f"<D:owner>{who}</D:owner>" if owner else "")
+        + f"<D:timeout>Second-{seconds}</D:timeout>"
+        + (f"<D:locktoken><D:href>{token}</D:href></D:locktoken>" if token else "")
+        + f"<D:lockroot><D:href>{text(address)}</D:href></D:lockroot>"
+        "</D:activelock>"
     )
 
 
-def error(message: str, condition: str = "") -> str:
-    """An error text in the form that rclone and other clients can show."""
-    inside = f"<D:{condition}/>" if condition else ""
+def lock_answer(lock: str) -> str:
+    return (
+        f'{HEADER}<D:prop xmlns:D="DAV:"><D:lockdiscovery>{lock}'
+        "</D:lockdiscovery></D:prop>\n"
+    )
+
+
+def error(message: str, condition: str = "", address: str = "") -> str:
+    """An error text in the form that rclone and other clients can show.
+
+    ``condition`` is one of RFC 4918, and ``address`` the item that is the reason.
+    """
+    reason = f"<D:href>{text(address)}</D:href>" if address else ""
+    inside = _element((DAV, condition), reason) if condition else ""
     return (
         f'{HEADER}<D:error xmlns:D="DAV:" xmlns:s="http://sabredav.org/ns">{inside}'
         f"<s:message>{text(message)}</s:message></D:error>\n"
