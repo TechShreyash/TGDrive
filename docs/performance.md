@@ -322,7 +322,17 @@ them by half of the current value. Never change accounts to get around a wait.
 2000 MiB, TGDrive divides a file from 256 MiB into two to four parts of at least 128 MiB, one for each healthy
 storage account. [Measured with 1 to 11 bots](speed.md#more-bots)
 
-More parts did not help: with 512 MiB, eight were slower than four. With one account, a file stays whole.
+With one account, a file stays whole. More parts did not help. Three runs each with 1 GiB, 11 bots and 4 CPUs:
+
+| Parts | To Telegram | First download |
+| --- | --- | --- |
+| 4 | 18 to 19 s | 380 to 465 Mbps |
+| 6 | 23 to 27 s | 232 to 329 Mbps |
+| 8 | 20 to 22 s | 326 to 342 Mbps |
+
+Each part is a message, and messages go out up to a second apart, so many parts wait for their turn. One of
+these bots lives in another Telegram data center and sends at half the speed; six and eight parts always
+needed it.
 
 - **A smaller split size turns this off** and makes more messages, records and retries. Uploads that already
   started keep their parts.

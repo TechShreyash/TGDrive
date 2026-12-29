@@ -38,6 +38,7 @@ from tgdrive.media.port import (
     block_identity_for,
     classify_media_error,
     is_retryable_media_error,
+    reads_directly,
 )
 
 if TYPE_CHECKING:
@@ -513,6 +514,8 @@ async def stream_pooled_media(
     stored = message if isinstance(message, StoredDocument) else None
     bindings: dict[int, object] = {} if stored else {id(client): message}
     locks: dict[int, asyncio.Lock] = {}
+    # Any account's copy of the message tells which data center has the file.
+    located: object = None if stored else message
 
     async def bind(account: TelegramMediaClient) -> object:
         key = id(account)
@@ -537,6 +540,7 @@ async def stream_pooled_media(
             return bindings[key]
 
     async def fetch_remote(index: int) -> bytes:
+        nonlocal located
         previous: TelegramMediaClient | None = None
         give_up = time.monotonic() + READ_RETRY_SECONDS
 
@@ -552,6 +556,7 @@ async def stream_pooled_media(
             if attempt > 2:
                 await asyncio.sleep(1)  # Only a longer problem gets here.
             preferred = client if index == offset and attempt == 0 else None
+            guessed = located is None
             # On a cold head the validated account already owns this reference.
             # A hint only breaks ties between equally available eligible slots.
             async with pool.lease(
@@ -561,10 +566,16 @@ async def stream_pooled_media(
                 priority=media_priority.get(),
                 previous_download_client=previous,
                 preferred_download_client=preferred,
+                download_message=located,
                 request_id=request_id,
             ) as account:
                 try:
                     bound = await bind(account)
+                    located = bound
+                    if guessed and attempt == 0 and not reads_directly(account, bound):
+                        # Connecting to another data center takes seconds, and
+                        # asking an account that is connected a tenth of one.
+                        continue
                     if getattr(account, "supports_uncached_media", False):
                         iterator = account.stream_media(
                             bound, limit=1, offset=index, use_cache=False

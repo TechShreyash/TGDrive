@@ -18,7 +18,7 @@ from tgdrive.media.media_scheduler import (
     current_fair_group,
     effective_priority,
 )
-from tgdrive.media.port import MediaErrorInfo
+from tgdrive.media.port import MediaErrorInfo, reads_directly
 from tgdrive.telegram.connection_errors import (
     TelegramConnectionError,
     connection_problem,
@@ -747,6 +747,7 @@ class ClientPool:
         client_name: str | None = None,
         preferred_download_client: TelegramClientLifecycle | None = None,
         previous_download_client: TelegramClientLifecycle | None = None,
+        download_message: object = None,
         media: bool = False,
         allow_users: bool = False,
         download: bool = False,
@@ -762,6 +763,8 @@ class ClientPool:
         allow_users admits both account kinds for bot-compatible media parts;
         with prefer_premium, ready user slots are selected before bot slots.
         premium-required documents remain restricted to user accounts.
+        download_message, when known, prefers accounts that are connected to the
+        data center of its file.
         """
 
         if effective_priority(priority) not in (
@@ -941,6 +944,7 @@ class ClientPool:
                             priority,
                             prefer_premium,
                             preferred_download_client,
+                            download_message,
                         )
                         self._selection_counter += 1
                         slot.selected_at = self._selection_counter
@@ -1009,7 +1013,13 @@ class ClientPool:
 
     @staticmethod
     def _select_slot(
-        eligible, download, media, priority, prefer_premium, preferred_download_client
+        eligible,
+        download,
+        media,
+        priority,
+        prefer_premium,
+        preferred_download_client,
+        download_message=None,
     ):
         # Recent native half-block times exclude scheduler waits and
         # client bandwidth pacing. Unmeasured or stale lanes get a
@@ -1035,6 +1045,7 @@ class ClientPool:
         return min(
             eligible,
             key=lambda item: (
+                not reads_directly(item.client, download_message),
                 prefer_premium and item.kind != "user",
                 load_score(item),
                 download and item.client is not preferred_download_client,

@@ -1470,6 +1470,13 @@ class Client:
 
     supports_uncached_media = True
 
+    def reads_directly(self, message: object) -> bool:
+        """Whether this file can be read without connecting to its data center."""
+        native = getattr(message, "native", message)
+        media = getattr(native, "document", None) or getattr(native, "photo", None)
+        check = getattr(self.native, "reads_directly", None)
+        return check is None or check(getattr(media, "dc_id", None))
+
     async def _next_download_part(self, iterator):
         # Measure the native read only. Scheduler admission, bandwidth pacing,
         # and the HTTP consumer may legitimately wait much longer.

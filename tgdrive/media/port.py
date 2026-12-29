@@ -150,6 +150,7 @@ class TelegramMediaPort(Protocol):
         client_name: str | None = None,
         preferred_download_client: Any = None,
         previous_download_client: Any = None,
+        download_message: object = None,
         media: bool = False,
         allow_users: bool = False,
         download: bool = False,
@@ -211,6 +212,12 @@ def stored_document(
 def is_retryable_media_error(pool: object, error: BaseException) -> bool:
     """True when a media read error may be retried on another account."""
     return isinstance(error, OSError) or classify_media_error(pool, error) is not None
+
+
+def reads_directly(client: object, message: object) -> bool:
+    """Whether an account can read a file without opening a connection first."""
+    check = getattr(client, "reads_directly", None)
+    return message is None or not callable(check) or bool(check(message))
 
 
 def block_identity_for(

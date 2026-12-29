@@ -179,6 +179,59 @@ async def test_dead_download_connection_is_replaced_and_every_borrow_returned():
     assert state._n == 0
 
 
+async def test_read_that_gives_up_leaves_its_new_connection_to_the_next_read():
+    native: Any = client()
+    sender, opening = Sender(), asyncio.Event()
+    native.session.set_dc(2, "127.0.0.1", 443)
+
+    async def create(_dc_id):
+        await opening.wait()
+        return sender
+
+    native._create_exported_sender = AsyncMock(side_effect=create)
+    assert native.reads_directly(2) and native.reads_directly(None)
+    assert not native.reads_directly(4)
+    first = asyncio.create_task(native._borrow_exported_sender(4))
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    second = asyncio.create_task(native._borrow_exported_sender(4))
+    opening.set()
+    assert await second is sender
+    native._create_exported_sender.assert_awaited_once_with(4)
+    state, _sender = native._borrowed_senders[4]
+    assert native.reads_directly(4) and state._n == 1
+
+
+async def never_opens(_dc_id: int) -> None:
+    await asyncio.Event().wait()
+
+
+async def test_a_connection_that_never_opens_lets_the_next_read_try(monkeypatch):
+    monkeypatch.setattr(telethon_client, "READ_CONNECT_SECONDS", 0.01)
+    native: Any = client()
+    sender = Sender()
+    native._create_exported_sender = AsyncMock(side_effect=never_opens)
+    with pytest.raises(TimeoutError):
+        await native._borrow_exported_sender(4)
+    native._create_exported_sender = AsyncMock(return_value=sender)
+    assert await native._borrow_exported_sender(4) is sender
+
+
+async def test_closing_an_account_ends_a_connection_that_is_being_opened():
+    native: Any = client()
+    native._sender = Sender()
+    native._create_exported_sender = AsyncMock(side_effect=never_opens)
+    read = asyncio.create_task(native._borrow_exported_sender(4))
+    while not native._create_exported_sender.await_count:  # noqa: ASYNC110
+        await asyncio.sleep(0)
+    await native._disconnect()
+    with pytest.raises(ConnectionError):
+        await read
+    assert not native._borrowing and not native._borrowed_senders
+
+
 async def test_stalled_connection_is_pinged_and_replaced_only_when_silent(monkeypatch):
     now = 100.0
     monkeypatch.setattr(telethon_client.time, "monotonic", lambda: now)

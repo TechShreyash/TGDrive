@@ -267,8 +267,9 @@ items.
 - **More bots for files that are cached.** Telegram has nothing to do there.
 - **A stronger server for 1,000 people who all browse at the same moment.** The slowest 5 % of their
   clicks took about 15 seconds on every size. With 100 people it was 34 ms or less.
-- **More bots against a slow first byte.** With 8 or 11 bots, the first download of a large file sometimes
-  started after almost 3 seconds instead of half a second. We do not know why yet.
+- **More bots against a slow first byte.** In these measurements, the first download with 8 or 11 bots
+  sometimes started after almost 3 seconds instead of half a second. One of the bots lives in another
+  Telegram data center, and TGDrive waited while it connected. Now it asks a bot that is connected already.
 
 ## Which setup for whom
 

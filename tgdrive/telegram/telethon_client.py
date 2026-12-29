@@ -41,6 +41,9 @@ UPLOAD_CONNECTIONS = 2
 UPLOAD_CONNECT_SECONDS = 15.0
 UPLOAD_IDLE_SECONDS = 60.0
 
+# Longest time to connect to the data center of a file.
+READ_CONNECT_SECONDS = 15.0
+
 _FILE_PARTS = (
     functions.upload.SaveFilePartRequest,
     functions.upload.SaveBigFilePartRequest,
@@ -140,6 +143,8 @@ class MediaTelegramClient(TelegramClient):
         self._upload_connections: list[_UploadConnection] = []
         self._upload_connect_lock = asyncio.Lock()
         self._upload_connect_after = 0.0
+        # Connections to other data centers that are being opened for a read.
+        self._borrowing: set[asyncio.Task[Any]] = set()
         self._tune(self._sender)
 
     @property
@@ -278,6 +283,10 @@ class MediaTelegramClient(TelegramClient):
             connections, self._upload_connections = self._upload_connections, []
             for connection in connections:
                 await self._close_upload_connection(connection)
+            borrowing = list(self._borrowing)
+            for task in borrowing:
+                task.cancel()
+            await asyncio.gather(*borrowing, return_exceptions=True)
             await super()._disconnect()
 
     async def _call(self, sender: Any, request: Any, *args: Any, **kwargs: Any) -> Any:
@@ -344,7 +353,46 @@ class MediaTelegramClient(TelegramClient):
             raise
         return sender
 
+    def reads_directly(self, dc_id: int | None) -> bool:
+        """Whether files of this data center need no new connection first."""
+        if not dc_id or self.session is None or dc_id == self.session.dc_id:
+            return True
+        _state, sender = self._borrowed_senders.get(dc_id, (None, None))
+        return sender is not None and sender.is_connected()
+
     async def _borrow_exported_sender(self, dc_id):
+        if self.reads_directly(dc_id):
+            return await self._borrow(dc_id)
+        # The first connection to another data center takes about two seconds. A
+        # read that gives up earlier must not throw it away, or the next read
+        # would start from zero again.
+        task = asyncio.create_task(self._connect_and_borrow(dc_id))
+        self._borrowing.add(task)
+        task.add_done_callback(self._borrowing.discard)
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            task.add_done_callback(self._return_unused)
+            raise
+        if task.cancelled():
+            raise ConnectionError("Connection was closed")
+        return task.result()
+
+    def _return_unused(self, borrowed: asyncio.Task[Any]) -> None:
+        """Give back a connection whose read ended before it was open."""
+        if borrowed.cancelled() or borrowed.exception() is not None:
+            return
+        state, _sender = self._borrowed_senders.get(
+            borrowed.result().dc_id, (None, None)
+        )
+        if state is not None:
+            state.add_return()
+
+    async def _connect_and_borrow(self, dc_id):
+        async with asyncio.timeout(READ_CONNECT_SECONDS):
+            return await self._borrow(dc_id)
+
+    async def _borrow(self, dc_id):
         async with self._borrow_sender_lock:
             state, sender = self._borrowed_senders.get(dc_id, (None, None))
             if (
