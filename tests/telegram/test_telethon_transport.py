@@ -553,7 +553,7 @@ async def test_read_parts_leave_memory_at_once() -> None:
         return DownloadIterator([bytes(MIB // 2), bytes(MIB // 2)])
 
     def finished() -> set[asyncio.Task[Any]]:
-        # Not isinstance: it asks an object, and weak proxies of other tests can be dead.
+        # isinstance would fail for a dead weak proxy that another test left.
         found = (o for o in gc.get_objects() if issubclass(type(o), asyncio.Task))
         return {item for item in found if item.done()}
 
