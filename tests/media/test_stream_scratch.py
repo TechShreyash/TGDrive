@@ -470,6 +470,7 @@ async def test_reclaiming_shared_ahead_keeps_another_viewers_origin_fill_alive(
         await wait_until(
             lambda: any(flight.waiters == 2 for flight in cache.memory.flights.values())
         )
+        await wait_until(lambda: 2 in calls)
         for holder in holders:
             await anext(holder)
         assert cache.scratch.used == 6

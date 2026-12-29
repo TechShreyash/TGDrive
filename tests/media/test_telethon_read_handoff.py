@@ -102,7 +102,7 @@ async def test_cross_dc_handoff_completes_started_response(
     await pool.start()
     try:
         for bot in bots:
-            bot.download_part_sample = (time.monotonic(), 0.001)
+            bot.download_part_samples = {None: (time.monotonic(), 0.001)}
         response = await stream_telegram_file(
             pool=pool,
             channel_id=-100123,

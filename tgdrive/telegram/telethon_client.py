@@ -44,6 +44,10 @@ UPLOAD_IDLE_SECONDS = 60.0
 # Longest time to connect to the data center of a file.
 READ_CONNECT_SECONDS = 15.0
 
+# The new connection can be slow as well. It is replaced after 2 seconds, then after
+# 4 and so on. Ten quiet minutes start this again.
+RENEW_FIRST_SECONDS, RENEW_LONGEST_SECONDS = 2.0, 600.0
+
 _FILE_PARTS = (
     functions.upload.SaveFilePartRequest,
     functions.upload.SaveBigFilePartRequest,
@@ -140,6 +144,7 @@ class MediaTelegramClient(TelegramClient):
         self._pings: WeakKeyDictionary[Any, tuple[int | None, float]] = (
             WeakKeyDictionary()
         )
+        self._renewed: WeakKeyDictionary[Any, tuple[float, float]] = WeakKeyDictionary()
         self._upload_connections: list[_UploadConnection] = []
         self._upload_connect_lock = asyncio.Lock()
         self._upload_connect_after = 0.0
@@ -317,6 +322,30 @@ class MediaTelegramClient(TelegramClient):
             del self._pings[sender]
             sender._keepalive_ping(None)
 
+    def renew_connection(self, sender: Any) -> bool:
+        """Move the open requests of a connection that crawls to a new one.
+
+        After lost packets TCP needs seconds to get fast again, and some ways to
+        Telegram stay slow. A new connection starts fast and takes another way.
+        Telegram gets the open requests again, as after every lost connection.
+        """
+        now = time.monotonic()
+        if (
+            sender is None
+            or (sender is self._sender and not self._no_updates)
+            or not sender._transport_connected()
+        ):
+            return False
+        renewed_at, wait = self._renewed.get(sender, (0.0, 0.0))
+        if now < renewed_at + wait:
+            return False
+        if now > renewed_at + wait + RENEW_LONGEST_SECONDS:
+            wait = 0.0
+        wait = min(max(2 * wait, RENEW_FIRST_SECONDS), RENEW_LONGEST_SECONDS)
+        self._renewed[sender] = now, wait
+        sender._start_reconnect(None)
+        return True
+
     def _iter_download(self, file, **kwargs):
         iterator = super()._iter_download(file, **kwargs)
         # Native close() uses None for "no sender". The lazy first anext()
@@ -359,6 +388,11 @@ class MediaTelegramClient(TelegramClient):
             return True
         _state, sender = self._borrowed_senders.get(dc_id, (None, None))
         return sender is not None and sender.is_connected()
+
+    def data_center(self, sender: Any) -> int | None:
+        """Where a connection for reading leads to."""
+        home = self.session.dc_id if self.session is not None else None
+        return getattr(sender, "dc_id", None) or home
 
     async def _borrow_exported_sender(self, dc_id):
         if self.reads_directly(dc_id):

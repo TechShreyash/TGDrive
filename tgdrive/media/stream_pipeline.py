@@ -10,6 +10,7 @@ import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from tgdrive.core import encryption
@@ -52,6 +53,8 @@ STALLED_SECONDS = 60
 PATIENCE_SECONDS = 2
 # A silent or lost connection is retried this long before a download breaks off.
 READ_RETRY_SECONDS = 90
+# So often one block may leave an account that is too slow for a faster one.
+MAX_HANDOFFS = 3
 
 
 class Checksum(Protocol):
@@ -545,7 +548,7 @@ async def stream_pooled_media(
 
     async def fetch_remote(index: int) -> bytes:
         nonlocal located
-        previous: TelegramMediaClient | None = None
+        previous: list[TelegramMediaClient] = []
         give_up = time.monotonic() + READ_RETRY_SECONDS
 
         def is_last(attempt: int, *, temporary: bool) -> bool:
@@ -556,11 +559,15 @@ async def stream_pooled_media(
             if transfer and not background
             else None
         )
-        for attempt in itertools.count():
+        handoffs = 0
+        for turn in itertools.count():
+            # A block that moved to a faster account has not failed.
+            attempt = turn - handoffs
             if attempt > 2:
                 await asyncio.sleep(1)  # Only a longer problem gets here.
-            preferred = client if index == offset and attempt == 0 else None
+            preferred = client if index == offset and turn == 0 else None
             guessed = located is None
+            overtaken = probe if handoffs < MAX_HANDOFFS else None
             # On a cold head the validated account already owns this reference.
             # A hint only breaks ties between equally available eligible slots.
             async with pool.lease(
@@ -568,13 +575,17 @@ async def stream_pooled_media(
                 allow_users=True,
                 prefer_premium=True,
                 priority=media_priority.get(),
-                previous_download_client=previous,
+                previous_download_clients=previous,
                 preferred_download_client=preferred,
                 download_message=located,
+                position=index if repeat == 1 else None,
                 request_id=request_id,
             ) as account:
                 try:
-                    bound = await bind(account)
+                    with read_alternative.set(
+                        overtaken and partial(overtaken, located)
+                    ):
+                        bound = await bind(account)
                     located = bound
                     if guessed and attempt == 0 and not reads_directly(account, bound):
                         # Connecting to another data center takes seconds, and
@@ -588,7 +599,9 @@ async def stream_pooled_media(
                         iterator = account.stream_media(bound, limit=1, offset=index)
                     started = controller.clock()
                     try:
-                        with read_alternative.set(probe if attempt == 0 else None):
+                        with read_alternative.set(
+                            overtaken and partial(overtaken, bound)
+                        ):
                             data = await anext(iterator, b"")
                         block = block_identity_for(pool, bound, index)
                         if block is None or len(data) != block[1]:
@@ -604,14 +617,16 @@ async def stream_pooled_media(
                 except ReassignMediaRead:
                     # The iterator has closed before this lease is released. Keep
                     # useful work on a slow healthy bot eligible for other reads.
-                    previous = account
-                    if attempt != 0:
+                    previous.append(account)
+                    if handoffs < MAX_HANDOFFS:
+                        handoffs += 1
+                    elif attempt >= 2:
                         raise
                 except TelegramFileNotFound:
                     # Every bot sees the same channel. Only an optional user
                     # account may lack the message, so a bot confirms it.
                     active_cache.messages.forget(account, channel, message_id)
-                    previous = account
+                    previous.append(account)
                     if attempt >= 2 or pool.kind_of(account) != "user":
                         raise
                 except Exception as error:

@@ -130,6 +130,7 @@ class Sender:
         self.auth_key = AuthKey(b"k" * 256)
         self._ping: int | None = None
         self.pings: list[int | None] = []
+        self.reconnects = 0
         self._pending_state: dict[int, Any] = {}
         self._send_queue: Any = SimpleNamespace(_deque=[])
         self.disconnected_count = 0
@@ -144,6 +145,9 @@ class Sender:
         self.pings.append(identity)
         if self._ping is None:
             self._ping = identity
+
+    def _start_reconnect(self, _error: Exception | None) -> None:
+        self.reconnects += 1
 
     async def connect(self, _connection: Any) -> bool:
         self.connected = True
@@ -247,6 +251,34 @@ async def test_stalled_connection_is_pinged_and_replaced_only_when_silent(monkey
     now = 116.0
     native._check_stalled(sender)
     assert sender.pings[2] is None  # Telethon reconnects on an unanswered ping.
+
+
+async def test_a_crawling_connection_is_replaced_once_in_a_while(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(telethon_client.time, "monotonic", lambda: now)
+    native, sender = client(receive_updates=False), Sender()
+    assert native.renew_connection(sender)
+    assert not native.renew_connection(sender)  # Another part of the same stall.
+    waits = []
+    for _ in range(10):  # Each new connection is slow as well.
+        asked = now
+        while not native.renew_connection(sender):
+            now += 1
+        waits.append(now - asked)
+    assert waits == [2, 4, 8, 16, 32, 64, 128, 256, 512, 600]
+    now += 1201
+    assert native.renew_connection(sender)
+    now += 2
+    assert native.renew_connection(sender)
+    assert not native.renew_connection(None)  # Not connected yet.
+    assert not native.renew_connection(Sender(connected=False))
+
+
+async def test_a_connection_that_receives_messages_is_not_replaced():
+    native: Any = client(receive_updates=True)
+    native._sender = sender = Sender()
+    assert not native.renew_connection(sender)
+    assert native.renew_connection(Sender())  # Files of another data center.
 
 
 async def test_only_a_request_given_up_after_a_while_checks_its_connection(monkeypatch):
@@ -360,6 +392,7 @@ def test_real_sender_exposes_every_private_name_used_here():
         "_pending_state",
         "_ping",
         "_keepalive_ping",
+        "_start_reconnect",
         "_transport_connected",
     ):
         assert hasattr(sender, name)

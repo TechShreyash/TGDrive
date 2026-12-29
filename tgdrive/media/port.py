@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol, cast
@@ -149,8 +149,9 @@ class TelegramMediaPort(Protocol):
         prefer_premium: bool = False,
         client_name: str | None = None,
         preferred_download_client: Any = None,
-        previous_download_client: Any = None,
+        previous_download_clients: Sequence[Any] = (),
         download_message: object = None,
+        position: int | None = None,
         media: bool = False,
         allow_users: bool = False,
         download: bool = False,
@@ -212,6 +213,13 @@ def stored_document(
 def is_retryable_media_error(pool: object, error: BaseException) -> bool:
     """True when a media read error may be retried on another account."""
     return isinstance(error, OSError) or classify_media_error(pool, error) is not None
+
+
+def data_center_of(message: object) -> int | None:
+    """The data center that has the file of a Telegram message."""
+    native = getattr(message, "native", message)
+    media = getattr(native, "document", None) or getattr(native, "photo", None)
+    return getattr(media, "dc_id", None)
 
 
 def reads_directly(client: object, message: object) -> bool:

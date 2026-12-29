@@ -572,7 +572,9 @@ class MediaReadCache:
         async def load():
             if key in self._pending:
                 return await decrypted(nonce, offset, self._pending[key])
-            if self.disk is not None:
+            # Missing blocks do not wait for a disk thread. They would come back in
+            # any order, and the reader needs the first one first.
+            if self.disk is not None and not self.disk.lacks(key):
                 payload = await disk_call(self._read_disk, key, expected, nonce, offset)
                 if payload is not None:
                     return payload

@@ -12,13 +12,15 @@ import mimetypes
 import secrets
 import time
 from collections import OrderedDict, deque
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Protocol, TypedDict, cast, overload
+from weakref import WeakKeyDictionary
 
 from telethon import events, functions, types, utils
 from telethon.errors import (
@@ -51,7 +53,7 @@ from tgdrive.media.media_scheduler import (
     media_priority,
     read_alternative,
 )
-from tgdrive.media.port import MediaErrorInfo
+from tgdrive.media.port import MediaErrorInfo, data_center_of
 from tgdrive.settings.managed_settings import connection_key
 from tgdrive.telegram.client_identity import IdentityCache, account_identity
 from tgdrive.telegram.client_pool import ClientPool
@@ -91,6 +93,8 @@ _DOWNLOAD_REQUEST = 512 * 1024
 _DOWNLOAD_PREFETCH = 4
 # One part never waits longer than this, even while others of its account arrive.
 _DOWNLOAD_PART_SECONDS = 60.0
+# The speed of a connection is judged after this many parts, or this much time.
+PACE_PARTS, PACE_SECONDS = 16, 3.0
 STARTUP_TIMEOUT_SECONDS = 45.0
 DISCONNECT_TIMEOUT_SECONDS = 10.0
 # A part may wait this long with no part of the same file being confirmed.
@@ -180,6 +184,15 @@ class _CaptionOptions(TypedDict, total=False):
 
 
 @dataclass(slots=True)
+class _Line:
+    """What the last parts told about one connection."""
+
+    arrived_at: float = -math.inf
+    parts: int = 0
+    seconds: float = 0.0
+
+
+@dataclass(slots=True)
 class _UnsentFile:
     """File parts Telegram confirmed, kept until their message is sent."""
 
@@ -192,13 +205,17 @@ class Client:
     """Adapt one Telegram account to the pool's transfer and media operations."""
 
     _download_block_cache: _BlockCache
-    download_part_sample: tuple[float, float] | None = None
+    # For each data center: when a part last arrived, and the seconds that one takes.
+    # One far away needs longer for every account.
+    download_part_samples: Mapping[int | None, tuple[float, float]] = MappingProxyType(
+        {}
+    )
     # Bot messages are held while this account or its access has to be verified.
     _bot_ready = True
     _bot_accepts = False
     _bot_handler: Callable[[Any], Awaitable[None]] | None = None
     _download_timeout_floor = 5.0
-    _download_reassignment_interval = 1.0
+    _download_reassignment_interval = 0.25
     _download_part_timeout = 0.0
     _download_part_arrived_at = -math.inf
 
@@ -737,11 +754,16 @@ class Client:
             async with scheduler.request() if scheduler is not None else nullcontext():
                 # Coalesced media lookups run under a shared priority scope.
                 # Upload verification and checkpoint reads use the ordinary RPC.
-                media_lookup = isinstance(message_ids, int) and isinstance(
+                if isinstance(message_ids, int) and isinstance(
                     media_priority.get(), MediaPriorityScope
-                )
-                async with asyncio.timeout(8 if media_lookup else READ_TIMEOUT_SECONDS):
-                    result = await self.native.get_messages(channel, ids=message_ids)
+                ):
+                    async with asyncio.timeout(8):
+                        result = await self._look_up(channel, message_ids)
+                else:
+                    async with asyncio.timeout(READ_TIMEOUT_SECONDS):
+                        result = await self.native.get_messages(
+                            channel, ids=message_ids
+                        )
         except (FloodWaitError, FloodPremiumWaitError) as error:
             if scheduler is not None:
                 await scheduler.flood(max(1, error.seconds) + 0.25)
@@ -1473,10 +1495,89 @@ class Client:
 
     def reads_directly(self, message: object) -> bool:
         """Whether this file can be read without connecting to its data center."""
-        native = getattr(message, "native", message)
-        media = getattr(native, "document", None) or getattr(native, "photo", None)
         check = getattr(self.native, "reads_directly", None)
-        return check is None or check(getattr(media, "dc_id", None))
+        return check is None or check(data_center_of(message))
+
+    def _is_overtaken(self, started: float, sender: Any) -> bool:
+        """Whether another account should answer instead, asked while one waits.
+
+        The connection is replaced as well, and also if it only sends nothing while
+        the other accounts deliver: a new one is usually fast again.
+        """
+        now = time.monotonic()
+        alternative = read_alternative.get()
+        overtaken = (
+            alternative is not None
+            and effective_priority(media_priority.get()) in ("demand", "playback")
+            and alternative(self, now - started)
+        )
+        pool = getattr(self, "_identity_pool", None)
+        silent = now - max(started, self._line(sender).arrived_at)
+        if overtaken or (
+            pool is not None
+            and sender is not None
+            and pool.others_deliver(self, self._data_center(sender), silent)
+        ):
+            self._renew(sender)
+        return overtaken
+
+    def _data_center(self, sender: Any) -> int | None:
+        find = getattr(self.native, "data_center", None)
+        return None if find is None else find(sender)
+
+    def _line(self, sender: Any) -> _Line:
+        lines = self.__dict__.setdefault("_lines", WeakKeyDictionary())
+        return lines.setdefault(sender or self, _Line())
+
+    def _renew(self, sender: Any) -> None:
+        if self.native.renew_connection(sender):
+            line = self._line(sender)
+            line.parts, line.seconds = 0, 0.0
+
+    def _measure_pace(self, started: float, now: float, sender: Any) -> None:
+        """Compare the time that this connection needs for a part while parts are due.
+
+        Unlike the time of one part, it does not grow with the number of open parts.
+        """
+        line = self._line(sender)
+        line.parts += 1
+        line.seconds += now - max(started, line.arrived_at)
+        line.arrived_at = now
+        if line.parts < PACE_PARTS and line.seconds < PACE_SECONDS:
+            return
+        seconds = line.seconds / line.parts
+        line.parts, line.seconds = 0, 0.0
+        pool = getattr(self, "_identity_pool", None)
+        if pool is not None and pool.is_outpaced(
+            self, self._data_center(sender), seconds
+        ):
+            self._renew(sender)
+
+    def _reassigned(self, started: float, sender: Any) -> ReassignMediaRead:
+        now = time.monotonic()
+        self._keep_sample(self._data_center(sender), now, now - started)
+        return ReassignMediaRead()
+
+    def _keep_sample(self, place: int | None, now: float, seconds: float) -> None:
+        self.download_part_samples = {
+            **self.download_part_samples,
+            place: (now, seconds),
+        }
+
+    async def _look_up(self, channel: int, message_id: int) -> Any:
+        """Ask for the message of a file, but not for long on a slow connection."""
+        started, sender = time.monotonic(), getattr(self.native, "_sender", None)
+        interval = self._download_reassignment_interval
+        lookup = asyncio.create_task(self.native.get_messages(channel, ids=message_id))
+        try:
+            while not lookup.done():
+                await asyncio.wait({lookup}, timeout=interval)
+                if not lookup.done() and self._is_overtaken(started, sender):
+                    raise self._reassigned(started, sender)
+            return lookup.result()
+        finally:
+            lookup.cancel()
+            await asyncio.gather(lookup, return_exceptions=True)
 
     async def _next_download_part(self, iterator):
         # Measure the native read only. Scheduler admission, bandwidth pacing,
@@ -1487,7 +1588,6 @@ class Client:
         # answers slowly. An account whose other parts arrive is slow, not dead.
         expires = started + timeout
         deadline = asyncio.timeout(timeout)
-        alternative = read_alternative.get()
         interval = self._download_reassignment_interval
         loop = asyncio.get_running_loop()
         timer = None
@@ -1498,12 +1598,8 @@ class Client:
             now = time.monotonic()
             if deadline.expired():
                 return
-            if (
-                alternative is not None
-                and effective_priority(media_priority.get()) in ("demand", "playback")
-                and alternative(self, now - started)
-            ):
-                reassign = True
+            reassign = self._is_overtaken(started, getattr(iterator, "_sender", None))
+            if reassign:
                 deadline.reschedule(loop.time())
                 return
             arrived = min(
@@ -1523,9 +1619,9 @@ class Client:
                 part = await anext(iterator, None)
         except TimeoutError:
             if reassign:
-                now = time.monotonic()
-                self.download_part_sample = (now, now - started)
-                raise ReassignMediaRead from None
+                raise self._reassigned(
+                    started, getattr(iterator, "_sender", None)
+                ) from None
             self._download_part_timeout = min(
                 60.0, max(self._download_part_timeout, 2 * timeout)
             )
@@ -1540,13 +1636,16 @@ class Client:
             now = self._download_part_arrived_at = time.monotonic()
             elapsed = now - started
             if len(part) == _DOWNLOAD_REQUEST:
-                previous = self.download_part_sample
+                sender = getattr(iterator, "_sender", None)
+                place = self._data_center(sender)
+                previous = self.download_part_samples.get(place)
                 mean = (
                     elapsed
                     if previous is None or now - previous[0] >= 60
                     else (previous[1] * 0.75 + elapsed * 0.25)
                 )
-                self.download_part_sample = (now, max(0.001, mean))
+                self._keep_sample(place, now, max(0.001, mean))
+                self._measure_pace(started, now, sender)
             self._download_part_timeout = min(
                 60.0, max(self._download_part_timeout * 0.95, elapsed * 4)
             )

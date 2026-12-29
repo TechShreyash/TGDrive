@@ -13,15 +13,18 @@ def account(name: str = "bot") -> Any:
     return SimpleNamespace(kind="bot", name=name, cooldown_until=0, media_active=0)
 
 
-def enqueue(queue, ticket, *, priority="demand", download=True, name=None):
+def enqueue(
+    queue, ticket, *, priority="demand", download=True, name=None, position=None
+):
     return queue.enqueue(
         ticket=ticket,
         kind=None,
         name=name,
         priority=priority,
         download=download,
-        request_id=None,
+        request_id=None if position is None else "file",
         fair_group=None,
+        position=position,
     )
 
 
@@ -89,3 +92,14 @@ def test_an_upload_that_grows_old_gets_its_turn_without_another_change(monkeypat
     assert first(queue, ["upload", "read"]) == ["read"]
     now += UPLOAD_AGE_SECONDS
     assert first(queue, ["upload", "read"]) == ["upload"]
+
+
+def test_waiting_blocks_of_a_file_go_in_the_order_of_the_file():
+    """The disk cache answers in any order, and a late block may be asked again."""
+    queue = OriginAdmissionQueue()
+    enqueue(queue, "other file", priority="ahead")
+    for position in (7, 9, 1, 8, 0):
+        enqueue(queue, position, priority="ahead", position=position)
+    enqueue(queue, "needed now", position=20)
+    order = [row["ticket"] for row in queue.ordered()]
+    assert order == ["needed now", "other file", 0, 1, 7, 8, 9]

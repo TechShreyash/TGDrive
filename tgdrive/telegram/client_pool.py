@@ -5,12 +5,15 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import math
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
+from statistics import median
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from weakref import WeakKeyDictionary
 
 from tgdrive.media.media_scheduler import (
     MediaPriority,
@@ -18,7 +21,7 @@ from tgdrive.media.media_scheduler import (
     current_fair_group,
     effective_priority,
 )
-from tgdrive.media.port import MediaErrorInfo, reads_directly
+from tgdrive.media.port import MediaErrorInfo, data_center_of, reads_directly
 from tgdrive.telegram.connection_errors import (
     TelegramConnectionError,
     connection_problem,
@@ -41,6 +44,14 @@ type ClientKind = Literal["bot", "user"]
 REPAIR_FIRST_SECONDS = 60.0
 REPAIR_LONGEST_SECONDS = 3600.0
 REPAIR_CHECK_SECONDS = 30.0
+
+# A read is stuck after this long, if others need less than a third of the time.
+STUCK_SECONDS = 0.5
+STUCK_FACTOR = 3
+# A connection is slow if good ones are twice as fast. If those need more than this
+# for a part (17 Mbps), the line itself is slow and a new connection does not help.
+OUTPACED_FACTOR = 2
+GOOD_PART_SECONDS = 0.25
 
 
 class TelegramClientLifecycle(Protocol):
@@ -182,6 +193,24 @@ def _label(slot: _ClientSlot) -> tuple[str, str]:
     return slot.kind, slot.name
 
 
+def _part_sample(slot: _ClientSlot, data_center: int | None) -> tuple[float, float]:
+    """When this account last got a part from there, and the seconds that one takes.
+
+    Without a known data center, the latest part from any of them counts.
+    """
+    samples = getattr(slot.client, "download_part_samples", None) or {}
+    never = -math.inf, 0.0
+    if data_center is None:
+        return max(samples.values(), default=never)
+    return samples.get(data_center) or samples.get(None) or never
+
+
+def _part_seconds(slot: _ClientSlot, data_center: int | None) -> float | None:
+    """How long a part from there takes on this account, if measured lately."""
+    at, seconds = _part_sample(slot, data_center)
+    return seconds if time.monotonic() - at < 60 else None
+
+
 async def _maybe_await(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
@@ -220,6 +249,8 @@ class ClientPool:
         self._validate_queue_limit(max_media_queue)
         self._max_media_queue = max_media_queue
         self._origin = OriginAdmissionQueue(max_queue=max_media_queue)
+        # For each data center: when an account was measured, and its seconds a part.
+        self._paces: dict[int | None, WeakKeyDictionary[Any, tuple[float, float]]] = {}
         self._slots: list[_ClientSlot] = []
         # Removed clients finish their leases here, then disconnect.
         self._retiring: list[_ClientSlot] = []
@@ -746,8 +777,9 @@ class ClientPool:
         prefer_premium: bool = False,
         client_name: str | None = None,
         preferred_download_client: TelegramClientLifecycle | None = None,
-        previous_download_client: TelegramClientLifecycle | None = None,
+        previous_download_clients: Sequence[TelegramClientLifecycle] = (),
         download_message: object = None,
+        position: int | None = None,
         media: bool = False,
         allow_users: bool = False,
         download: bool = False,
@@ -765,6 +797,8 @@ class ClientPool:
         premium-required documents remain restricted to user accounts.
         download_message, when known, prefers accounts that are connected to the
         data center of its file.
+        position is the place of a block in its file: the waiting blocks of one
+        request go in this order.
         """
 
         if effective_priority(priority) not in (
@@ -790,6 +824,7 @@ class ClientPool:
                     download=download,
                     request_id=request_id,
                     fair_group=current_fair_group(),
+                    position=position,
                 )
                 if isinstance(priority, MediaPriorityScope):
 
@@ -885,6 +920,10 @@ class ClientPool:
                             "no healthy matching Telegram clients are available"
                         )
                     now = time.time()
+                    if previous_download_clients:
+                        candidates = self._without_previous(
+                            candidates, previous_download_clients
+                        )
 
                     # Read before the turns are compared: if the moment passes in
                     # between, this waiter looks again instead of sleeping on.
@@ -915,6 +954,10 @@ class ClientPool:
                             )
                         )
                         and (
+                            not (download and slot.download_active)
+                            or not self._is_slow(slot, data_center_of(download_message))
+                        )
+                        and (
                             not (download or respect_cooldown)
                             or slot.cooldown_until <= now
                         )
@@ -931,12 +974,6 @@ class ClientPool:
                         )
                     ]
                     if eligible:
-                        if previous_download_client is not None:
-                            eligible = [
-                                slot
-                                for slot in eligible
-                                if slot.client is not previous_download_client
-                            ] or eligible
                         slot = self._select_slot(
                             eligible,
                             download,
@@ -1011,6 +1048,45 @@ class ClientPool:
                 self._origin.released(ticket, time.monotonic() - started)
             await asyncio.shield(self._notify_leases())
 
+    def _is_slow(self, slot: _ClientSlot, data_center: int | None) -> bool:
+        """Whether most others are far faster. Then it reads only one block at a time.
+
+        A file arrives in order, so its blocks would hold back those of the others.
+        """
+        seconds = _part_seconds(slot, data_center)
+        if seconds is None:
+            return False
+        others = [
+            value
+            for other in self._slots
+            if other is not slot
+            and self._slot_is_healthy(other)
+            and (value := _part_seconds(other, data_center)) is not None
+        ]
+        return bool(others) and seconds > STUCK_FACTOR * median(others)
+
+    def _without_previous(self, candidates, previous):
+        """Rather wait for a busy account than ask one that was just too slow.
+
+        If every account was tried for this block, only the latest is left out.
+        """
+        for avoided in (previous, previous[-1:]):
+            others = [
+                slot
+                for slot in candidates
+                if slot.client not in avoided and self._reads_soon(slot)
+            ]
+            if others:
+                return others
+        return candidates
+
+    def _reads_soon(self, slot: _ClientSlot) -> bool:
+        """Reads give their places back quickly, uploads and waits do not."""
+        return (
+            slot.media_active < self._media_per_bot
+            and slot.cooldown_until <= time.time()
+        )
+
     @staticmethod
     def _select_slot(
         eligible,
@@ -1026,11 +1102,10 @@ class ClientPool:
         # probe. Prefer proven lanes when a player needs bytes now.
         samples = {}
         if download:
-            stamp = time.monotonic()
+            place = data_center_of(download_message)
             for item in eligible:
-                sample = getattr(item.client, "download_part_sample", None)
-                if sample is not None and stamp - sample[0] < 60:
-                    samples[item.index, item.kind] = sample[1]
+                if (seconds := _part_seconds(item, place)) is not None:
+                    samples[item.index, item.kind] = seconds
         best = min(samples.values(), default=1.0)
         probe = best * (
             3 if best > 0.01 and effective_priority(priority) == "playback" else 1
@@ -1058,25 +1133,74 @@ class ClientPool:
         async with self._leases:
             self._leases.notify_all()
 
-    def has_fast_download_alternative(self, current, elapsed: float) -> bool:
-        """Check for a proven spare lane without reserving capacity."""
-        now, wall = time.monotonic(), time.time()
+    def has_fast_download_alternative(
+        self, message: object, current, elapsed: float
+    ) -> bool:
+        """Whether another account usually needs far less time for a part.
+
+        It may be busy: the block that a reader waits for gets its next free place.
+        But it must be connected to the data center of the file, or it starts later.
+        After a quiet minute no speed is known, and one longer wait is the only sign.
+        """
+        if elapsed < STUCK_SECONDS:
+            return False
+        place = data_center_of(message)
+        others = measured = False
         for slot in self._slots:
+            seconds = _part_seconds(slot, place)
+            measured = measured or seconds is not None
             if (
                 slot.client is current
                 or not slot.started
                 or not self._slot_is_healthy(slot)
-                or slot.cooldown_until > wall
-                or slot.download_active + slot.media_active >= self._media_per_bot
+                or not self._reads_soon(slot)
+                or not reads_directly(slot.client, message)
             ):
                 continue
-            scheduler = getattr(slot.client, "_media_scheduler", None)
-            if scheduler is not None and not scheduler.has_spare_capacity(now):
-                continue
-            sample = getattr(slot.client, "download_part_sample", None)
-            if sample is not None and now - sample[0] < 60 and 5 * sample[1] < elapsed:
+            others = True
+            if seconds is not None and STUCK_FACTOR * seconds < elapsed:
                 return True
-        return False
+        return others and not measured and elapsed >= STUCK_FACTOR * STUCK_SECONDS
+
+    def is_outpaced(self, current, data_center: int | None, seconds: float) -> bool:
+        """Whether this connection is much slower than good ones of other accounts.
+
+        ``seconds`` is what it needs for a part, and is kept to judge the others.
+        Often half of the connections lose packets on their way, so the average
+        says little. The best quarter shows what a connection can do here.
+        """
+        now = time.monotonic()
+        paces = self._paces.setdefault(data_center, WeakKeyDictionary())
+        paces[current] = now, seconds
+        others = sorted(
+            pace
+            for client, (at, pace) in paces.items()
+            if client is not current and now - at < 60
+        )
+        good = others[len(others) // 4] if others else GOOD_PART_SECONDS
+        return good < GOOD_PART_SECONDS and seconds > OUTPACED_FACTOR * good
+
+    def others_deliver(self, current, data_center: int | None, silent: float) -> bool:
+        """Whether most other accounts are fast while this one sends nothing.
+
+        If all of them are slow or silent, the line or the server is the reason.
+        """
+        if silent < STUCK_SECONDS:
+            return False
+        now = time.monotonic()
+        fast = slow = 0
+        for slot in self._slots:
+            if slot.client is current:
+                continue
+            at, seconds = _part_sample(slot, data_center)
+            # The part must have come well after this account fell silent. When the
+            # line or the server pauses, all accounts fall silent together.
+            later = silent - (now - at)
+            if later > STUCK_SECONDS / 2 and STUCK_FACTOR * seconds < silent:
+                fast += 1
+            elif slot.download_active:
+                slow += 1
+        return fast > 0 and fast >= slow
 
     async def download_capacity(self) -> int:
         """Potential read windows; upload/read admission shares the media ceiling."""

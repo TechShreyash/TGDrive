@@ -66,6 +66,7 @@ class OriginAdmissionQueue:
         download: bool,
         request_id: str | None,
         fair_group: str | None,
+        position: int | None = None,
     ) -> dict[str, Any]:
         queue_limit = self.max_queue
         if priority in ("ahead", "preload"):
@@ -83,10 +84,28 @@ class OriginAdmissionQueue:
             "queued_at": time.monotonic(),
             "request_id": request_id or f"media-{self._sequence}",
             "fair_group": fair_group,
+            "position": position,
         }
-        self._waiters.append(row)
+        self._waiters.insert(self._place_of(row), row)
         self._changed()
         return row
+
+    def _place_of(self, row: dict[str, Any]) -> int:
+        """The end, or in front of the blocks that follow this one in its file.
+
+        The answers of the disk cache come in any order. Behind a long read-ahead,
+        the blocks that a reader needs next could otherwise wait for seconds.
+        """
+        if row["position"] is not None:
+            for place, other in enumerate(self._waiters):
+                if (
+                    other["position"] is not None
+                    and other["position"] > row["position"]
+                    and other["request_id"] == row["request_id"]
+                    and other["priority"] == row["priority"]
+                ):
+                    return place
+        return len(self._waiters)
 
     def promote(self, row: dict[str, Any], priority: str) -> None:
         self._changed()

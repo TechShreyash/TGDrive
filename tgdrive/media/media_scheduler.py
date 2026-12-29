@@ -27,8 +27,8 @@ class ReassignMediaRead(TimeoutError):
     """One ordered block may retry on another eligible account."""
 
 
-# Only the first pooled attempt may hand back a stalled native read. Independent
-# callers and fallback attempts retain their normal provider progress deadline.
+# A pooled read may hand back a stalled block a few times. Independent callers and
+# later attempts retain their normal provider progress deadline.
 read_alternative: ContextVar[Callable[[object, float], bool] | None] = ContextVar(
     "read_alternative", default=None
 )
@@ -128,13 +128,6 @@ class MediaScheduler:
         self._history: deque[dict] = deque(maxlen=120)
         self._last_sample = 0.0
         self._successes = 0
-
-    def has_spare_capacity(self, now: float) -> bool:
-        return (
-            self.active < self.effective_limit
-            and not self._waiting
-            and max(self._cooldown, self._next_request) <= now
-        )
 
     def configure(self, *, limit: int, rate: float) -> None:
         if type(limit) is not int or limit < 1:

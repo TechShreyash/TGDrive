@@ -579,7 +579,10 @@ TGDrive uses Telethon and MTProto, not the HTTP Bot API.
   [Encryption](reference.md#stored-file-encryption)
 - A read takes only the parts that it needs, so a lost part breaks only the bytes in it. Size, document ID and
   block length are checked every time, and the checksum when a whole part is read, before the last block is sent.
-- A read that stalls closes its connection and gives its place back before another account tries. **An error after
+- **A file arrives in order, so one slow account could hold back all of it.** The block that the reader waits for
+  goes to another account. The slow connection is replaced, and Telegram gets its open requests again. Waiting
+  blocks keep the order of the file. [The numbers](performance.md#automatic-read-ahead)
+- A read that stalls gives its place back before another account tries. **An error after
   the headers ends the answer early:** the length is then too short.
 - **Telegram keeps a file in the data center of the account that sent it.** An account from another one first needs
   a new connection, which takes two seconds or more and closes after a minute without reads. So reads go first to

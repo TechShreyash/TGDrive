@@ -92,6 +92,15 @@ def test_disk_protects_reused_blocks_from_sequential_scan(tmp_path):
     assert cache.snapshot()["bytes"] <= 5 * 132
 
 
+def test_a_missing_block_is_known_without_the_lock_of_the_disk(tmp_path):
+    cache = DiskMediaCache(tmp_path / "cache", max_bytes=1024, ttl=60, min_free_bytes=0)
+    assert not cache.lacks("a")  # The folder was not listed yet.
+    assert cache.read("a", 1) is None
+    assert cache.write("b", b"b")
+    with cache._lock:  # As while another block is written.
+        assert cache.lacks("a") and not cache.lacks("b")
+
+
 def test_disk_entry_bound_scales_and_restart_does_not_evict_at_exact_limit(tmp_path):
     cache = DiskMediaCache(tmp_path, max_bytes=2 * 1024**3)
     assert cache.max_entries > 2048

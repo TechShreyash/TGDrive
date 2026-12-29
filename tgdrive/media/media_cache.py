@@ -204,6 +204,14 @@ class DiskMediaCache:
             self._remove(self._victim())
             self._evictions += 1
 
+    def lacks(self, identity) -> bool:
+        """Whether a block is surely not here, told without the disk or a lock."""
+        entries = self._entries
+        if entries is None or self._key(identity) in entries:
+            return False
+        self._misses += 1
+        return True
+
     def read(self, identity, expected):
         try:
             with self._lock:

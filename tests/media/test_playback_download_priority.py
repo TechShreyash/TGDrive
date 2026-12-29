@@ -94,8 +94,12 @@ async def test_playback_prefers_recent_fast_account_and_obeys_cooldown(monkeypat
     await pool.start()
     try:
         now = time.monotonic()
-        monkeypatch.setattr(slow, "download_part_sample", (now, 1.0), raising=False)
-        monkeypatch.setattr(fast, "download_part_sample", (now, 0.05), raising=False)
+        monkeypatch.setattr(
+            slow, "download_part_samples", {None: (now, 1.0)}, raising=False
+        )
+        monkeypatch.setattr(
+            fast, "download_part_samples", {None: (now, 0.05)}, raising=False
+        )
         async with (
             pool.lease(download=True),
             pool.lease(
@@ -349,7 +353,9 @@ async def test_overdue_head_moves_only_when_a_proven_spare_bot_can_read(
     slow, fast = account("slow", data, gate=release), account("fast", data)
     pool = ClientPool([slow, fast] if spare else [slow], media_per_bot=1)
     await pool.start()
-    slow.download_part_sample = fast.download_part_sample = (time.monotonic(), 0.001)
+    slow.download_part_samples = fast.download_part_samples = {
+        None: (time.monotonic(), 0.001)
+    }
     task = asyncio.create_task(
         stream_telegram_file(
             pool=pool,

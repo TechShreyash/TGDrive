@@ -183,10 +183,18 @@ a planned evening: a full cache, a restart or the retention time can remove bloc
 | Which account | The fastest one with the least load in the last minute. Idle ones without a measurement get work too. A normal download uses several bots |
 | One request | 512 KiB; the two halves of a block together, or one after the other on a slow line |
 | No progress | After 5 seconds the block goes to another account. On a slow line, up to a minute |
-| Quick help | Every second, TGDrive looks at a needed block that is stuck. If another free account is five times faster, it takes over, once for each block |
+| Quick help | Four times a second, TGDrive looks at a needed block that is late. If another account is three times faster, it takes over after half a second or more, up to three times for each block. After a quiet minute no speed is known: then after 1.5 seconds |
+| A slow account | While it is three times slower than most others, it gets one block at a time |
+| A slow connection | It is replaced if it needs twice as long for a part as the best quarter of the others, or sends nothing while they deliver. The next try is after 2 seconds, then 4, 8 and so on, up to 10 minutes |
 | Tries | Three for each block. A block that is too short is never kept |
-| Information about a file | 8 seconds |
+| Information about a file | 8 seconds. Quick help works here too |
 
+- **Why one account is suddenly slow:** mostly it is not the account but the way of its connection to Telegram. On
+  one test server, connections of the same account to the same address had 1, 20 or 55 Mbps, because some ways lose
+  packets. A new connection takes another way. After a few tries, most accounts have a good one and keep it.
+  Connections are compared only if they lead to the same data center of Telegram.
+- **On a slow line, nothing is replaced for its speed:** the best connections must reach 17 Mbps. With one account
+  there is nobody to compare with, so its connection stays too.
 - Two viewers of the same block cause one request. If one leaves, the other still gets it.
 - **The right to read is checked before the cache,** and again for later blocks
   ([how](architecture.md#media-and-performance)). What was sent can't be taken back.
