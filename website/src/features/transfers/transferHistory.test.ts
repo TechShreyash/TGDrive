@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { mergeHistory, visibleHistory } from "./transferHistory";
+import {
+    hasNewWaitingUpload,
+    mergeHistory,
+    visibleHistory,
+    waitingUploadKeys,
+} from "./transferHistory";
 import { canCancelTransfer, fromJob, type Transfer } from "./transfers";
 import type { Job } from "../../shared/types";
 import { folderUploadLocationLabel, transferStatus } from "./transferTasks";
@@ -41,6 +46,30 @@ function job(change: Partial<Job> = {}): Job {
         ...change,
     };
 }
+describe("uploads that stop while the history loads", () => {
+    it("asks for the history again when the tab with the file closed after the request", () => {
+        const row = local({ state: "receiving", sentElsewhere: true });
+        const requested = waitingUploadKeys([row]);
+        expect(hasNewWaitingUpload([row], requested)).toBe(false);
+        // The transfer list changes its rows in place before it publishes them.
+        Object.assign(row, { state: "awaiting_file", sentElsewhere: false });
+        expect(hasNewWaitingUpload([row], requested)).toBe(true);
+        expect(hasNewWaitingUpload([row], waitingUploadKeys([row]))).toBe(
+            false,
+        );
+    });
+    it("counts saved uploads that arrive late, but no finished ones", () => {
+        const requested = waitingUploadKeys([]);
+        for (const change of [
+            { state: "completed", jobId: "job" },
+            { state: "cancelled" },
+            { state: "queued" },
+        ] as const)
+            expect(hasNewWaitingUpload([local(change)], requested)).toBe(false);
+        const waiting = local({ state: "awaiting_file" });
+        expect(hasNewWaitingUpload([waiting], requested)).toBe(true);
+    });
+});
 describe("history merged with live browser work", () => {
     it("keeps live running and queued batches above every finished filter", () => {
         const active = local({ key: "active", state: "receiving" });

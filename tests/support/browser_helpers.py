@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 import time
 from pathlib import Path
@@ -23,6 +25,43 @@ UPLOAD_RECOVERY_RECORDS = """(() => {
     }
     return [...rows.values()];
 })()"""
+
+
+def available_processors() -> float:
+    """Processors that these tests may use, with the limit of a container."""
+    count = float(os.process_cpu_count() or 1)
+    with contextlib.suppress(OSError, ValueError):
+        # "max" as the first number means no limit.
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        count = min(count, int(quota) / int(period))
+    return count
+
+
+def start_sound_clock(page: Any) -> None:
+    """Run a sound output of the test's own, which the player never pauses."""
+    page.evaluate("""async () => {
+        const context = new AudioContext();
+        await context.resume();
+        window.soundClock = {
+            context, sound: context.currentTime, wall: performance.now(),
+        };
+    }""")
+
+
+def skip_if_sound_is_late(page: Any) -> None:
+    """Skip when this machine cannot play any sound in real time during the video.
+
+    Without a graphics card and with two processors, drawing the pictures leaves the
+    browser's sound output at about 75% of real time, so sound and picture cannot be
+    compared. With four processors it is 100%. The measured output is separate from
+    the player, so a player that holds or loses its sound still fails the test.
+    """
+    speed = page.evaluate("""() => {
+        const { context, sound, wall } = window.soundClock;
+        return (context.currentTime - sound) * 1000 / (performance.now() - wall);
+    }""")
+    if speed < 0.95:
+        pytest.skip(f"This machine plays sound at only {speed:.0%} of real time")
 
 
 def open_admin(page: Any) -> None:

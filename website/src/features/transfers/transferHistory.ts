@@ -3,6 +3,7 @@ import {
     filterByTask,
     summarizeBatches,
 } from "./transferBatches";
+import { needsDeviceUpload } from "./deviceUploadStatus";
 import type { Job } from "../../shared/types";
 import { fromJob, type Transfer } from "./transfers";
 import { api, type TransferHistoryContext } from "../../shared/api";
@@ -178,6 +179,26 @@ export function liveHistoryRows(items: Transfer[]): Transfer[] {
             category === "queued" ||
             task.some(botCleanupPending),
     );
+}
+
+/** Stopped uploads that only this browser knows, so only a loaded page shows them. */
+export function waitingUploadKeys(items: Transfer[]): Set<string> {
+    const live = new Set(liveHistoryRows(items).map((item) => item.key));
+    return new Set(
+        items
+            .filter((item) => !live.has(item.key) && needsDeviceUpload(item))
+            .map((item) => item.key),
+    );
+}
+
+/** Whether an upload stopped, or came from the browser, after a page was requested. */
+export function hasNewWaitingUpload(
+    items: Transfer[],
+    requested: Set<string>,
+): boolean {
+    for (const key of waitingUploadKeys(items))
+        if (!requested.has(key)) return true;
+    return false;
 }
 
 /** Merge browser-owned finished tasks into the same 20-task page budget. */

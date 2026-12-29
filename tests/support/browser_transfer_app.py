@@ -449,6 +449,21 @@ def _preview_pdf(page_count: int = 3, *, outline: bool = False) -> bytes:
     )
 
 
+def _page_pixels(number: int) -> bytes:
+    """512 x 512 RGB pixels that differ on each page, written one row at a time."""
+    ramp = bytes(range(256)) * 3
+    red, blue = number * 7 % 256, number * 3 % 256
+    pixels = bytearray(512 * 512 * 3)
+    for y in range(512):
+        row = bytearray(512 * 3)
+        row[0::3] = ramp[red : red + 512]
+        row[1::3] = bytes([y % 256]) * 512
+        start = (y + blue) % 256
+        row[2::3] = ramp[start : start + 512]
+        pixels[y * 1536 : (y + 1) * 1536] = row
+    return bytes(pixels)
+
+
 def _large_preview_pdf(
     page_count: int = 48, *, shared_resources=False, filtered=False
 ) -> bytes:
@@ -482,12 +497,7 @@ def _large_preview_pdf(
                 + f"/Contents {identity + 2} 0 R >>"
             ).encode(),
         )
-        pixels = bytes(
-            channel
-            for y in range(512)
-            for x in range(512)
-            for channel in ((x + number * 7) % 256, y % 256, (x + y + number * 3) % 256)
-        )
+        pixels = _page_pixels(number)
         if filtered:
             import zlib
 

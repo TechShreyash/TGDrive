@@ -16,6 +16,7 @@ from tests.browser.node_pages import (
     NODES,
     ROOT_FOLDER,
     fetch_with_rows,
+    is_listing,
     node_page,
     node_query,
 )
@@ -256,6 +257,10 @@ def test_last_mobile_card_actions_clear_header_new_button(
     page.on("pageerror", lambda error: errors.append(str(error)))
 
     def listing(route):
+        # A pointer resting on a folder card prefetches that folder's own rows.
+        if not is_listing(route.request, "/"):
+            route.fallback()
+            return
         response, data = fetch_with_rows(
             route,
             [

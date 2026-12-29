@@ -70,7 +70,8 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
         check=True,
         timeout=30,
     )
-    serve_media(page, media.read_bytes())
+    payload = media.read_bytes()
+    serve_media(page, payload)
     held = []
     range_starts = []
     range_times = []
@@ -113,13 +114,20 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
     player.locator("button.movi-play-pause").click()
     page.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>0.4")
     status = page.locator('.advanced-state[data-phase="buffering"]')
-    expect(status).to_be_visible(timeout=12000)
+    # A slow machine can also stop for its own decoding, long before it needs the held
+    # range. The bitrate is constant, so the first held byte tells the time of that.
+    page.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>2")
     assert held, "Playback must be waiting on an actual HTTP range"
+    interrupted_at = int(held[0].request.headers["range"].split("=")[1].split("-")[0])
+    missing_from = interrupted_at / len(payload) * 14
+    page.wait_for_function(
+        """missing => document.querySelector('movi-player').currentTime > missing - 1.5
+            && document.querySelector('.advanced-state[data-phase="buffering"]')""",
+        arg=missing_from,
+        timeout=30000,
+    )
 
     if refill_timing in {"connection-reset", "server-error"}:
-        interrupted_at = int(
-            held[0].request.headers["range"].split("=")[1].split("-")[0]
-        )
         range_starts.clear()
         range_times.clear()
         interrupted_time = time.monotonic()
@@ -148,7 +156,7 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
                 if (after < 8) el.pause();
                 return true;
             }""",
-            arg=6.2 if refill_timing == "server-error" else 8,
+            arg=missing_from + 0.2 if refill_timing == "server-error" else 8,
             timeout=20000,
         )
         assert range_starts[0] == interrupted_at

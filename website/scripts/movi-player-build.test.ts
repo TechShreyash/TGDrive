@@ -1107,6 +1107,93 @@ describe("reviewed Movi build transform", () => {
     });
 });
 
+describe("a pause while the sound output still starts", () => {
+    const start = patched.indexOf(
+        "  async play() {",
+        patched.indexOf("Prebuffer complete"),
+    );
+    const methods = patched.slice(
+        start,
+        patched.indexOf("  demuxInFlight = false;", start),
+    );
+    const Player = new Function(
+        "g",
+        "Je",
+        "HttpSource",
+        `return class {\n${methods}\n};`,
+    )({ info() {}, warn() {}, debug() {}, error() {} }, "test", class {});
+
+    function pausedPlayer() {
+        const opened: (() => void)[] = [];
+        let state = "paused";
+        const player = Object.assign(new Player(), {
+            _playStartTime: 1,
+            animationFrameId: null,
+            startTime: 0,
+            clock: { getTime: () => 2, start: vi.fn(), pause: vi.fn() },
+            stateManager: {
+                getState: () => state,
+                setState: (next: string) => ((state = next), true),
+                canPlay: () => state === "paused",
+                canPause: () => state === "playing",
+            },
+            audioRenderer: {
+                play: () => new Promise<void>((done) => opened.push(done)),
+                pause: vi.fn(),
+            },
+        });
+        for (const name of [
+            "stopPauseBuffering",
+            "startPauseBuffering",
+            "requestWakeLock",
+            "releaseWakeLock",
+            "stopBackgroundTimer",
+            "processLoop",
+            "startAudioLoop",
+        ])
+            player[name] = vi.fn();
+        return { player, opened, state: () => state };
+    }
+
+    it("keeps the video paused and turns the sound off again", async () => {
+        const { player, opened, state } = pausedPlayer();
+        const playing = player.play();
+        player.pause();
+        opened[0]!();
+        await playing;
+        expect(state()).toBe("paused");
+        expect(player.clock.start).not.toHaveBeenCalled();
+        expect(player.processLoop).not.toHaveBeenCalled();
+        expect(player.audioRenderer.pause).toHaveBeenCalledOnce();
+    });
+
+    it("starts once when play follows the pause", async () => {
+        const { player, opened, state } = pausedPlayer();
+        const first = player.play();
+        player.pause();
+        const second = player.play();
+        for (const open of opened) open();
+        await Promise.all([first, second]);
+        expect(state()).toBe("playing");
+        expect(player.processLoop).toHaveBeenCalledOnce();
+        expect(player.audioRenderer.pause).not.toHaveBeenCalled();
+    });
+
+    it("leaves the sound to a jump that took the start over", async () => {
+        const { player, opened, state } = pausedPlayer();
+        const playing = player.play();
+        expect(player.starting).toBe(true);
+        // What seek() does with a start that is under way.
+        player.endStart();
+        player.wasPlayingBeforeSeek = true;
+        opened[0]!();
+        await playing;
+        expect(state()).toBe("paused");
+        expect(player.clock.start).not.toHaveBeenCalled();
+        expect(player.audioRenderer.pause).not.toHaveBeenCalled();
+    });
+});
+
 describe("playback without decodable sound", () => {
     const start = patched.indexOf("  unplayableAudioTrack = null;");
     const methods = patched.slice(

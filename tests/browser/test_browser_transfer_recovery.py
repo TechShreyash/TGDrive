@@ -205,12 +205,28 @@ def test_saved_recovery_works_when_server_history_fails(server, desktop, tmp_pat
     expect(row.get_by_role("button", name="Choose File", exact=True)).to_have_count(0)
 
 
-@pytest.mark.parametrize("stored", ["localStorage", "IndexedDB"])
+# The browser database answers this late on a busy or worn-out device.
+SLOW_DATABASE = """
+const open = IDBFactory.prototype.open;
+IDBFactory.prototype.open = function (...values) {
+    const request = open.apply(this, values);
+    Object.defineProperty(request, "onsuccess", {
+        set(done) {
+            request.addEventListener("success", (event) =>
+                setTimeout(() => done.call(request, event), 1500));
+        },
+    });
+    return request;
+};
+"""
+
+
+@pytest.mark.parametrize("stored", ["localStorage", "IndexedDB", "slow IndexedDB"])
 def test_a_second_tab_follows_an_upload_until_its_tab_is_closed(
     server, desktop, stored
 ):
     context, sending = desktop
-    if stored == "IndexedDB":
+    if stored != "localStorage":
         # From this many saved values on, further uploads go to IndexedDB.
         sending.add_init_script(
             "for (let i = localStorage.length; i < 3000; i++)"
@@ -233,6 +249,8 @@ def test_a_second_tab_follows_an_upload_until_its_tab_is_closed(
     assert sending.evaluate(saved_locally) is (stored == "localStorage")
 
     other = context.new_page()
+    if stored == "slow IndexedDB":
+        other.add_init_script(SLOW_DATABASE)
     other.goto(server.url + "/?view=activity")
     row = other.locator(".transfer-item").filter(has_text="shared.bin")
     expect(row).to_contain_text("Uploading in another tab")
@@ -246,6 +264,47 @@ def test_a_second_tab_follows_an_upload_until_its_tab_is_closed(
     expect(row).to_contain_text("Choose the original file to resume")
     row.get_by_role("button", name="Cancel shared.bin", exact=True).click()
     expect(row.get_by_role("button", name="Choose File", exact=True)).to_have_count(0)
+
+
+def test_an_upload_that_stops_while_the_history_loads_stays_in_the_list(
+    server, desktop
+):
+    context, sending = desktop
+    context.route(
+        "**/api/v1/uploads/*",
+        lambda route: None if route.request.method == "PATCH" else route.continue_(),
+    )
+    login(sending, server.url)
+    _choose_upload(sending, "shared.bin", 4)
+    expect(sending.locator("#transfer-dialog")).to_contain_text("shared.bin")
+
+    other = context.new_page()
+    held = []
+    other.route(
+        "**/api/v1/transfers/history/tasks",
+        lambda route: route.continue_() if held else held.append(route),
+    )
+    other.goto(server.url + "/?view=activity")
+    row = other.locator(".transfer-item").filter(has_text="shared.bin")
+    expect(row).to_contain_text("Uploading in another tab")
+    assert len(held) == 1
+    sending.close()
+    expect(row).to_contain_text("Choose the original file to resume")
+
+    # This answer belongs to the list from before the upload stopped.
+    held[0].fulfill(
+        json={
+            "jobs": [],
+            "page": 1,
+            "page_size": 20,
+            "total_tasks": 0,
+            "total_pages": 1,
+            "has_more": False,
+        }
+    )
+    other.wait_for_timeout(1000)
+    expect(row).to_contain_text("Choose the original file to resume")
+    expect(row.get_by_role("button", name="Choose File", exact=True)).to_be_visible()
 
 
 def test_resume_result_is_scoped_dismissible_and_clears_when_resolved(

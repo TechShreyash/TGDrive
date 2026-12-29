@@ -611,6 +611,9 @@ def test_image_preview_retries_busy_capacity_and_cancels_on_close(
 
     def busy_file(route: Any) -> None:
         media_requests.append(route.request.url)
+        # The browser asks for a picture before React puts it on the page. React
+        # asks once more if it failed by then, which happens on a slow machine.
+        page.locator(".preview-surface img").wait_for(state="attached")
         route.fulfill(
             status=503,
             headers={"Retry-After": "3"},

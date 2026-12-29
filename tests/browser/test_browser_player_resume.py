@@ -226,6 +226,73 @@ def test_pagehide_then_play_creates_one_replacement_writer_and_closes_it(
     _resumed_paused(page, player, 2.5)
 
 
+# A busy device, or a wireless speaker, opens its sound output this slowly.
+SLOW_SOUND_OUTPUT = """el => {
+    const output = el.player.audioRenderer;
+    const play = output.play.bind(output);
+    window.soundStarted = new Promise(started => {
+        output.play = async (...values) => {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            await play(...values);
+            setTimeout(started, 300);
+        };
+    });
+}"""
+PLAYS_ON_FROM = """from => {
+    const el = document.querySelector('movi-player');
+    const picture = el.player.videoRenderer.getLastPresentedTime();
+    return el.player.getState() === 'playing' &&
+        [el.currentTime, picture].every(time => time > from + 0.5 && time < from + 2);
+}"""
+
+
+@pytest.mark.parametrize("target", [None, 1.5], ids=["pause", "pause-and-jump"])
+def test_pause_while_the_sound_output_starts_keeps_the_video_paused(
+    server, desktop, target
+):
+    _, page = desktop
+    _samples(page, server)
+    _, player, item_id = _open_video(page)
+    _save_seek(page, player, item_id)
+    player.evaluate(SLOW_SOUND_OUTPUT)
+    player.evaluate(
+        """async (el, target) => {
+            void el.play();
+            await new Promise(resolve => setTimeout(resolve, 100));
+            await el.pause();
+            if (target !== null) await el.player.seek(target);
+            await window.soundStarted;
+        }""",
+        target,
+    )
+    assert player.evaluate("el => [el.paused, el.player.getState()]") == [
+        True,
+        "paused",
+    ]
+    assert abs(player.evaluate("el => el.currentTime") - (target or 2.25)) < 0.1
+    expect(page.locator(".advanced-state")).to_have_count(0)
+    # The next press starts from the same place.
+    player.evaluate("el => { delete el.player.audioRenderer.play; void el.play(); }")
+    page.wait_for_function(PLAYS_ON_FROM, arg=target or 2.25)
+
+
+def test_jump_while_the_sound_output_starts_plays_on_from_there(server, desktop):
+    _, page = desktop
+    _samples(page, server)
+    _, player, item_id = _open_video(page)
+    _save_seek(page, player, item_id)
+    player.evaluate(SLOW_SOUND_OUTPUT)
+    player.evaluate(
+        """async el => {
+            void el.play();
+            await new Promise(resolve => setTimeout(resolve, 100));
+            await el.player.seek(1);
+        }"""
+    )
+    page.wait_for_function(PLAYS_ON_FROM, arg=1)
+    expect(player).to_have_js_property("paused", False)
+
+
 def test_normal_play_resumes_and_completion_clears_position(server, desktop):
     _, page = desktop
     _samples(page, server)

@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -152,9 +153,18 @@ def test_slow_device_skips_then_pauses_then_says_so(server, desktop, tmp_path):
             "() => document.querySelector('movi-player').currentTime > 1"
         )
         slow = context.new_cdp_session(page)
-        slow.send("Emulation.setCPUThrottlingRate", {"rate": 5})
         notice = page.locator(".advanced-notice", has_text=SMOOTH_MESSAGE)
-        expect(notice).to_be_visible(timeout=80000)
+        # Slow the page down only until its picture falls behind. A fixed rate leaves
+        # a slow machine waiting for pictures for minutes, between two corrections.
+        steps = 0
+        for rate in (2, 3, 4, 5):
+            slow.send("Emulation.setCPUThrottlingRate", {"rate": rate})
+            quiet_since = time.monotonic()
+            while time.monotonic() - quiet_since < 6 and not notice.is_visible():
+                page.wait_for_timeout(250)
+                if (seen := page.evaluate("window.steps.length")) > steps:
+                    steps, quiet_since = seen, time.monotonic()
+        expect(notice).to_be_visible(timeout=40000)
         slow.send("Emulation.setCPUThrottlingRate", {"rate": 1})
         assert page.evaluate("window.steps") == ["playing", "buffering"]
         expect(notice.get_by_role("link", name="Download Original")).to_be_visible()
