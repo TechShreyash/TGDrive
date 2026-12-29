@@ -33,8 +33,11 @@ Delete files only in TGDrive. [Rules for the channel](setup.md#2-prepare-telegra
 
 `-v` also deletes the places where Docker keeps your data: unfinished uploads and, if you followed the
 [installation](setup.md), the database MongoDB with all names and folders. Stop TGDrive with
-`docker compose stop`. That database is also lost if the computer breaks, so
-[download a backup](backup-recovery.md#make-a-backup-now) and keep it somewhere else.
+`docker compose stop`.
+
+If it happened, or the computer broke: TGDrive keeps an automatic backup of the names and folders in your
+Telegram channel, so [your drive comes back](backup-recovery.md#restore-after-losing-mongodb). You need your
+`ENCRYPTION_KEY` for it, so keep that somewhere else.
 
 ### You cannot run a test copy of your drive
 

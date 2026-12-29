@@ -34,7 +34,8 @@ memory of your server:
   server works too, but it is tight.
 
 You don't know? Type `free -h` on the server and look at **total**. Atlas has one more advantage: if your
-server breaks, the names and folders are still there.
+server breaks, the names and folders are complete. With MongoDB on the same server, they come back from the
+automatic backup in Telegram, which can miss about the last hour.
 
 ### MongoDB on the same server
 
@@ -44,8 +45,11 @@ the internet.
 - **Use it only for a new drive.** The new database is empty. If your drive is in another MongoDB,
   such as Atlas, keep using that one, or
   [move its data](backup-recovery.md#restore-after-losing-mongodb).
-- **The database is lost if the server breaks.** [Make backups](backup-recovery.md#make-a-backup-now)
-  and keep one elsewhere. `docker compose down -v` deletes it too.
+- **Does the server break? Then your drive comes back from Telegram.** TGDrive saves a copy of this database
+  there by itself: about 10 minutes after a change, but at most about once an hour. So the list can miss what
+  you did in the last hour. For [the way back](backup-recovery.md#restore-after-losing-mongodb) you need your
+  `ENCRYPTION_KEY`: [keep it and `.env` outside the server](backup-recovery.md#what-to-save-outside-your-server).
+- **`docker compose down -v` deletes this database.** Use `docker compose stop` to stop TGDrive.
 - **Never change its two passwords on this server.** MongoDB keeps the ones from its first start.
   On a new server with an empty database you can use new ones.
 - **Some cheap servers and the Raspberry Pi 4 can't run it.** MongoDB 8 needs an x86-64 processor
