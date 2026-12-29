@@ -30,19 +30,19 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 ## Features
 
 <p align="center">
-  <a href="docs/guides/upload.md"><img src="docs/assets/readme/card-add.webp" alt="Add files from anywhere: from your device, a web link, a torrent, or by forwarding them to your Telegram bot" width="410"></a>
+  <a href="docs/faq.md#are-there-storage-or-upload-limits"><img src="docs/assets/readme/card-storage.webp" alt="No storage limit: TGDrive sets none. A large file is split for Telegram and comes back as one" width="410"></a>
+  <a href="docs/new-user-guide.md"><img src="docs/assets/readme/card-private.webp" alt="Encrypted before it leaves: your server locks every upload with your own key. Telegram sees only random names and can't read the files" width="410"></a>
   <a href="docs/guides/files.md#open-preview-and-download"><img src="docs/assets/readme/card-watch.webp" alt="Watch without downloading: jump to any moment, and go on where you stopped, also on another device" width="410"></a>
-  <a href="docs/guides/files.md#read-a-pdf"><img src="docs/assets/readme/card-read.webp" alt="Read PDFs in the browser: search the text, go to a chapter, and come back to the page where you stopped" width="410"></a>
-  <a href="docs/guides/files.md#open-one-file-from-an-archive"><img src="docs/assets/readme/card-archive.webp" alt="Look into archives: see what is inside a ZIP, TAR, 7z or RAR before you extract it" width="410"></a>
+  <a href="docs/guides/webdav.md"><img src="docs/assets/readme/card-computer.webp" alt="A folder on your computer: mount your drive, copy to it, or keep a folder in sync with rclone" width="410"></a>
+  <a href="docs/speed.md#more-bots"><img src="docs/assets/readme/card-speed.webp" alt="More bots, more speed: one bot sent a large file to Telegram at 134 Mbps, two bots at 247, four bots at 427" width="410"></a>
+  <a href="docs/guides/import.md"><img src="docs/assets/readme/card-add.webp" alt="Add files from anywhere: from your device, a web link, a torrent, or by forwarding them to your Telegram bot" width="410"></a>
+  <a href="docs/guides/files.md"><img src="docs/assets/readme/card-open.webp" alt="Open files in the browser: photos, music, PDFs with search, and what is inside an archive" width="410"></a>
   <a href="docs/guides/share.md"><img src="docs/assets/readme/card-share.webp" alt="Share with a link: send one file or a whole folder, with a password and an end date" width="410"></a>
-  <a href="docs/showcase.md#browse-and-organize"><img src="docs/assets/readme/card-phone.webp" alt="Take it with you: the same drive in the browser of your phone, with nothing to install" width="410"></a>
 </p>
 
-- **No storage limit from TGDrive.** Large files are [divided and put together](docs/guides/upload.md#upload-a-large-file) for you.
-- **Works with your computer.** [Copy, sync or mount your drive](docs/guides/webdav.md) with rclone.
-- **Faster with more bots.** One bot sent a large file to Telegram at 134 Mbps, four bots at 427. [How fast is TGDrive?](docs/speed.md)
-- **Ready for a loss.** Names and folders are [backed up](docs/backup-recovery.md) by themselves. A second channel can keep a copy of the files.
-- **And more:** [Trash](docs/guides/files.md#browse-and-organize), [ZIPs](docs/guides/files.md#create-zips-and-extract-archives), [embedding in your website](docs/guides/share.md#embed-a-file-or-folder-in-a-website) and an [HTTP API](docs/api.md). [More pictures](docs/showcase.md) · [New in v2.3](docs/whats-new.md)
+- **Ready for a loss.** TGDrive [backs up names and folders](docs/backup-recovery.md) to Telegram by itself. A second channel can keep a copy of the files.
+- **Hard to lose by accident.** Deleted files wait in [Trash](docs/guides/files.md#browse-and-organize), and [interrupted uploads go on](docs/guides/upload.md#recover-an-interrupted-upload).
+- **And more:** [search and stars](docs/guides/files.md#browse-and-organize), [ZIPs](docs/guides/files.md#create-zips-and-extract-archives), [your phone](docs/showcase.md#browse-and-organize), [embedding in your website](docs/guides/share.md#embed-a-file-or-folder-in-a-website), an [HTTP API](docs/api.md). [More pictures](docs/showcase.md) · [New in v2.3](docs/whats-new.md)
 
 ## How it works
 

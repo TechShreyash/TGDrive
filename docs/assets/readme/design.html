@@ -21,7 +21,28 @@ h2 { font: 640 45px/1.12 Fraunces, serif; letter-spacing: -.015em; }
 .card { width: 1000px; height: 770px; padding: 50px 54px; }
 .card p { font-size: 28px; line-height: 1.38; color: #c3cee2; margin-top: 12px; max-width: 850px; text-wrap: balance; }
 .card .shot { left: 54px; right: 54px; top: 236px; bottom: 0; border-radius: 20px 20px 0 0; }
-.mobile { position: absolute; top: 236px; width: 284px; height: 542px; border-radius: 34px; background: url(phone.jpg) var(--x) -42px / 996px auto; box-shadow: 0 0 0 5px #060a12, 0 0 0 7px #ffffff38; }
+.stage { position: absolute; left: 54px; right: 54px; top: 236px; bottom: 50px; border-radius: 22px; background: #0a101bb0; box-shadow: inset 0 0 0 2px #ffffff1f; }
+.stage b { font-weight: 600; }
+.split { display: flex; align-items: center; justify-content: space-between; padding: 0 44px; }
+.split svg { width: 120px; }
+.file { width: 300px; padding: 70px 26px; border-radius: 20px; background: linear-gradient(160deg, #3157ff, #2340c4); font-size: 32px; text-align: center; }
+.file span { display: block; margin-top: 12px; font-size: 44px; font-weight: 700; }
+.parts { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; width: 320px; }
+.parts i { padding: 44px 0; border-radius: 18px; background: #ffffff14; box-shadow: inset 0 0 0 2px #9db4ff80; font-size: 29px; font-style: normal; text-align: center; }
+.names { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; align-content: center; padding: 0 36px; }
+.names small { display: block; color: #8fd8cf; font-size: 26px; font-weight: 600; }
+.names b { display: block; margin-top: 20px; padding: 26px 24px; border-radius: 16px; background: #ffffff14; font-size: 30px; line-height: 39px; white-space: nowrap; }
+.names .dim b { background: #ffffff08; box-shadow: inset 0 0 0 2px #ffffff1c; color: #93a3bd; font-family: "DejaVu Sans Mono", monospace; font-size: 26px; line-height: 39px; }
+.terminal { padding: 34px 40px; }
+.terminal u { display: inline-block; width: 20px; height: 20px; margin-right: 12px; border-radius: 50%; background: #ffffff33; }
+.terminal pre { margin-top: 44px; font: 34px/1.78 "DejaVu Sans Mono", monospace; }
+.terminal em { color: #8b9bb8; font-style: normal; }
+.terminal q { quotes: none; color: #b79bff; }
+.bars { display: flex; flex-direction: column; justify-content: center; gap: 44px; padding: 0 44px; }
+.bar { display: flex; align-items: center; font-size: 32px; }
+.bar b { flex: 0 0 116px; color: #c3cee2; }
+.bar i { flex-shrink: 0; height: 74px; margin-right: 24px; border-radius: 6px 14px 14px 6px; background: linear-gradient(90deg, #3157ff, #57b6ff); }
+.bar strong { font-size: 34px; white-space: nowrap; }
 
 /* How it works */
 #flow { width: 1840px; height: 640px; }
@@ -39,37 +60,61 @@ h2 { font: 640 45px/1.12 Fraunces, serif; letter-spacing: -.015em; }
 
 <div data-out="hero" id="hero" class="panel"><div class="shot desk"></div><div class="shot phone"></div></div>
 
-<div data-out="card-add" class="panel card" style="--glow: #1f6f9e">
-  <h2>Add files from anywhere</h2>
-  <p>From your device, a web link, a torrent, or by forwarding them to your Telegram bot.</p>
-  <div class="shot" style="background-image: url(../new-menu.jpg); background-size: 1900px auto; background-position: -10px -132px"></div>
+<!-- Why people choose TGDrive comes first, what every drive needs comes after. -->
+<div data-out="card-storage" class="panel card">
+  <h2>No storage limit</h2>
+  <p>TGDrive sets none. A large file is split for Telegram and comes back as one.</p>
+  <div class="stage split">
+    <div class="file"><b>Holiday film.mp4</b><span>6 GB</span></div>
+    <svg viewBox="0 0 120 60" fill="none" stroke="#9db4ff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 30H108M84 8l24 22-24 22"/></svg>
+    <div class="parts"><i>Part 1</i><i>Part 2</i><i>Part 3</i><i>Part 4</i></div>
+  </div>
 </div>
-<div data-out="card-watch" class="panel card">
+<div data-out="card-private" class="panel card" style="--glow: #1b7f79">
+  <h2>Encrypted before it leaves</h2>
+  <p>Your server locks every upload with your own key. Telegram can't read it.</p>
+  <div class="stage names">
+    <div><small>You see</small><b>Tax return 2026.pdf</b><b>Wedding.mp4</b><b>Passport scan.jpg</b></div>
+    <div class="dim"><small>Telegram sees</small><b>9f2c41d07be6.bin</b><b>c07e5ab8319d.bin</b><b>41b6e8f2da70.bin</b></div>
+  </div>
+</div>
+<div data-out="card-watch" class="panel card" style="--glow: #2f55d8">
   <h2>Watch without downloading</h2>
   <p>Jump to any moment. Go on where you stopped, also on another device.</p>
   <div class="shot" style="background-image: url(video.jpg); background-size: 1010px auto; background-position: 50% 100%"></div>
 </div>
-<div data-out="card-read" class="panel card" style="--glow: #7a4fd0">
-  <h2>Read PDFs in the browser</h2>
-  <p>Search the text, go to a chapter, and come back to the page where you stopped.</p>
-  <div class="shot" style="background-image: url(pdf.jpg)"></div>
+<div data-out="card-computer" class="panel card" style="--glow: #7a4fd0">
+  <h2>A folder on your computer</h2>
+  <p>Mount your drive, copy to it, or keep a folder in sync with rclone.</p>
+  <div class="stage terminal"><u></u><u></u><u></u>
+    <pre><em># open the drive like a folder</em>
+<q>$</q> rclone mount tgdrive: ~/tgdrive
+
+<em># make the drive equal to a folder</em>
+<q>$</q> rclone sync ./Photos tgdrive:Photos
+</pre>
+  </div>
 </div>
-<div data-out="card-archive" class="panel card" style="--glow: #1b7f79">
-  <h2>Look into archives</h2>
-  <p>See what is inside a ZIP, TAR, 7z or RAR before you extract it.</p>
-  <div class="shot" style="background-image: url(archive.jpg)"></div>
+<div data-out="card-speed" class="panel card" style="--glow: #1f6f9e">
+  <h2>More bots, more speed</h2>
+  <p>Bots are free, and they share the work. One large file to Telegram:</p>
+  <div class="stage bars"><div class="bar"><b>1 bot</b><i style="width: 161px"></i><strong>134 Mbps</strong></div><div class="bar"><b>2 bots</b><i style="width: 296px"></i><strong>247 Mbps</strong></div><div class="bar"><b>4 bots</b><i style="width: 512px"></i><strong>427 Mbps</strong></div></div>
+</div>
+<div data-out="card-add" class="panel card">
+  <h2>Add files from anywhere</h2>
+  <p>From your device, a web link, a torrent, or by forwarding them to your Telegram bot.</p>
+  <div class="shot" style="background-image: url(../new-menu.jpg); background-size: 1900px auto; background-position: -10px -132px"></div>
+</div>
+<div data-out="card-open" class="panel card" style="--glow: #7a4fd0">
+  <h2>Open files in the browser</h2>
+  <p>Photos, music, PDFs with search, and what is inside an archive.</p>
+  <div class="shot" style="right: 210px; background-image: url(pdf.jpg); background-size: 850px auto"></div>
+  <div class="shot" style="left: 440px; top: 372px; background-image: url(archive.jpg); background-size: 720px auto; box-shadow: 0 0 0 1.5px #ffffff40, 0 -10px 70px #000c"></div>
 </div>
 <div data-out="card-share" class="panel card" style="--glow: #a14a7c">
   <h2>Share with a link</h2>
   <p>Send one file or a whole folder. Add a password and an end date.</p>
   <div class="shot" style="background-image: url(share.jpg); background-size: 1010px auto; background-position: 50% -46px"></div>
-</div>
-<div data-out="card-phone" class="panel card" style="--glow: #2f55d8">
-  <h2>Take it with you</h2>
-  <p>The same drive in the browser of your phone, with nothing to install.</p>
-  <div class="mobile" style="left: 54px; --x: -36px"></div>
-  <div class="mobile" style="left: 358px; --x: -356px"></div>
-  <div class="mobile" style="left: 662px; --x: -677px"></div>
 </div>
 
 <div data-out="flow" id="flow" class="panel">

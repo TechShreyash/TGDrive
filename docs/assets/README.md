@@ -70,7 +70,10 @@ To draw them again, open the page in Chromium from this folder, take a picture o
 `data-out` with a transparent background, and save it as WebP under that name. With Playwright:
 `page.locator('[data-out="hero"]').screenshot(path="hero.png", omit_background=True)`.
 
-The screenshots inside them are the JPEGs next to it, and [new-menu](new-menu.jpg) from the gallery. They
+Three cards are drawings and no screenshots: the split file, the encrypted names and the terminal. The
+speeds on the bot card are those of [How fast is TGDrive](../speed.md#more-bots); change them together.
+
+The screenshots inside the others are the JPEGs next to it, and [new-menu](new-menu.jpg) from the gallery. They
 were taken on 28 December 2026 in Chromium with the
 [sample server](../development.md#preview-with-sample-content). The app and the web page are
 real; Telegram and MongoDB are stand-ins. The **Local demo** note was turned off.
