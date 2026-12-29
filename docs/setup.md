@@ -252,7 +252,7 @@ missing, go to [If setup stops](#if-setup-stops).
 > drive](backup-recovery.md#restore-the-drive).
 
 1. Open [http://127.0.0.1:8000](http://127.0.0.1:8000) in your browser. The address works only
-   on this computer. Sign in with your `ADMIN_PASSWORD`.
+   on this computer. Log in with your `ADMIN_PASSWORD`.
 2. In **My Files**, choose **New → Upload Files** and pick a small file.
 
    ![The New menu with Upload Files at the top](assets/guides/upload-menu.jpg)
@@ -380,8 +380,8 @@ docker compose logs --tail=100 app
 - **A Docker command fails at once.** Is Docker running? On Linux, did you do the
   [steps after the installation](https://docs.docker.com/engine/install/linux-postinstall/)?
 - **`no configuration file provided`.** You are in another folder. Type `cd TGDrive-dev`.
-- **`Set API_ID`, or another name.** This value is empty in `.env`. Fill it in and start
-  TGDrive again.
+- **`docker compose up` stops with `missing a value: Set API_ID`,** or another name. This value is empty in
+  `.env`, and the log does not show it. Fill it in and type the same command again.
 - **The build stops with `Killed` or exit code 137.** The computer has too little memory to
   build. Use the [ready-made image](setup-server.md#use-a-ready-made-image).
 - **The image cannot be pulled (`denied` or `not found`).** Check the line `COMPOSE_FILE`: with
@@ -392,10 +392,15 @@ docker compose logs --tail=100 app
   use a free database [at MongoDB Atlas](setup-server.md#mongodb-atlas). Did it work before, and nothing
   else helps? Then the disk may be full, or the database damaged. Delete nothing and [restore
   it](backup-recovery.md#restore-after-losing-mongodb).
-- **The port is already in use,** on your own computer. Add `PORT=8001` to `.env`, start again, and open
+- **The port is already in use,** on your own computer. Add `PORT=8001` to `.env`, type
+  `docker compose up -d` (`docker compose start` is not enough), and open
   [http://127.0.0.1:8001](http://127.0.0.1:8001).
 - **The bot cannot use the channel.** Check the token, the channel ID, that the channel is
   private and auto-delete is off, and [the three rights of the bot](#2-prepare-telegram).
+- **The page says Storage recovery and File changes are paused.** The channel holds the backup of an earlier
+  drive. Do you want that drive back? [Restore it](backup-recovery.md#restore-the-drive). For a new drive, make
+  a new private channel, add the bot, and put its ID into `.env`. The new drive also needs [an empty
+  database](backup-recovery.md#use-the-old-channel-or-database-again).
 - **Your existing drive is missing.** `MONGODB_URI` or `MONGODB_DATABASE` points to another
   database. **Do not start a new drive in its place.**
 - **A changed setting has no effect.** [See which value counts](configuration.md#settings-in-env).

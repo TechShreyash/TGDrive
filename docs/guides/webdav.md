@@ -503,6 +503,11 @@ same, add `--refresh-times` once: it only corrects their dates.
 
 ## What happens to your files
 
+- **You can edit files as usual.** Open a text file or a document from the mounted folder, change it and save.
+  Telegram cannot change a part of a stored file, so the whole file goes up again and takes the place of the
+  old one. That is quick for a text file. For a file of 5 GB, a small change means 5 GB of upload. With rclone,
+  the upload begins a few seconds after your program closes the file. The TGDrive website shows text, but cannot
+  edit it.
 - **Nothing is deleted permanently.** Files that a program deletes or overwrites move
   to Trash, and their share links end. Trash uses space until you empty it on the
   website, and a program that saves often leaves many old versions there.

@@ -304,6 +304,8 @@ There is no button that empties a drive. A new drive needs a new home:
 The old files do not appear in the new drive. Do not give it the backup channel of the old
 drive.
 
+<a name="use-the-old-channel-or-database-again"></a>
+
 <details>
 <summary>Use the old channel or database again</summary>
 
@@ -311,6 +313,8 @@ This gives up the old drive. Download a backup first.
 
 - **Database:** use an empty one. Another channel ID with the old database does not make a
   new drive. Never empty a database that other programs use too.
+  Did you follow the [setup guide](setup.md)? Then `docker compose down -v` in your TGDrive folder deletes
+  its database, settings and waiting uploads **for good**. Type it only if this drive holds nothing you need.
 - **Channel:** TGDrive starts an empty drive only if the channel has no pinned backup. Unpin
   it to give up the old drive. The old messages stay in Telegram.
 

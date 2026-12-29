@@ -210,7 +210,7 @@ The line `TGDRIVE_IMAGE` in `.env` makes Docker download a finished TGDrive v2.3
 ARM64. Building it needs much more memory than running it, and can stop with `Killed` on a server
 with less than 2 GB.
 
-- **Keep this line.** Without it you get the published release, which is not v2.3 yet.
+- **Keep this line.** Without it Docker looks for the published release, which can't be downloaded yet (`denied`).
 - Each `docker compose up -d` installs the newest finished image. The very latest changes can be
   missing from it for some days.
 - **On your own computer,** add the same line to `.env` and take `compose.source.yaml,` out of the
@@ -270,7 +270,7 @@ server itself needs no more settings.
 > **Do you want an old drive back?** Upload nothing and make no backup. Sign in, then go to [Restore the
 > drive](backup-recovery.md#restore-the-drive).
 
-1. Open your address, such as `https://drive.example.com`, and sign in with `ADMIN_PASSWORD`.
+1. Open your address, such as `https://drive.example.com`, and log in with `ADMIN_PASSWORD`.
 2. Upload a small file with **New → Upload Files**, or the **+** button on a phone. In **Transfers**, wait for
    **Completed**. Then open the file in **My Files**. If you see it, **your drive works.**
 3. Choose your timezone in **Settings → Timezone**. It starts as India (Asia/Kolkata), and links expire by this
