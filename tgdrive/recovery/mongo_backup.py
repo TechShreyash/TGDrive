@@ -21,7 +21,8 @@ from typing import TYPE_CHECKING
 from pymongo.errors import PyMongoError
 
 from tgdrive.core.concurrency import owned_worker
-from tgdrive.recovery.backup import BackupError, RecoveryConflict, pin_conflict
+from tgdrive.recovery.backup import BackupError, RecoveryConflict
+from tgdrive.recovery.channel_pins import ChannelPins, open_conflicts
 from tgdrive.recovery.recovery_file import (
     MAX_STAGED_RECOVERY_BYTES,
     write_recovery_snapshot,
@@ -32,6 +33,7 @@ from tgdrive.recovery.schedule import (
     QUIET_START_SECONDS,
     ChangeSchedule,
     interval_after,
+    outdated,
     retry_seconds,
     seconds_until,
     timed,
@@ -79,10 +81,8 @@ _PIN_UNVERIFIED = (
 )
 FIRST_LOOK_SECONDS = QUIET_START_SECONDS
 # The backup channel's cycle also pins a restore point in the main channel. If it
-# is this late, for example during its first long copy, make one without it.
-CHANNEL_BACKUP_GRACE_SECONDS = 60 * 60
-# Do not wait for a backup channel that cannot do anything for longer than this.
-CHANNEL_WAIT_SECONDS = 5 * 60
+# is this late, for example while it copies many new files, make one without it.
+CHANNEL_GRACE_SECONDS = 5 * 60
 # Sending the same file fails this often before a new backup replaces it.
 MAX_SEND_FAILURES = 5
 # Each backup of a busy drive adds one row. Old rows only fill the history.
@@ -197,6 +197,10 @@ def check_restore_destination(backend, *, allow_pristine=False, session=None):
         if _pristine_recovery_key(row, catalog.get("drive_id")):
             continue
         raise FileExistsError("The destination contains saved settings changes")
+
+
+class _PinnedAbove(Exception):
+    """A message that was sent later is pinned, so this backup stays hidden."""
 
 
 class PinConflict(BackupError):
@@ -446,7 +450,12 @@ class MongoProtection:
             "last_success_at": self._last_success_at,
         }
         journal = getattr(getattr(self, "replica", None), "journal", None)
-        defaults = {"config": {}, "status": {}, "restore_test": None}
+        defaults = {
+            "config": {},
+            "status": {},
+            "restore_test": None,
+            "pin_conflicts": {},
+        }
         saved = journal.get_many(defaults) if journal else {}
         enabled = bool(saved.get("config", {}).get("enabled"))
         independent = saved.get("status", {}) if enabled else {}
@@ -492,6 +501,8 @@ class MongoProtection:
             enabled,
             saved.get("restore_test"),
         )
+        # Backups of another installation that wait for the owner's decision.
+        result["pin_conflicts"] = open_conflicts(saved.get("pin_conflicts"))
         if error:
             result["error"] = error
         return result
@@ -628,13 +639,14 @@ class MongoProtection:
         if (
             not config.get("enabled")
             or status.get("phase") in {"paused", "error"}
-            or wait > CHANNEL_WAIT_SECONDS
+            or wait > CHANNEL_GRACE_SECONDS
         ):
             return True
         tick = time.monotonic()
         if self._late_since is None:
             self._late_since = tick
-        return tick - self._late_since >= CHANNEL_BACKUP_GRACE_SECONDS
+        # Reading a very large drive alone can take longer than that.
+        return tick - self._late_since >= max(CHANNEL_GRACE_SECONDS, 3 * work)
 
     def _replaced_by_channel_backup(self, row) -> bool:
         """The backup channel's cycle may have pinned newer content meanwhile."""
@@ -646,10 +658,6 @@ class MongoProtection:
     def confirmed_revision(self) -> int:
         return self._last_success_revision
 
-    def newest_revision(self) -> int:
-        """Return the revision of the newest confirmed restore point."""
-        return self._last_point(self._channel_state()[1])[0]
-
     def last_restore_point(self) -> float:
         """Return the date of the newest confirmed restore point, or 0."""
         return self._last_point(self._channel_state()[1])[1]
@@ -660,6 +668,13 @@ class MongoProtection:
 
     def drive_id(self):
         return self.backend.db.catalog.find_one({"_id": "catalog"})["drive_id"]
+
+    @property
+    def pins(self) -> ChannelPins | None:
+        journal = getattr(self.replica, "journal", None)
+        if journal is None:
+            return None
+        return ChannelPins(self.backend.db, journal, self.settings.storage_channel)
 
     def _restore_identity(self):
         """Return the ID of the restore that made this drive, if there was one."""
@@ -683,8 +698,9 @@ class MongoProtection:
             try:
                 made = await self._snapshot(store, scheduled)
                 saved, _ = self._last_point(self._channel_state()[1])
-                if not scheduled and saved < required:
-                    # That was an older snapshot which still had to be sent.
+                if self._requested or (not scheduled and saved < required):
+                    # That was an older snapshot which still had to be sent, or it
+                    # could not be pinned above a newer message.
                     made = await self._snapshot(store, scheduled)
             except WorkStopped:
                 raise BackupError(
@@ -714,6 +730,15 @@ class MongoProtection:
             await asyncio.to_thread(self._replaced_by_channel_backup, pending)
             # A restore brings back a row that describes the drive before it.
             or pending.get("restore") != restored
+            # Nothing was stored for hours, so send what the drive is now.
+            or (
+                pending.get("message_id") is None
+                and pending["revision"] < store.revision
+                and not seconds_until(pending.get("retry_at"), time.time())
+                and outdated(
+                    pending["created_at"], self._last_work_seconds, time.time()
+                )
+            )
         ):
             await self._retire(pending, "superseded")
             pending = None
@@ -918,7 +943,12 @@ class MongoProtection:
                 await self._retire(row, "superseded")
                 self._last_error = None
                 return
-            await self._pin(row, row["message_id"])
+            try:
+                await self._pin(row, row["message_id"])
+            except _PinnedAbove:
+                await self._retire(row, "superseded")
+                self._last_error, self._requested = None, True
+                return
             verified_at = datetime.now(UTC).isoformat()
             await self._save(
                 row,
@@ -926,6 +956,8 @@ class MongoProtection:
                 confirmed_at=verified_at,
                 pin_verified_at=verified_at,
             )
+            if self.pins is not None:
+                await _worker(self.pins.clear, row["channel_id"])
         await asyncio.to_thread(self._prune_confirmed_files, previous_files, row["id"])
         await self._prune_history(row["_id"])
         self._last_error, self._requested = None, False
@@ -961,7 +993,12 @@ class MongoProtection:
                     raise
                 # The file is already stored, so any storage bot can pin it.
                 await pin(None)
-        except DatabaseUnavailable, PinConflict, TelegramConnectionError:
+        except (
+            DatabaseUnavailable,
+            PinConflict,
+            TelegramConnectionError,
+            _PinnedAbove,
+        ):
             raise
         except Exception as error:
             if row["status"] == "interrupted":
@@ -988,26 +1025,26 @@ class MongoProtection:
 
     async def _check_current_pin(self, client, row):
         """Never hide a backup that this installation did not make."""
-        channel, message_id = row["channel_id"], row["message_id"]
+        channel = row["channel_id"]
         current = await client.get_pinned_message_id(channel)
-        if current in (None, message_id) or self.replica is None:
+        pins = self.pins
+        if current in (None, row["message_id"]) or pins is None:
             return
-        backups = self.backend.db.backups
+        if not await asyncio.to_thread(
+            pins.made_here, channel, current
+        ) and not await asyncio.to_thread(pins.approved, channel, current):
+            await self._check_foreign_pin(client, row, current)
+        if current > row["message_id"]:
+            # A restore finds the pinned message that was sent last, so pinning
+            # this one would change nothing.
+            raise _PinnedAbove
 
-        def known():
-            assert self.replica is not None
-            return bool(
-                backups.find_one({"channel_id": channel, "message_id": current})
-                or self.replica.journal.owns_publication(channel, current)
-            )
-
-        if await asyncio.to_thread(known):
-            return
-        # The first backup after a restore or an upgrade follows the file that
-        # the drive came from. That file can be newer, or have an older key.
+    async def _check_foreign_pin(self, client, row, current):
+        channel, pins = row["channel_id"], self.pins
+        assert pins is not None
         first = (
             await asyncio.to_thread(
-                backups.find_one,
+                self.backend.db.backups.find_one,
                 {
                     "status": "confirmed",
                     "key_sha256": row["key_sha256"],
@@ -1019,17 +1056,26 @@ class MongoProtection:
         pinned = await self._read_pin(client, channel, current)
         if pinned is None:
             return
-        if pinned["drive_id"] is None and first:
-            return
-        if pinned["drive_id"] == await asyncio.to_thread(self.drive_id) and (
-            first or pinned["revision"] <= row["revision"]
+        drive_id = await asyncio.to_thread(self.drive_id)
+        if await asyncio.to_thread(
+            pins.may_replace,
+            channel,
+            current,
+            pinned,
+            drive_id=drive_id,
+            revision=row["revision"],
+            first=first,
         ):
             return
-        logger.warning("The storage channel has a pinned backup of another drive")
-        raise PinConflict(pin_conflict("storage channel"))
+        logger.warning("The storage channel has a pinned backup of another server")
+        raise PinConflict(
+            await _worker(
+                pins.save_conflict, channel, current, pinned, drive_id=drive_id
+            )
+        )
 
     async def _read_pin(self, client, channel, message_id):
-        """Open a pinned backup and return its drive, revision and file count.
+        """Open a pinned backup and return its drive, revision, files and date.
 
         ``None`` means that it is not a TGDrive backup, and an empty drive that
         this installation cannot open it. Nothing is kept or changed.
@@ -1052,7 +1098,7 @@ class MongoProtection:
         try:
             with path.open("xb") as target:
                 path.chmod(0o600)
-                await self._read_remote(client, message, size, target)
+                digest = await self._read_remote(client, message, size, target)
             try:
                 bundle = await replica._staged_worker(
                     replica._read_bundle,
@@ -1065,6 +1111,8 @@ class MongoProtection:
             except SettingsProblem, ValueError:
                 return {"drive_id": None, "revision": None, "files": None}
             return {
+                "sha256": digest,
+                "created_at": bundle["created_at"],
                 "drive_id": bundle["catalog"]["drive_id"],
                 "revision": bundle["catalog"]["revision"],
                 "files": bundle["file_count"],
@@ -1083,14 +1131,41 @@ class MongoProtection:
             outstanding_bytes=self._remaining_staging_bytes(),
         )
 
+    async def pinned_and_newest(self) -> tuple[int | None, int]:
+        """Return what a restore would find now, and what it should find.
+
+        The second is 0 until this drive has pinned its first own backup.
+        """
+        channel, pins = self.settings.storage_channel, self.pins
+        # Held while a new backup is pinned and saved.
+        async with getattr(self.replica, "main_pin", None) or nullcontext():
+            async with self.pool.lease() as client:
+                current = await client.get_pinned_message_id(channel)
+            newest = await asyncio.to_thread(pins.newest, channel) if pins else 0
+        return current, newest
+
     async def read_current_pin(self):
         """Open the newest pinned backup, or return ``None`` when there is none."""
-        channel = self.settings.storage_channel
+        current, newest = await self.pinned_and_newest()
+        if current is None:
+            return None
         async with self.pool.lease() as client:
-            message_id = await client.get_pinned_message_id(channel)
-            if message_id is None:
-                return None
-            return await self._read_pin(client, channel, message_id)
+            found = await self._read_pin(client, self.settings.storage_channel, current)
+        return found and found | {"message_id": current, "newest": newest}
+
+    async def use_this_drive(self, messages: list[int]) -> None:
+        """Pin a new backup above those of another installation; delete nothing."""
+        pins, replica = self.pins, self.replica
+        if pins is None or replica is None or not await _worker(pins.approve, messages):
+            raise SettingsProblem(
+                "The pinned backups changed in the meantime. Look at them again.",
+                status=409,
+            )
+        self._retry_at = 0.0
+        self.request_backup()
+        status = await asyncio.to_thread(replica.journal.get, "status", {})
+        if (status.get("error") or {}).get("code") == "REPLICA_PIN_CHANGED":
+            await replica.action("retry")
 
     async def _prune_history(self, current):
         """Drop the oldest finished rows; the files in Telegram stay."""

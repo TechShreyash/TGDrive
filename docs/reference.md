@@ -77,7 +77,7 @@ A blank value means:
 | `ADMIN_PASSWORD=` | Allowed only with a hash, set here or saved in MongoDB |
 | `STRING_SESSIONS=` | No Premium accounts |
 | `MAIN_BOT_TOKEN=`, `TELEGRAM_ADMIN_IDS=` | The saved value stays in use, so a blank does not turn the bot off |
-| `SESSION_SECRET=` | Reuses the saved one, or makes one for a new drive (standard Compose files) |
+| `SESSION_SECRET=` | Reuses the saved one, or makes one for an empty database |
 
 TGDrive has no maintenance commands. After the first start, do everything on the website, except
 passwords, deployment settings and restarts.
@@ -105,7 +105,7 @@ as long as one Storage Bot works.
 | --- | --- | --- |
 | `ADMIN_PASSWORD` | Empty, secret | The owner password, at least 12 characters without spaces at the ends; [15 or more](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html) are better, because there is no second factor |
 | `ADMIN_PASSWORD_HASH` | Empty, secret | An Argon2id hash instead. **It wins over `ADMIN_PASSWORD`**, so remove it when you want to set a new password there. Memory 19,456–262,144 KiB, time 2–10, at most 16 lanes. An `ADMIN_PASSWORD` that is set too must still be valid |
-| `SESSION_SECRET` | Made by the standard Compose files, otherwise required, secret | Signs browser sessions and makes the links that you share. At least 32 characters, random, used nowhere else |
+| `SESSION_SECRET` | Made automatically, secret | Signs browser sessions and makes the links that you share. At least 32 characters, random, used nowhere else |
 | `SESSION_TTL_SECONDS` | `86400` (24 hours) | How long a browser stays signed in, at least 300. A stolen session lives as long. There is no separate limit for idle time |
 | `COOKIE_SECURE` | `true` | Sign-in then needs HTTPS. The local Compose file sets `false` for `http://localhost`. [Why plain HTTP does not work elsewhere](operations.md#can-tgdrive-run-over-http) |
 | `DEMO_MODE` | `false` | **Keep it off.** Only for a public showcase of TGDrive: it lets everyone in without a password. [Public demo mode](configuration.md#public-demo-mode) |
@@ -138,7 +138,7 @@ as long as one Storage Bot works.
 | `MONGODB_URI` | Required, secret | `mongodb://` or `mongodb+srv://`, for a replica set. There is no local fallback: without the database, TGDrive does not start |
 | `MONGODB_URI_FILE` | Empty | File with the address, for Docker secrets. Read only while `MONGODB_URI` is empty. TGDrive waits up to 30 seconds for the file. [Set it up](configuration.md#keep-the-mongodb-address-in-a-file) |
 | `MONGODB_DATABASE` | `tgdrive` | 1–63 letters, digits, `_` or `-`. One database for one drive |
-| `MONGODB_BACKUP_SECONDS` | `86400` (1 day) | A backup is made after this time even without changes, at least 60. Changes are backed up earlier: about 10 minutes after they stop, at most once an hour, and less often if a backup takes long. While [channel protection](backup-recovery.md#add-a-backup-channel) works, its backups replace these |
+| `MONGODB_BACKUP_SECONDS` | `86400` (1 day) | A backup is made after this time even without changes, at least 60. Changes are backed up earlier: about 10 minutes after they stop, at most every 15 minutes, and [less often on large drives](backup-recovery.md#how-backups-work). While [channel protection](backup-recovery.md#add-a-backup-channel) works, its backups replace these |
 | `DATA_DIR` | `data` | Generated secrets, Telegram sessions, recovery state and the media cache |
 | `CACHE_DIR` | `cache` | **Not only a cache:** unfinished uploads live here until Telegram has them |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
@@ -146,9 +146,9 @@ as long as one Storage Bot works.
 - `DATA_DIR` and `CACHE_DIR` must be two writable folders on disks that stay. Not the same folder,
   not one inside the other, not `/` or a home folder. In the container they are `/app/data` and
   `/app/cache`, and user `10001:10001` must be able to write there.
-- **A lost `SESSION_SECRET` is not replaced on an existing drive.** Standard Compose files
-  (`TGDRIVE_AUTO_SECRETS=true`) make one for a new drive and save it in
-  `DATA_DIR/deployment-secrets.json` (mode 0600). A drive that exists but has none does not start.
+- **A lost `SESSION_SECRET` is not replaced on an existing drive.** With an empty database, for a new
+  drive or a restore, TGDrive makes one and saves it in `DATA_DIR/deployment-secrets.json` (mode 0600). A
+  drive that exists but has none does not start.
 - TGDrive sets up only an empty database. If it finds old records, settings or recovery state but
   no catalog, it stops and asks, so an empty drive never replaces yours. A restore needs an empty
   database, or the unused drive that a first start made.
@@ -256,7 +256,7 @@ way to scale.
 | `TGDRIVE_PROXY_HOSTS` | Set by the Compose files: `coolify-proxy`, or `@gateway` on a server with its own proxy | Names of the proxies to trust, with commas. Only their private addresses count, looked up every minute. After a DNS error, the last address stays. `@gateway` is the container's own gateway |
 | `FORWARDED_ALLOW_IPS` | `auto`; `127.0.0.1` locally | Fixed list of trusted proxy addresses. **It replaces `TGDRIVE_PROXY_HOSTS`.** Trust only the proxy that TGDrive really sees, or visitors can fake their address |
 | `TGDRIVE_TRUST_CLOUDFLARE` | On | Takes the visitor's address from `CF-Connecting-IP`, only on connections from Cloudflare. `false` turns it off |
-| `TGDRIVE_AUTO_SECRETS` | `true` in Compose | Makes a missing `SESSION_SECRET` for a new drive. Never an `ENCRYPTION_KEY` |
+| `TGDRIVE_AUTO_SECRETS` | `true` | Makes a missing `SESSION_SECRET` for an empty database. Never an `ENCRYPTION_KEY`. `false`: you must set the secret yourself |
 | `TGDRIVE_RESTART_POLICY` | `no` locally, `unless-stopped` on a server | Docker does not restart a container only because it is unhealthy |
 | `TGDRIVE_MEMORY_LIMIT`, `MONGODB_MEMORY_LIMIT` | No limit | For example `2g`. Both programs adapt to it. [Choose a size](hosting.md#choose-a-server-size) |
 | `MONGODB_PASSWORD`, `MONGODB_ROOT_PASSWORD` | Required with `compose.mongodb.yaml` | MongoDB keeps the first values. **If you change them later, TGDrive can't connect.** [MongoDB on the same server](setup-server.md#mongodb-on-the-same-server) |

@@ -216,6 +216,58 @@ def test_settings_backup_status_never_claims_unconfirmed_protection(
     page.screenshot(path=ARTIFACTS / "settings-backup-mobile.png", full_page=False)
 
 
+def test_owner_can_pin_a_new_backup_above_that_of_another_installation(
+    server: Server, desktop: tuple[Any, Any]
+) -> None:
+    _, page = desktop
+    login(page, server.url)
+    conflict = {
+        "channel": "main",
+        "message_id": 77,
+        "created_at": "2026-12-27T09:14:00+00:00",
+        "files": 1234,
+        "readable": True,
+        "same_drive": True,
+    }
+    decided: list[Any] = []
+
+    def status(route: Any) -> None:
+        value = route.fetch().json()
+        value["recovery"]["pin_conflicts"] = [] if decided else [conflict]
+        route.fulfill(json=value)
+
+    def decide(route: Any) -> None:
+        decided.append(route.request.post_data_json)
+        route.fulfill(json={"recovery": None})
+
+    server.control("/backup/protected", method="POST")
+    page.route("**/api/v1/status", status)
+    page.route("**/api/v1/backup/use-this-drive", decide)
+    open_admin(page)
+    page.get_by_role("link", name="Backups", exact=True).click()
+    section = page.get_by_role("region", name="MongoDB catalog", exact=True)
+    notice = section.get_by_role("alert")
+    expect(notice).to_contain_text("a backup of this drive from")
+    expect(notice).to_contain_text("with 1,234 files.")
+    page.screenshot(path=ARTIFACTS / "settings-pin-conflict-desktop.png")
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    choose = section.get_by_role("button", name="Pin My Own Backup", exact=True)
+    choose.scroll_into_view_if_needed()
+    page.screenshot(path=ARTIFACTS / "settings-pin-conflict-mobile.png")
+    choose.click()
+    dialog = page.get_by_role("dialog", name="Pin My Own Backup?")
+    expect(dialog).to_contain_text("Nothing is deleted in Telegram.")
+    page.screenshot(path=ARTIFACTS / "settings-pin-conflict-dialog.png")
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    assert decided == []
+    choose.click()
+    dialog.get_by_role("button", name="Pin a New Backup", exact=True).click()
+    expect(dialog).to_have_count(0)
+    expect(choose).to_have_count(0)
+    assert decided == [{"message_ids": [77]}]
+
+
 @pytest.mark.parametrize(
     "codes,client_label",
     [

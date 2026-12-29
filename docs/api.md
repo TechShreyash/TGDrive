@@ -133,6 +133,7 @@ twice.
 | `GET /api/v1/session` | Public | `{"authenticated": bool}` plus demo permission fields | `no-store` |
 | `GET /api/v1/status` | Owner | Connections, capacity, catalog revision, latest backup, client health, `telegram_issues`, `temporary_data` | `temporary_data: true` means that an update of the container would delete `DATA_DIR`. Does not ask Telegram |
 | `POST /api/v1/backup` | Owner | Requests an immediate backup or retries pending publication | `200` with `saved`: `main_channel: true`, and `backup_channel` as `true`, `false` (paused, waits or failed; it gets the backup later) or `null` (not set up). `202` with `saved: null` if it runs longer than 25 seconds: it is done when `recovery.last_success_at` in the status is newer, or ask again. `409` during recovery; `503` with the reasons if no channel confirmed it |
+| `POST /api/v1/backup/use-this-drive` | Owner | `{"message_ids": [...]}` accepts the pinned backups of another installation that `recovery.pin_conflicts` in the status names. TGDrive then makes a new backup and pins it above them. Deletes nothing | `409` if something else is pinned meanwhile: read the status again |
 | `GET /health/live` | Public | `200` when HTTP answers | For the Docker health check. Stays `200` when Telegram or MongoDB is away |
 | `GET /health/ready` | Public | `200` when MongoDB, drive admission and Telegram are ready | `503` otherwise. **Use this one for monitoring** |
 | `GET /healthz` | Public | `200` when the server can show its pages. Does not check MongoDB or Telegram | `status`: `ok`, `starting` or `recovery`. While `starting`, API routes and `/file` answer `503 STARTING` with `Retry-After` |
@@ -142,7 +143,7 @@ twice.
 **Demo mode** (only for a [public showcase](configuration.md#public-demo-mode), never for your own drive). A script needs `POST /api/demo/session` first; no other route starts a visit. Visitors get:
 
 - `403 DEMO_MODE_READ_ONLY` for writes under `/api/v1/settings`, `/api/v1/replica`,
-  `POST /api/v1/backup`, `POST /api/v1/preloads/clear` and `GET /api/v1/replica/file`
+  `POST /api/v1/backup` and `/use-this-drive` below it, `POST /api/v1/preloads/clear` and `GET /api/v1/replica/file`
 - `403 DEMO_FILES_READ_ONLY` for changes to Demo Files (ID `tgdrive-demo-files`)
 
 They can start a [speed check](#speed-check), but not stop one.

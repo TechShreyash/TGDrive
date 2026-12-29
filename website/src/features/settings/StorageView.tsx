@@ -26,6 +26,7 @@ import { publishStatus } from "../../shared/statusFeed";
 import { usePolledResource } from "../../shared/usePolledResource";
 import ChannelBackup from "../backup/ChannelBackup";
 import { backupChannelNotice } from "./backupNotice";
+import PinConflicts from "./PinConflicts";
 import { transfers, uploadBackupState } from "../transfers/transfers";
 import "./StorageView.css";
 
@@ -335,6 +336,11 @@ export default function StorageView({
                         </p>
                     )}
                 </div>
+                <PinConflicts
+                    conflicts={recovery?.pin_conflicts ?? []}
+                    disabled={demoMode}
+                    onDecided={() => load()}
+                />
                 {independent?.enabled && !confirmedIndependent && (
                     <p role="status" className="backup-card-note">
                         {backupChannelNotice(recovery!)}

@@ -1464,20 +1464,30 @@ class ClientPool:
                     ),
                     identity_retry_at=getattr(slot.client, "identity_retry_at", None),
                     error=str(problem)
-                    if (
-                        problem := connection_problem(
-                            slot.error
-                            or getattr(slot.client, "connection_error", None),
-                            slot.kind,
-                            client_name=slot.name,
-                        )
-                    )
+                    if (problem := self._shown_problem(slot))
                     else None,
                     error_code=problem.code if problem else None,
                     configuration_key=slot.key,
                 )
                 for slot in self._slots
             )
+
+    @staticmethod
+    def _shown_problem(slot: _ClientSlot) -> TelegramConnectionError | None:
+        """Explain why an account is not usable, also while it may not sign in."""
+        error = slot.error or getattr(slot.client, "connection_error", None)
+        left = slot.repair_at - time.time()
+        if isinstance(getattr(slot.error, "seconds", None), int) and left > 0:
+            minutes = math.ceil(left / 60)
+            return TelegramConnectionError(
+                "Telegram lets this account sign in again in about "
+                f"{minutes} minute{'s' if minutes > 1 else ''}, because it signed in "
+                "too often. TGDrive then connects by itself. Do not restart: that "
+                "does not make it faster.",
+                "TELEGRAM_RECONNECTING",
+                client_name=slot.name,
+            )
+        return connection_problem(error, slot.kind, client_name=slot.name)
 
     def refresh_identities(self) -> None:
         """Schedule optional lookups without delaying requests or replacing clients."""

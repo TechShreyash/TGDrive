@@ -7,6 +7,7 @@ import errno
 import time
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -26,6 +27,7 @@ from tgdrive.recovery.schedule import (
     SETTLE_SECONDS,
 )
 from tgdrive.replication.replica import ChannelReplica
+from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.connection_errors import removed_sender
@@ -43,6 +45,7 @@ class Channel:
 
     def __init__(self):
         self.messages: dict[int, tuple[str, bytes]] = {}
+        self.next_id = 100
         self.pin: int | None = None
         self.bots = ["first-bot", "second-bot"]
         self.leases: list[str] = []
@@ -71,7 +74,8 @@ class Channel:
         pass
 
     def store(self, name, content):
-        identity = 100 + len(self.messages)
+        identity = self.next_id
+        self.next_id += 1
         self.messages[identity] = (name, content)
         return identity
 
@@ -100,7 +104,8 @@ class Channel:
         self._step("pin")
         if identity not in self.messages:
             raise RuntimeError("MESSAGE_ID_INVALID")
-        self.pin = identity
+        # Telegram shows the pinned message that was sent last.
+        self.pin = max(identity, self.pin or 0)
         self._step("pinned")
 
     async def get_pinned_message_id(self, _channel):
@@ -179,11 +184,11 @@ async def test_changes_are_saved_ten_minutes_after_they_stop(drive, clock):
     assert not service._due(store)
 
 
-async def test_busy_drive_is_saved_at_most_about_once_an_hour(drive, clock):
+async def test_busy_drive_is_saved_about_every_fifteen_minutes(drive, clock):
     service, store = drive.service, drive.store
     use_clock(service, clock)
     assert await service.snapshot_now(store)
-    started = clock.value = time.time()
+    started = clock.value = float(int(time.time()) + 1)
     saved = []
     for minute in range(180):
         clock.value = started + minute * 60
@@ -193,8 +198,43 @@ async def test_busy_drive_is_saved_at_most_about_once_an_hour(drive, clock):
             row = service._latest_backup | {"revision": store.revision}
             moment = datetime.fromtimestamp(clock.value, UTC).isoformat()
             service._observe_backup(row | {"created_at": moment})
-    assert len(saved) == 2
-    assert saved[1] - saved[0] >= 60
+    assert {after - before for before, after in pairwise(saved)} == {15}
+    assert len(saved) == 11
+
+
+@pytest.mark.parametrize("work,limit", [(1.0, 21), (30.0, 66), (257.0, 100)])
+async def test_a_stuck_backup_channel_adds_only_minutes(drive, clock, work, limit):
+    """Its cycle always seems to run, and the drive changes every minute."""
+    service, store = drive.service, drive.store
+    use_clock(service, clock)
+    started = clock.value = float(int(time.time()) + 1)
+    set_channel_backup(
+        drive.replica,
+        age=0,
+        now=started,
+        phase="syncing",
+        protected_revision=store.revision,
+        work_seconds=work,
+    )
+    longest, saved_at = 0.0, started
+    for minute in range(6 * 60):
+        clock.value = started + minute * 60
+        store.create_folder("/", f"Folder {minute}")
+        longest = max(longest, clock.value - saved_at)
+        if service._due(store):
+            saved_at = clock.value
+            moment = datetime.fromtimestamp(saved_at, UTC).isoformat()
+            row = {
+                "id": str(minute),
+                "status": "confirmed",
+                "created_at": moment,
+                "pin_verified_at": moment,
+                "format": "tgdrive-backup-v2",
+                "revision": store.revision,
+                "work_seconds": work,
+            }
+            service._observe_backup(row, newest=True)
+    assert 0 < longest <= limit * 60
 
 
 async def test_backups_of_a_large_drive_use_a_small_part_of_the_processor(
@@ -210,7 +250,7 @@ async def test_backups_of_a_large_drive_use_a_small_part_of_the_processor(
 
     monkeypatch.setattr(mongo_backup, "timed", timed)
     assert await service.snapshot_now(store)
-    started = clock.value = time.time()
+    started = clock.value = float(int(time.time()) + 1)
     for restarted in (False, True):
         clock.value = started
         if restarted:
@@ -285,7 +325,7 @@ async def test_main_channel_is_saved_while_the_backup_channel_cannot(
     )
     if phase in {"protected", "syncing"}:
         assert not service._due(store), "It gets some time to do it itself"
-        clock.value += mongo_backup.CHANNEL_BACKUP_GRACE_SECONDS
+        clock.value += mongo_backup.CHANNEL_GRACE_SECONDS
     assert service._due(store)
     assert await service.snapshot_now(store, scheduled=True)
     # Turning the channel off needs no restart and no wait of up to a day.
@@ -323,7 +363,7 @@ async def test_long_wait_of_the_backup_channel_does_not_delay_the_main_channel(
     monkeypatch.setattr(mongo_backup, "FIRST_LOOK_SECONDS", 0)
     if wait == 60:
         assert not service._due(store), "It can soon do it itself"
-        clock.value += mongo_backup.CHANNEL_BACKUP_GRACE_SECONDS
+        clock.value += mongo_backup.CHANNEL_GRACE_SECONDS
         assert service._due(store)
         return
     task = asyncio.create_task(service._loop(store))
@@ -526,13 +566,14 @@ async def test_backup_that_was_sent_late_does_not_look_new(drive, channel, clock
     """Telegram was away for three days, and the drive changed meanwhile."""
     service, store = drive.service, drive.store
     use_clock(service, clock)
-    channel.failing = True
-    with pytest.raises(OSError):
+    # It is stored, but not pinned.
+    channel.stop_at = "pin"
+    with pytest.raises(Killed):
         await service.snapshot_now(store, scheduled=True)
     three_days_ago = (datetime.now(UTC) - timedelta(days=3)).isoformat()
     drive.backend.db.backups.update_one({}, {"$set": {"created_at": three_days_ago}})
     store.create_folder("/", "Made during the outage")
-    channel.failing = False
+    channel.stop_at = None
     assert await service.snapshot_now(store, scheduled=True)
     summary = service.protection_status(store)["summary"]
     assert summary["restore_point_at"][:19] == three_days_ago[:19]
@@ -542,9 +583,42 @@ async def test_backup_that_was_sent_late_does_not_look_new(drive, channel, clock
     assert not service.protection_status(store)["summary"]["needs_attention"]
 
 
+@pytest.mark.parametrize("hours", [0, 3])
+async def test_backup_that_was_never_sent_is_made_again_after_an_outage(
+    drive, channel, clock, hours
+):
+    service, store = drive.service, drive.store
+    use_clock(service, clock)
+    channel.failing = True
+    with pytest.raises(OSError):
+        await service.snapshot_now(store, scheduled=True)
+    before = store.revision
+    store.create_folder("/", "Made during the outage")
+    channel.failing = False
+    clock.value = time.time() + hours * 60 * 60
+    assert await service.snapshot_now(store, scheduled=True)
+    assert len(channel.messages) == 1
+    assert service.confirmed_revision() == (store.revision if hours else before)
+
+
+async def test_backup_below_a_later_pin_is_made_again(drive, channel):
+    """Pinning a message that was sent earlier does not make a restore find it."""
+    service, store = drive.service, drive.store
+    channel.stop_at = "pin"
+    with pytest.raises(Killed):
+        await service.snapshot_now(store)
+    channel.stop_at = None
+    [hidden] = channel.messages
+    channel.pin = channel.store("holiday.jpg", b"pinned by hand")
+    assert await service.snapshot_now(store)
+    assert channel.pin == max(channel.messages) > hidden
+    assert service.confirmed_revision() == store.revision
+    assert service.protection_status(store)["backup_error"] is None
+
+
 @pytest.mark.parametrize("channel_waits", [False, True])
 async def test_wait_saved_by_a_wrong_clock_does_not_stop_backups(
-    drive, channel, clock, channel_waits
+    drive, channel, clock, monkeypatch, channel_waits
 ):
     """The clock was a year ahead when Telegram asked for a pause."""
     service, store = drive.service, drive.store
@@ -555,6 +629,7 @@ async def test_wait_saved_by_a_wrong_clock_does_not_stop_backups(
             drive.replica, age=DAY, now=clock.value, phase="waiting", error=error
         )
         assert drive.replica._due()
+        monkeypatch.setattr(drive.replica, "start", lambda: None)
         await drive.replica.action("retry")
         assert drive.replica.status()["phase"] == "idle"
         await drive.replica.close()
@@ -599,14 +674,28 @@ async def test_second_installation_cannot_hide_the_newest_backup(
         assert channel.pin == newest
         assert old.service.protection_status(old.store)["summary"]["needs_attention"]
         assert not list((tmp_path / "two" / "data").glob(".pinned-*"))
-        # The owner decides in Telegram; nothing has to be restarted.
-        channel.pin = None
-        assert await old.service.snapshot_now(old.store)
+        [conflict] = old.service.protection_status(old.store)["pin_conflicts"]
+        assert conflict["message_id"] == newest and conflict["same_drive"]
+        assert conflict["files"] == 0 and conflict["created_at"]
+        with pytest.raises(SettingsProblem, match="changed in the meantime"):
+            await old.service.use_this_drive([newest - 1])
+        # The owner decides in TGDrive. Nothing is deleted, and nothing restarts.
+        kept = set(channel.messages)
+        await old.service.use_this_drive([newest])
+        assert old.service._due(old.store)
+        assert await old.service.snapshot_now(old.store, scheduled=True)
+        assert channel.pin > newest and kept <= set(channel.messages)
+        status = old.service.protection_status(old.store)
+        assert not status["pin_conflicts"]
+        assert not status["summary"]["unprotected_changes"], "Not an outdated one"
+        taken = channel.pin
     finally:
         old.store.close()
-    # The real drive is newer, so it takes its pin back by itself.
-    assert await service.snapshot_now(store)
-    assert channel.messages[channel.pin]
+    # The other server is told, although it is newer. They never take turns.
+    store.create_folder("/", "Later")
+    with pytest.raises(BackupError, match="second installation"):
+        await service.snapshot_now(store)
+    assert channel.pin == taken
 
 
 @pytest.mark.parametrize("pinned", ["picture", "older backup", "newer backup"])

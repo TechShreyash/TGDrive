@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from tests.support.app_fixtures import FakeRuntime, login, make_settings
 from tests.support.mongo_fixtures import new_store, register_test_backend
 from tgdrive.recovery.backup import RecoveryConflict
+from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.transfers.manager import BackupPending
 from tgdrive.web import api_v1_system
 from tgdrive.web.app import create_app
@@ -45,6 +46,11 @@ class Backup:
         self.confirmed = revision
         return revision
 
+    async def use_this_drive(self, message_ids):
+        if message_ids != [77]:
+            raise SettingsProblem("They changed in the meantime.", status=409)
+        self.calls.append(message_ids)
+
     async def snapshot_now(self, store):
         return await self.ensure_revision(store, store.revision)
 
@@ -78,6 +84,19 @@ def test_backup_actions_require_owner_and_same_origin(owner):
     )
     assert response.status_code == 403
     assert runtime.backup.calls == []
+
+
+def test_owner_decides_about_the_backup_of_another_installation(owner):
+    client, _, runtime, _ = owner
+    url = "/api/v1/backup/use-this-drive"
+    assert client.post(url, json={"message_ids": [77]}).status_code == 401
+    login(client)
+    assert client.post(url, json={"message_ids": []}).status_code == 422
+    assert client.post(url, json={"message_ids": [76]}).status_code == 409
+    assert runtime.backup.calls == []
+    response = client.post(url, json={"message_ids": [77]})
+    assert response.status_code == 200 and "recovery" in response.json()
+    assert runtime.backup.calls == [[77]]
 
 
 def test_manual_backup_confirms_current_revision_without_querying_status_history(owner):

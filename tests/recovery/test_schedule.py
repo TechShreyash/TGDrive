@@ -1,13 +1,15 @@
-"""Backups follow changes after they settle, and at most about once an hour."""
+"""Backups follow changes after they settle, and at most every 15 minutes."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from itertools import pairwise
 
 from tgdrive.recovery.schedule import (
     MINIMUM_INTERVAL_SECONDS,
     SETTLE_SECONDS,
     ChangeSchedule,
+    interval_after,
     timestamp,
 )
 
@@ -28,7 +30,7 @@ def test_backup_waits_until_changes_settle():
     drive = Drive()
     assert not drive.due(1, 1)
     assert not drive.due(2, 1)
-    drive.now += SETTLE_SECONDS - 1
+    drive.now += 60
     assert not drive.due(3, 1), "A new change starts the wait again"
     drive.now += SETTLE_SECONDS - 1
     assert not drive.due(3, 1)
@@ -47,7 +49,13 @@ def test_changes_from_before_a_start_do_not_settle_again():
     assert not drive.due(3, 1), "A new change settles as usual"
 
 
-def test_steady_changes_are_saved_about_once_an_hour():
+def test_time_between_backups_follows_the_size_of_the_drive():
+    """``work`` is the processor time of the last backup, in seconds."""
+    minutes = {work: interval_after(work) / 60 for work in (0, 7.5, 15, 30, 180, 257)}
+    assert minutes == {0: 15, 7.5: 15, 15: 30, 30: 60, 180: 60, 257: 257 / 3}
+
+
+def test_steady_changes_are_saved_about_every_fifteen_minutes():
     drive = Drive()
     saved, backups = 0, []
     assert not drive.due(0, 0)
@@ -56,8 +64,8 @@ def test_steady_changes_are_saved_about_once_an_hour():
         if drive.due(revision, saved):
             saved, drive.last_backup = revision, drive.now
             backups.append(drive.now)
-    assert len(backups) == 2
-    assert backups[1] - backups[0] >= MINIMUM_INTERVAL_SECONDS
+    pauses = {after - before for before, after in pairwise(backups)}
+    assert pauses == {MINIMUM_INTERVAL_SECONDS} and len(backups) == 11
 
 
 def test_recent_backup_delays_the_next_one_but_a_clock_set_back_does_not():

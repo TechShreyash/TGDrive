@@ -139,6 +139,10 @@ large drive this check goes on in the background.
 If the server stops during a restore, start it again: either nothing has changed, or the
 restore finishes by itself.
 
+**"Telegram requested a pause":** after several sign-ins in a short time, such as repeated restores, Telegram
+makes a bot wait, sometimes 20 minutes or more. The page shows when TGDrive tries again. Wait: a restart
+does not make it faster.
+
 **TGDrive shows an empty drive instead of the recovery page?** It found no pinned backup. Do
 not upload anything. [Use your downloaded file](#use-a-downloaded-backup). Without one, look in the
 channel for the newest file that ends in `.tgdb`, download it and use that.
@@ -160,7 +164,7 @@ channel for the newest file that ends in `.tgdb`, download it and use that.
 
 | Code | What to do |
 | --- | --- |
-| `BACKUP_KEY_MISMATCH` | This is not the key of this backup, or the file is damaged |
+| `BACKUP_KEY_MISMATCH` | This is not the key of this backup, or the file is damaged. TGDrive can't tell which. Check the key, then try another copy of the file |
 | `RECOVERY_FILE_NEWER` | A newer TGDrive made the file. Update first |
 | `RECOVERY_FILE_INVALID` | The file is damaged, or your TGDrive is too old for it. Update, then try another backup |
 | `LEGACY_BACKUP_REQUIRES_UPGRADE` | The file is from v2.0 to v2.2. [Enter its own key](#upgrade-or-restore-an-older-drive) |
@@ -232,9 +236,10 @@ channel**. Wait for **Backup confirmed**. Nothing is deleted in Telegram.
 
 ## How backups work
 
-TGDrive makes a backup about 10 minutes after your last change, at most about once an hour, and at
-least once a day. In Telegram, the newest one is the pinned message of the channel. If you lose the
-database, you also lose the changes since the last backup.
+TGDrive makes a backup about 10 minutes after your last change, or about every 15 minutes while you
+change things all the time, and at least once a day. In Telegram, the newest one is the pinned message of
+the channel. If you lose the database, you also lose the changes since the last backup. Stopping TGDrive
+makes no backup: your changes wait in the database, and the next start saves them after five minutes.
 
 What **Backups** tells you:
 
@@ -256,20 +261,21 @@ are gone from Telegram. **Backups** tells you if something is wrong.
 <details>
 <summary>What is not in a backup, and other details</summary>
 
-- **Not included:** the files, unfinished uploads, browser sign-ins and
-  [WebDAV](guides/webdav.md) app passwords.
-- **Large drives** are backed up less often, so that backups use at most about 5 % of one
-  processor core. After a start, TGDrive waits five minutes.
+- **Not included:** the files, unfinished uploads, browser sign-ins, Premium accounts,
+  [WebDAV](guides/webdav.md) app passwords and the traffic totals, which start again at zero.
+- **Large drives** are backed up less often, because each backup reads the whole list of files: up to
+  about 30,000 files every 15 minutes, from about 120,000 files once an hour, and a million files about every
+  hour and a half. A slow server takes longer.
   [Change the daily backup](reference.md#persistence-and-initialization)
 - **Main and backup channel** do not wait for each other. If the backup channel is paused or
-  has a problem, the main channel still gets its backup, up to an hour later than usual.
+  has a problem, the main channel still gets its backup, about five minutes later than usual.
   **Backups** warns you if the backup channel stays behind for two days.
-- **You deleted or unpinned a backup in Telegram:** the weekly test finds it, and TGDrive makes and
+- **You deleted or unpinned a backup in Telegram:** TGDrive looks once an hour, and then makes and
   pins a new one. **Back Up Now** does this at once.
-- **"A second installation may be using this channel":** TGDrive found a pinned backup that is
-  newer or belongs to another drive, and does not replace it. Stop the other installation. If
-  this one is right, unpin that message in Telegram and choose **Back Up Now**. If you have a
-  backup channel, choose **Retry** instead.
+- **"A second installation may be using this channel":** somebody else's TGDrive, or your old server,
+  pinned a backup there. A restore would find that one, so TGDrive stops and asks you. Stop the server that
+  you no longer need. On the right one, open **Backups**, compare the date and the number of files, and
+  choose **Pin My Own Backup**. Nothing is deleted in Telegram.
 
 </details>
 

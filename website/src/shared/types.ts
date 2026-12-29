@@ -244,7 +244,17 @@ export interface PublicConfig {
     max_file_size: number;
     timezone?: string;
 }
+/** A pinned backup that this installation did not make. */
+export interface PinConflict {
+    channel: "main" | "backup";
+    message_id: number;
+    created_at: string | null;
+    files: number | null;
+    readable: boolean;
+    same_drive: boolean;
+}
 export interface DriveProtection {
+    pin_conflicts?: PinConflict[];
     standalone_backup?: {
         last_trigger: "manual" | "scheduled" | null;
         next_eligible_at: number | null;

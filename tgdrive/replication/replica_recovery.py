@@ -18,9 +18,9 @@ from itertools import batched
 
 from pydantic import SecretStr
 
-from tgdrive.recovery.backup import pin_conflict
 from tgdrive.recovery.missing_files import MissingFiles, lost_documents
 from tgdrive.recovery.schedule import seconds_until
+from tgdrive.recovery.stopping import file_sha256
 from tgdrive.replication.replica_activation import (
     apply_activation,
     has_manifest,
@@ -74,6 +74,11 @@ def _check_summary(missing) -> str:
             "other checked file is safe."
         )
     return summary
+
+
+def _checksum(path) -> str:
+    with path.open("rb") as source:
+        return file_sha256(source)
 
 
 class ReplicaRecovery:
@@ -268,54 +273,42 @@ class ReplicaRecovery:
                 path,
                 outstanding_bytes=replica._remaining_staging_bytes(),
             )
-            return await replica._staged_worker(
+            bundle = await replica._staged_worker(
                 replica._read_bundle,
                 path,
                 replica.key(),
                 outstanding_bytes=replica._remaining_staging_bytes(),
             )
+            return bundle | {"sha256": await replica._run_worker(_checksum, path)}
         finally:
             path.unlink(missing_ok=True)
 
     async def check_replaced_pin(self, transport, channel, catalog) -> None:
-        """Never hide a backup that this installation did not make.
-
-        The first backup after a restore or an upgrade follows the file that the
-        drive came from, which can be newer or have an older key.
-        """
+        """Never hide a backup that this installation did not make."""
         from tgdrive.recovery.staged_snapshot import RecoveryResourceLimit
         from tgdrive.replication.replica_transport import ReplicaTransportError
 
         replica = self._replica
+        worker = replica._run_worker
         current = await transport.pinned_message(channel)
         if current is None:
             return
-
-        main = channel == replica.settings.storage_channel
-        point = await replica._run_worker(replica.journal.get, "restore_point") or {}
-
-        def known():
-            if (channel, current) in {
-                (point.get("source_channel"), point.get("source_message_id")),
-                (point.get("backup_channel"), point.get("backup_message_id")),
-            }:
-                return True
-            own = {"channel_id": channel, "message_id": current}
-            backups = replica.runtime.mongo.db.backups
-            return replica.journal.owns_publication(channel, current) or (
-                main and backups.find_one(own) is not None
-            )
-
-        if await replica._run_worker(known):
+        pins = replica.pins
+        if await worker(pins.made_here, channel, current) or await worker(
+            pins.approved, channel, current
+        ):
             return
-        first = not point
-        bundle = None
+        first = not await worker(replica.journal.get, "restore_point")
+        bundle, pinned = None, {"drive_id": None}
         try:
             bundle = await self._open_pin(transport, channel, current)
-            pinned = bundle["catalog"]
-            allowed = pinned["drive_id"] == catalog["drive_id"] and (
-                first or pinned["revision"] <= catalog["revision"]
-            )
+            pinned = {
+                "drive_id": bundle["catalog"]["drive_id"],
+                "revision": bundle["catalog"]["revision"],
+                "files": bundle["file_count"],
+                "created_at": bundle["created_at"],
+                "sha256": bundle["sha256"],
+            }
         except ReplicaTransportError as error:
             if error.code in _NOT_A_BACKUP:
                 return
@@ -323,12 +316,23 @@ class ReplicaRecovery:
         except RecoveryResourceLimit:
             raise
         except SettingsProblem, ValueError:
-            allowed = first
+            pass
         finally:
-            await replica._run_worker(replica._discard_staged, bundle)
-        if not allowed:
+            await worker(replica._discard_staged, bundle)
+        drive_id = catalog["drive_id"]
+        if not await worker(
+            pins.may_replace,
+            channel,
+            current,
+            pinned,
+            drive_id=drive_id,
+            revision=catalog["revision"],
+            first=first,
+        ):
             raise SettingsProblem(
-                pin_conflict("storage channel" if main else "backup channel"),
+                await worker(
+                    pins.save_conflict, channel, current, pinned, drive_id=drive_id
+                ),
                 code="REPLICA_PIN_CHANGED",
                 status=409,
             )

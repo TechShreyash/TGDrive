@@ -20,6 +20,9 @@ from pymongo import ReplaceOne, UpdateOne
 from tgdrive.storage.capacity import measure_capacity, require_headroom
 from tgdrive.storage.portable_catalog import PortableCatalog
 
+# Each backup adds one row for each channel.
+PUBLICATIONS_KEPT = 200
+
 
 class PrivateRecoveryFileTooLarge(ValueError):
     """A preserved legacy record exceeds bounded in-memory compatibility reads."""
@@ -642,6 +645,25 @@ class ReplicaJournal:
             for start in range(0, len(rows), 1000):
                 self.backend.write(
                     self.backend.db.replica_copies, method, rows[start : start + 1000]
+                )
+
+    def has_intent(self, key) -> bool:
+        return self.backend.db.replica_copies.find_one({"_id": key}) is not None
+
+    def forget_old_publications(self, channel):
+        """Keep only the newest rows; the files in Telegram stay."""
+        rows = [
+            (row["message_id"], row["_id"])
+            for row in self.copies(f"bundle:{channel}:")
+            if row["message_id"]
+        ]
+        old = [key for _, key in sorted(rows, reverse=True)[PUBLICATIONS_KEPT:]]
+        if old:
+            with self.lock:
+                self.backend.write(
+                    self.backend.db.replica_copies,
+                    "delete_many",
+                    {"_id": {"$in": old}},
                 )
 
     def owns_publication(self, channel, message_id):

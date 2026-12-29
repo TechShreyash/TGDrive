@@ -35,7 +35,7 @@ memory of your server:
 
 You don't know? Type `free -h` on the server and look at **total**. Atlas has one more advantage: if your
 server breaks, the names and folders are complete. With MongoDB on the same server, they come back from the
-automatic backup in Telegram, which can miss about the last hour.
+automatic backup in Telegram, which can miss about the last 15 minutes.
 
 ### MongoDB on the same server
 
@@ -46,8 +46,9 @@ the internet.
   such as Atlas, keep using that one, or
   [move its data](backup-recovery.md#restore-after-losing-mongodb).
 - **Does the server break? Then your drive comes back from Telegram.** TGDrive saves a copy of this database
-  there by itself: about 10 minutes after a change, but at most about once an hour. So the list can miss what
-  you did in the last hour. For [the way back](backup-recovery.md#restore-after-losing-mongodb) you need your
+  there by itself: about 10 minutes after your last change, or about every 15 minutes while you change things
+  all the time. Very large drives are [saved less often](backup-recovery.md#how-backups-work). What you did
+  after the last copy is lost. For [the way back](backup-recovery.md#restore-after-losing-mongodb) you need your
   `ENCRYPTION_KEY`: [keep it and `.env` outside the server](backup-recovery.md#what-to-save-outside-your-server).
 - **`docker compose down -v` deletes this database.** Use `docker compose stop` to stop TGDrive.
 - **Never change its two passwords on this server.** MongoDB keeps the ones from its first start.
@@ -393,7 +394,6 @@ because they start empty.
 | **Resource limits → Memory** | Empty, or a limit such as `2g` | Nothing: TGDrive adapts to the server or the limit |
 | **Custom Docker options** | `--init --pids-limit 2048 --oom-score-adj 500 --cap-drop ALL --security-opt no-new-privileges:true` | Less protection |
 | Variable | `TGDRIVE_PROXY_HOSTS=coolify-proxy` | All visitors share one login limit |
-| Variable | `TGDRIVE_AUTO_SECRETS=true` | You must set `SESSION_SECRET` yourself |
 
 ## Only if something is different
 

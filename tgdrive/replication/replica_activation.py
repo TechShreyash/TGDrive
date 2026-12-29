@@ -167,10 +167,16 @@ def _sync(directory):
 
 
 def _document(credentials, revision):
+    original = ManagedDocument.model_validate(credentials["managed_document"])
+    labels = {
+        row.credential.get_secret_value(): row.label
+        for row in original.clients
+        if row.kind == "bot"
+    }
     clients = [
         ManagedClient(
             id=credential_id("bot", token),
-            label=f"Storage bot {index}",
+            label=labels.get(token, f"Storage bot {index}"),
             kind="bot",
             credential=SecretStr(token),
         )
@@ -178,7 +184,6 @@ def _document(credentials, revision):
     ]
     # A restored channel has different access requirements. Old credentials are
     # retained for owner review, but no old bot/Premium session is auto-enabled.
-    original = ManagedDocument.model_validate(credentials["managed_document"])
     identifiers = {row.id for row in clients}
     active = {row.credential.get_secret_value() for row in clients}
     for row in original.clients:

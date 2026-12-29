@@ -2,7 +2,8 @@
 
 One small request a minute looks for files whose stored parts are gone. Once a
 week the pinned backup is downloaded, decrypted and staged like in a restore,
-without changing anything. Between two rounds nothing is sent at all.
+without changing anything. Between two rounds only one request an hour is sent,
+which asks what is pinned.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ PAUSE_SECONDS = 60
 # A restore of a large drive finishes before every file was checked.
 PAUSE_AFTER_RESTORE_SECONDS = 5
 ROUND_SECONDS = 7 * 24 * 60 * 60
+PIN_CHECK_SECONDS = 60 * 60
 RETRY_FAILED_TEST_SECONDS = 24 * 60 * 60
 LONGEST_PAUSE_SECONDS = 60 * 60
 FILES_PER_STEP = 100
@@ -47,6 +49,7 @@ class StorageCheck:
         self._protection = protection
         self._progress: dict[str, Any] | None = None
         self._unsaved_steps = 0
+        self._pin_check_at = 0.0
 
     @property
     def _journal(self):
@@ -77,7 +80,7 @@ class StorageCheck:
         replica = self._protection.replica
         if replica is None or await asyncio.to_thread(lambda: replica.blocked):
             return LONGEST_PAUSE_SECONDS
-        if await asyncio.to_thread(self._test_due):
+        if await asyncio.to_thread(self._test_due) or await self._pin_is_lost():
             await self._test_backup()
             return PAUSE_SECONDS
         saved = await asyncio.to_thread(
@@ -198,21 +201,37 @@ class StorageCheck:
             test["checked_at"], RETRY_FAILED_TEST_SECONDS
         )
 
+    async def _pin_is_lost(self) -> bool:
+        """Look every hour whether a restore would find the newest backup."""
+        if time.monotonic() < self._pin_check_at:
+            return False
+        test = await asyncio.to_thread(self._journal.get, "restore_test") or {}
+        if not test.get("ok"):
+            return False  # A failed test is repeated on its own.
+        current, newest = await self._protection.pinned_and_newest()
+        lost = bool(newest) and current != newest
+        self._pin_check_at = time.monotonic() + PIN_CHECK_SECONDS
+        return lost
+
     async def _test_backup(self):
         """Open the pinned backup the way a restore does, then discard it."""
-        expected = await asyncio.to_thread(self._protection.newest_revision)
         found = await self._protection.read_current_pin()
         drive_id = await asyncio.to_thread(self._protection.drive_id)
         problem = None
         if found is None:
             problem = "No TGDrive backup is pinned in the storage channel."
         elif found["drive_id"] is None:
-            problem = "The pinned backup cannot be opened with this ENCRYPTION_KEY."
+            problem = (
+                "The pinned backup cannot be opened. It is damaged, or was made with "
+                "another ENCRYPTION_KEY."
+            )
         elif found["drive_id"] != drive_id:
             problem = "The pinned backup belongs to another drive."
-        elif found["revision"] < expected:
+        elif found["message_id"] < found["newest"]:
             # Unpinning or deleting the newest message shows the one before it.
             problem = "An older backup is pinned instead of the newest one."
+        elif 0 < found["newest"] < found["message_id"]:
+            problem = "The pinned backup was made by another installation."
         await self._save(
             {
                 "restore_test": {

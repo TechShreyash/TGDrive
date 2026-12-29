@@ -16,6 +16,7 @@ from bson import Binary, Int64
 from pydantic import SecretStr
 
 from tests.support.mongo_fixtures import FakeMongoBackend, new_store
+from tgdrive.replication import replica_state
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_settings import POLICIES
 from tgdrive.replication.replica_state import (
@@ -117,6 +118,26 @@ def test_journal_retains_exact_intent_and_confirmation_across_restarts(tmp_path)
         journal.intent("drive:source:target:part", 124)
     assert journal.intent("drive:source:different-target:part", 123)[0] != identity
     assert not list(tmp_path.glob("*.sqlite3"))
+
+
+def test_only_the_newest_own_backups_are_remembered(tmp_path, monkeypatch):
+    monkeypatch.setattr(replica_state, "PUBLICATIONS_KEPT", 2)
+    journal = journal_for(tmp_path, FakeMongoBackend())
+    kept = {"bundle:7:waiting": None, "bundle:8:other": 1, "part:7:file": 2}
+    for key, message in {"bundle:7:c": 9, "bundle:7:a": 11, "bundle:7:b": 10}.items():
+        journal.intent(key, 1)
+        journal.confirm(key, message)
+    for key, message in kept.items():
+        journal.intent(key, 1)
+        if message:
+            journal.confirm(key, message)
+    journal.forget_old_publications(7)
+    assert [journal.owns_publication(7, message) for message in (9, 10, 11)] == [
+        False,
+        True,
+        True,
+    ]
+    assert all(journal.intent(key, 1)[1] == kept[key] for key in kept)
 
 
 def test_large_journal_values_are_chunked_and_round_trip(tmp_path):

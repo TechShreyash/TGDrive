@@ -36,8 +36,9 @@ Delete files only in TGDrive. [Rules for the channel](setup.md#2-prepare-telegra
 `docker compose stop`.
 
 If it happened, or the computer broke: TGDrive keeps an automatic backup of the names and folders in your
-Telegram channel, so [your drive comes back](backup-recovery.md#restore-after-losing-mongodb). You need your
-`ENCRYPTION_KEY` for it, so keep that somewhere else.
+Telegram channel, so [your drive comes back](backup-recovery.md#restore-after-losing-mongodb). It can miss
+the last 15 minutes, on very large drives more. You need your `ENCRYPTION_KEY` for it, so keep that somewhere
+else.
 
 ### You cannot run a test copy of your drive
 

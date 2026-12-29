@@ -433,7 +433,7 @@ async def test_wrong_key_or_foreign_channel_does_not_replace_live_metadata(tmp_p
     try:
         before = store.export()
         await replica._sync(config)
-        with pytest.raises(SettingsProblem, match="nothing was changed") as error:
+        with pytest.raises(SettingsProblem, match="or its file is damaged") as error:
             await replica.inspect_recovery(BACKUP, TOKEN, "c2" * 32)
         assert error.value.code == "BACKUP_KEY_MISMATCH"
         assert error.value.status == 409

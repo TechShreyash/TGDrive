@@ -135,14 +135,18 @@ def test_sizes_saved_on_another_server_do_not_come_back(tmp_path, monkeypatch):
     assert settings.max_concurrent_transfers == 7
 
 
+@pytest.mark.parametrize("auto_secrets", ["true", None])
 def test_new_container_can_generate_keys_before_explicit_initialization(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, auto_secrets
 ):
+    """A lost database also needs this: only the old one knew the secret."""
     from tgdrive.storage import mongo
 
     monkeypatch.delenv("BOT_TOKENS", raising=False)
+    monkeypatch.delenv("TGDRIVE_AUTO_SECRETS", raising=False)
+    if auto_secrets:
+        monkeypatch.setenv("TGDRIVE_AUTO_SECRETS", auto_secrets)
     for key, value in {
-        "TGDRIVE_AUTO_SECRETS": "true",
         "MONGODB_URI": "mongodb://synthetic.invalid",
         "ENCRYPTION_KEY": "e" * 64,
         "DATA_DIR": str(tmp_path),

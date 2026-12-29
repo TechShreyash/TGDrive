@@ -78,8 +78,8 @@
 - **Encryption.** New uploads are encrypted before they reach Telegram. Keep your
   `ENCRYPTION_KEY`: without it, nobody can open them.
   [What is encrypted](reference.md#stored-file-encryption)
-- **Backups follow your changes,** about 10 minutes after the last change and at most
-  about once an hour. [Backups](backup-recovery.md#how-backups-work)
+- **Backups follow your changes,** about 10 minutes after the last change, or every 15 minutes
+  while you work. [Backups](backup-recovery.md#how-backups-work)
 - **Easier recovery.** With an empty database, TGDrive finds the backup in your channel and
   offers **Restore drive**.
   [Restore](backup-recovery.md#restore-after-losing-mongodb)

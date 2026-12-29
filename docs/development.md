@@ -60,8 +60,7 @@ open to everyone.
 > Use a test drive with its own database, channel and bot. Two programs can't open one drive, so stop
 > the other TGDrive first. Don't add `--reload`: each saved file would interrupt uploads.
 
-With a private `.env`. For a new drive, put `TGDRIVE_AUTO_SECRETS=true` in front, or set
-`SESSION_SECRET`:
+With a private `.env`:
 
 ```bash
 COOKIE_SECURE=false uv run --frozen python -m uvicorn tgdrive.web.app:create_app --factory \

@@ -72,6 +72,7 @@ MANAGEMENT_REQUESTS = [
         },
     ),
     ("POST", "/api/v1/backup", {}),
+    ("POST", "/api/v1/backup/use-this-drive", {"message_ids": [77]}),
     ("GET", "/api/v1/replica/file", None),
 ]
 

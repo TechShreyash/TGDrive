@@ -1132,6 +1132,17 @@ def test_second_restore_still_replaces_the_channel_in_the_environment(settings):
     ).exists()
 
 
+def test_restore_keeps_the_names_of_the_bots(settings):
+    credentials = saved_credentials(settings)
+    credentials["bot_tokens"] = [NEW_BOT, OLD_BOT]
+    document = replica_activation._document(credentials, 8)
+    assert [(row.label, row.enabled) for row in document.clients] == [
+        ("Storage bot 1", True),
+        ("Former bot", True),
+        ("Former Backup Bot", False),
+    ]
+
+
 def test_mongo_pending_activation_never_uses_local_sqlite(settings, monkeypatch):
     settings, _backend, source = mongo_settings(settings, monkeypatch)
     local = settings.resolved_data_dir / "drive.sqlite3"

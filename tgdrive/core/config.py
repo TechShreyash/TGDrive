@@ -112,7 +112,7 @@ _MISSING_SETTINGS = {
     "ENCRYPTION_KEY": "Use the original key of an existing drive. For a new drive, "
     "generate one with: openssl rand -hex 32",
     "SESSION_SECRET": "Use the saved one, or generate one with: openssl rand -hex 32. "  # nosec B105 - a hint
-    "TGDRIVE_AUTO_SECRETS=true lets TGDrive do that for a new drive",
+    "Without TGDRIVE_AUTO_SECRETS=false, TGDrive does that for an empty database",
 }
 
 
@@ -415,7 +415,7 @@ class Settings(BaseSettings):
                 for key, value in saved.items()
                 if _should_restore_setting(key, base)
             }
-            if os.environ.get("TGDRIVE_AUTO_SECRETS") == "true":
+            if os.environ.get("TGDRIVE_AUTO_SECRETS", "true") == "true":
                 from tgdrive.core.deployment import SECRET_FIELDS, installation_secrets
 
                 known = {}

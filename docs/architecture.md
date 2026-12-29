@@ -756,13 +756,22 @@ key is made from `ENCRYPTION_KEY`, so there is no second secret to keep. It has 
 and no Premium sign-ins. [How to restore](backup-recovery.md) · [Security](reference.md#security-and-privacy)
 
 - **The pinned message of the channel is how a restore finds the backup.** TGDrive saves the message ID before it
-  pins, and calls the backup confirmed only after it has read the pin again. It never replaces a pin with an older
-  backup, or a pin that is newer or belongs to another drive.
+  pins, and calls the backup confirmed only after it has read the pin again. Once an hour it looks at the pins of
+  both channels, and makes a new backup if one is gone.
+- **Telegram shows the pinned message that was sent last,** not the one that was pinned last. So a backup that
+  is older than the current pin is never pinned later: TGDrive sends a new one.
+- **A pin that this installation did not set stays, and the owner decides.** `recovery/channel_pins.py` knows the
+  own ones by message ID or checksum. Another backup of the same drive may be replaced if it was sent before the
+  own newest one. Sent later, it means that a second installation is running. The first backup after a restore may
+  replace any backup of the drive.
 - **When:** `recovery/schedule.py` compares revisions in memory, so an idle drive sends nothing. A backup is due 10
-  minutes after the last change, at most about once an hour, and after the set interval without changes.
+  minutes after the last change, after 15 minutes of steady changes, and after the set interval without changes.
+  The 15 minutes grow to an hour with the processor time of the last backup (120 times as long), and beyond that
+  to 20 times as long. This limits the reads from MongoDB (Atlas M0 has a weekly limit) and the messages: at
+  most 4 an hour in each channel.
 - **The date of a backup is the moment when its reading began,** not when Telegram confirmed it. After an outage
   these can be days apart, and the next backup then follows at once.
-- With a backup channel, its cycle also pins the main channel. If it is an hour late, paused or failing,
+- With a backup channel, its cycle also pins the main channel. If it is five minutes late, paused or failing,
   `MongoProtection` makes a backup without it.
 - `recovery/storage_check.py` looks at up to 100 stored messages a minute, one round a week, and lists files whose
   messages are gone. Once a week, it downloads the pinned backup, decrypts it, checks it and throws the result
@@ -801,11 +810,11 @@ are kept.
 
 | What | Rule |
 | --- | --- |
-| When | As above. The pause is also at least 20 times the processor time of the last backup, up to a day, and nothing starts by itself in the first five minutes. Setup, **Back Up Now** and **Sync now** do not wait for this |
+| When | As above, with a pause of at most a day. Nothing starts by itself in the first five minutes. Setup, **Back Up Now** and **Sync now** do not wait for this |
 | Copies | Groups of up to 25, checked in one request. Progress is saved after each group |
 | Pace | One second between requests. A FloodWait doubles it, up to four seconds. A confirmed backup sets it back |
 | Older copies | Trusted, but up to 2,000 an hour are looked at, one round a week. A lost one is copied again |
-| Nothing changed | The backup and its pin are looked at every hour |
+| Nothing changed | The backup and its pin are looked at every hour. A lost one is made again |
 | Errors | Tried again after 30 seconds, then with doubled waits up to an hour. What only the owner can fix waits for **Retry** |
 
 - **Nothing gets around a time that Telegram named,** not a restart, **Sync now**, **Resume** or a new token. It is

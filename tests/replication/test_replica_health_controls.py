@@ -620,29 +620,29 @@ async def test_manual_retry_does_not_bypass_persisted_provider_wait(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("replacement", [None, 9000])
-async def test_health_check_detects_changed_pin_without_overwriting_it(
-    tmp_path, replacement
-):
-    from tgdrive.settings.managed_settings import SettingsProblem
-
+@pytest.mark.parametrize("replacement", [None, 1, "deleted"])
+async def test_health_check_repairs_a_lost_pin(tmp_path, replacement):
     _, store, remote, replica, config = setup(tmp_path)
     try:
         await replica._sync(config)
         point = replica.journal.get("restore_point")
         assert isinstance(point, dict)
-        count = len([call for call in remote.calls if call[0] == "publish"])
         replica.update(checked_at=0)
-        if replacement is None:
-            remote.pins.pop(BACKUP)
-        else:
+        if replacement == "deleted":
+            del remote.messages[BACKUP, point["backup_message_id"]]
+        if replacement == 1:
             remote.pins[BACKUP] = replacement
-        with pytest.raises(SettingsProblem) as error:
-            await replica._sync(config)
-        assert error.value.code == "REPLICA_PIN_CHANGED"
-        assert replica.journal.get("restore_point") == point
-        assert remote.pins.get(BACKUP) == replacement
-        assert len([call for call in remote.calls if call[0] == "publish"]) == count
-        assert remote.messages[BACKUP, point["backup_message_id"]]
+        else:
+            remote.pins.pop(BACKUP)
+        assert replica._due(), "It looks once an hour"
+        await replica._pass()
+        assert replica.status()["error"] is None
+        assert "no longer the pinned message" in str(replica.journal.get("report"))
+        assert replica._due(), "The new backup follows at the next look"
+        await replica._pass()
+        assert replica.status()["phase"] == "protected"
+        repaired = replica.journal.get("restore_point")["backup_message_id"]
+        assert remote.pins[BACKUP] == repaired != point["backup_message_id"]
+        assert not replica._due()
     finally:
         await dispose(replica, store)

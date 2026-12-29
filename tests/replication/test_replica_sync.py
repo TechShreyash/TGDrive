@@ -6,9 +6,9 @@ import asyncio
 import hashlib
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import SecretStr
@@ -25,6 +25,7 @@ from tests.replication._replica_helpers import (
     wait_for_phase,
 )
 from tests.replication._replica_helpers import replica_backend as replica_backend
+from tgdrive.recovery.channel_pins import open_conflicts
 from tgdrive.recovery.recovery_file import (
     decode_recovery_file as decode_bundle,
 )
@@ -582,9 +583,11 @@ def forget_backup_channel(replica):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("where", ["main", "backup"])
-@pytest.mark.parametrize("pinned", ["newer", "other drive", "older", "picture"])
+@pytest.mark.parametrize(
+    "pinned", ["newer", "other drive", "other server", "older", "picture"]
+)
 async def test_backup_cycle_never_hides_a_backup_it_did_not_make(
-    tmp_path, where, pinned
+    tmp_path, monkeypatch, where, pinned
 ):
     """A second installation, or an old copy of the database, uses the channels."""
     configured, store, remote, replica, config = setup(tmp_path)
@@ -597,6 +600,9 @@ async def test_backup_cycle_never_hides_a_backup_it_did_not_make(
         remote.pins[channel] = foreign = remote.new_message(channel, other)
         change = {"newer": -5, "older": 5, "other drive": 5}.get(pinned, 1)
         db.catalog.update_one({}, {"$inc": {"revision": change}})
+        if pinned == "other server":
+            # Older than this drive, but sent after its newest backup.
+            db.replica_copies.delete_many({})
         if pinned == "other drive":
             db.catalog.update_one({}, {"$set": {"drive_id": "another-drive"}})
         store.close()
@@ -614,10 +620,19 @@ async def test_backup_cycle_never_hides_a_backup_it_did_not_make(
         assert remote.pins[channel] == foreign
         assert replica.status()["restore_point"] == point
         assert not list(replica.directory.glob(".replica-own-*"))
-        del remote.pins[channel]
-        replica.update(phase="idle", error=None)
-        await replica._sync(config)
-        assert remote.pins[channel]
+        [conflict] = open_conflicts(replica.journal.get("pin_conflicts"))
+        assert conflict["message_id"] == foreign and conflict["channel"] == where
+        assert conflict["same_drive"] == (pinned != "other drive")
+        assert conflict["files"] == 1 and conflict["created_at"]
+        assert not replica.pins.approve([foreign + 1]), "Not what the owner saw"
+        assert replica.pins.approve([foreign])
+        monkeypatch.setattr(replica, "start", lambda: None)
+        await replica.action("retry")
+        await replica._pass()
+        assert replica.status()["phase"] == "protected"
+        assert remote.pins[channel] > foreign
+        assert not replica.journal.get("pin_conflicts")
+        assert (channel, foreign) in remote.messages, "Nothing is deleted"
     finally:
         await dispose(replica, store)
 
@@ -1037,6 +1052,32 @@ async def test_resumed_backup_reverifies_acknowledged_recovery_file(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("hours", [0, 3])
+async def test_old_unfinished_snapshot_gives_way_to_a_new_one(
+    tmp_path, monkeypatch, hours
+):
+    _, store, remote, replica, config = setup(tmp_path)
+    try:
+        with monkeypatch.context() as patch:
+            down = ReplicaTransportError("Telegram is away.", retryable=True)
+            patch.setattr(replica, "_publish", AsyncMock(side_effect=down))
+            with pytest.raises(ReplicaTransportError):
+                await replica._sync(config)
+        job = replica.journal.get("job")
+        began = datetime.now(UTC) - timedelta(hours=hours)
+        replica.journal.set("job", job | {"created_at": began.isoformat()})
+        copies = len([call for call in remote.calls if call[0] == "copy"])
+        store.create_folder("/", "Made during the outage")
+        await replica._sync(config)
+        saved = remote_bundle(remote, replica)["catalog"]["revision"]
+        assert saved == (store.revision if hours else job["catalog"]["revision"])
+        assert len([call for call in remote.calls if call[0] == "copy"]) == copies
+        assert len(list((replica.directory / "recovery-staging").glob("*"))) == 0
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["deleted", "own main backup", "unpinned"])
 async def test_stopped_cycle_finishes_after_its_files_or_pins_changed(tmp_path, change):
     """Without a repair, every later try would find the same message or pin."""
@@ -1066,30 +1107,9 @@ async def test_stopped_cycle_finishes_after_its_files_or_pins_changed(tmp_path, 
         await replica._sync(config)
         assert replica.status()["phase"] == "protected"
         assert replica.status()["last_success_at"] == began
-        assert remote.pins[main] == sent[main]
-        assert (remote.pins[BACKUP] == sent[BACKUP]) == (change != "deleted")
-        assert remote_bundle(remote, replica)["catalog"]["revision"] == store.revision
-    finally:
-        await dispose(replica, store)
-
-
-@pytest.mark.asyncio
-async def test_retry_after_a_changed_pin_pins_the_newest_backup_again(
-    tmp_path, monkeypatch
-):
-    _, store, remote, replica, config = setup(tmp_path)
-    try:
-        await replica._sync(config)
-        remote.pins[BACKUP] = 9000
-        replica.update(checked_at=0)
-        with pytest.raises(SettingsProblem) as error:
-            await replica._sync(config)
-        replica._record_failure(error.value)
-        assert replica.status()["phase"] == "error"
-        monkeypatch.setattr(replica, "start", lambda: None)
-        await replica.action("retry")
-        await replica._pass()
-        assert replica.status()["phase"] == "protected"
+        # Telegram shows the pinned message that was sent last.
+        assert remote.pins[main] >= sent[main]
+        assert (remote.pins[BACKUP] == sent[BACKUP]) == (change == "own main backup")
         assert remote_bundle(remote, replica)["catalog"]["revision"] == store.revision
     finally:
         await dispose(replica, store)

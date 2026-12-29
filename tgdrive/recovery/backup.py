@@ -24,8 +24,7 @@ class RecoveryConflict(BackupError):
 def pin_conflict(channel: str) -> str:
     """Explain why a pinned backup was left in place."""
     return (
-        f"Another TGDrive backup is pinned in the {channel}, and it is not an "
-        "older one of this drive. A second installation may be using this channel. "
-        "Stop it. If this is the right installation, unpin that message in Telegram "
-        "and make a new backup."
+        f"Another TGDrive backup is pinned in the {channel}, and this installation "
+        "did not make it. A second installation may be using this channel. Stop it. "
+        "If this is the right installation, open Backups and choose Pin My Own Backup."
     )

@@ -6,12 +6,14 @@ import asyncio
 from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import Field
 
 from tgdrive.core.runtime import admission_status, drive_admission
 from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.recovery.mongo_backup import failure_reason
+from tgdrive.settings.managed_settings import PrivateModel
 from tgdrive.telegram.client_pool import current_upload_limit
 from tgdrive.web.context import WebContext
 from tgdrive.web.demo_access import session_access
@@ -19,6 +21,11 @@ from tgdrive.web.demo_access import session_access
 # Proxies commonly end a request after 60 to 100 seconds. A backup that takes
 # longer continues, and the status shows its progress.
 BACKUP_REPLY_SECONDS = 25
+
+
+class UseThisDrive(PrivateModel):
+    # The pinned backups that the owner saw before the confirmation.
+    message_ids: list[int] = Field(min_length=1, max_length=2)
 
 
 async def _back_up(service, replica, store) -> dict[str, bool | None]:
@@ -173,6 +180,27 @@ def build_system_router(context: WebContext) -> APIRouter:
         return {
             "saved": saved,
             "recovery": await asyncio.to_thread(service.protection_status, store),
+        }
+
+    @router.post(
+        "/api/v1/backup/use-this-drive",
+        dependencies=[
+            *admin,
+            Depends(log_operation(SystemOperation.BACKUP_CONFIGURE), scope="function"),
+        ],
+    )
+    async def use_this_drive(
+        payload: UseThisDrive, request: Request
+    ) -> dict[str, object]:
+        """Pin this drive's backup above those of another installation."""
+        service = getattr(context.runtime(request), "backup", None)
+        if service is None or not hasattr(service, "use_this_drive"):
+            raise HTTPException(503, "Drive backup is not available yet")
+        await service.use_this_drive(payload.message_ids)
+        return {
+            "recovery": await asyncio.to_thread(
+                service.protection_status, context.store(request)
+            )
         }
 
     return router

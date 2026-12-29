@@ -9,9 +9,12 @@ from datetime import datetime
 # Back up once changes stop for this long.
 SETTLE_SECONDS = 10 * 60
 # Leave at least this long between two backups of a busy drive.
-MINIMUM_INTERVAL_SECONDS = 60 * 60
-# A backup may use about 5 % of one processor core, so a very large drive on a
-# small server waits longer.
+MINIMUM_INTERVAL_SECONDS = 15 * 60
+# A backup reads the whole catalog, so a larger drive waits longer: up to an hour
+# while a backup uses less than 1 % of one processor core, and beyond that as long
+# as it needs to stay at about 5 %.
+USUAL_INTERVAL_SECONDS = 60 * 60
+WORK_TO_USUAL_INTERVAL = 120
 WORK_TO_INTERVAL = 20
 # Other work follows a start, and often another restart. Nothing is due before.
 QUIET_START_SECONDS = 5 * 60
@@ -37,7 +40,16 @@ def seconds_until(moment: float | None, now: float) -> float:
 
 def interval_after(work_seconds: float) -> float:
     """Return how long to wait after a backup that took this processor time."""
-    return max(MINIMUM_INTERVAL_SECONDS, WORK_TO_INTERVAL * work_seconds)
+    return max(
+        MINIMUM_INTERVAL_SECONDS,
+        min(USUAL_INTERVAL_SECONDS, WORK_TO_USUAL_INTERVAL * work_seconds),
+        WORK_TO_INTERVAL * work_seconds,
+    )
+
+
+def outdated(created_at, work_seconds: float, now: float) -> bool:
+    """Return whether an unsent backup is so old that a new one is due anyway."""
+    return not 0 <= now - timestamp(created_at) < interval_after(work_seconds)
 
 
 def timed[**P, T](
@@ -79,7 +91,8 @@ class ChangeSchedule:
         """Return whether ``current`` should replace the backup of ``saved``.
 
         ``interval`` must have passed since the last backup. Changes must also
-        settle, but steady activity delays a backup by no more than an hour.
+        settle, but steady activity delays a backup by no more than the interval,
+        and never by more than an hour.
         """
         tick = self._clock()
         if current == saved:
@@ -96,5 +109,5 @@ class ChangeSchedule:
             return False
         return (
             tick - self._changed_at >= SETTLE_SECONDS
-            or tick - self._unsaved_since >= MINIMUM_INTERVAL_SECONDS
+            or tick - self._unsaved_since >= min(interval, USUAL_INTERVAL_SECONDS)
         )

@@ -795,6 +795,8 @@ export const api = {
                 backup_channel: boolean | null;
             } | null;
         }>("/api/v1/backup", {}),
+    useThisDrive: (message_ids: number[]) =>
+        request("/api/v1/backup/use-this-drive", { message_ids }),
     refreshConnections: (signal?: AbortSignal) =>
         request<ManagementSettings>("/api/v1/settings/refresh", {}, { signal }),
     settings: (signal?: AbortSignal) =>

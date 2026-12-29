@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ from tests.recovery.test_main_channel_backup import CHANNEL, Channel, installati
 from tests.support.recovery_fixtures import settings as recovery_settings
 from tgdrive.core import encryption
 from tgdrive.recovery import storage_check
+from tgdrive.recovery.backup import BackupError
 from tgdrive.recovery.storage_check import (
     LONGEST_PAUSE_SECONDS,
     PAUSE_AFTER_RESTORE_SECONDS,
@@ -99,7 +101,9 @@ async def test_finished_round_sends_nothing_for_a_week(drive, channel):
     leases = len(channel.leases)
     for _ in range(5):
         assert await check.step(drive.store) == LONGEST_PAUSE_SECONDS
-    assert len(channel.reads) == asked and len(channel.leases) == leases
+    assert len(channel.reads) == asked
+    # One request in the hour asks what is pinned.
+    assert len(channel.leases) == leases
     old = (datetime.now(UTC) - timedelta(days=8)).isoformat()
     drive.replica.journal.set("document_check", {"finished_at": old})
     set_test(drive, ok=True, age=timedelta())
@@ -181,6 +185,44 @@ async def test_pinned_backup_is_opened_once_a_week_without_changes(drive, channe
     assert not check._test_due()
     set_test(drive, ok=True, age=timedelta(days=8))
     assert check._test_due()
+
+
+@pytest.mark.parametrize("change", ["unpinned", "older one", "another server"])
+async def test_changed_pin_is_noticed_within_an_hour(
+    drive, channel, monkeypatch, change
+):
+    service, store = drive.service, drive.store
+    clock = SimpleNamespace(time=time.time, monotonic=lambda: now)
+    monkeypatch.setattr(storage_check, "time", clock)
+    now = 10_000.0
+    assert await service.snapshot_now(store)
+    older = channel.pin
+    store.create_folder("/", "New")
+    assert await service.snapshot_now(store)
+    newest = channel.pin
+    check = StorageCheck(service)
+    await finish(check, store)
+    if change == "another server":
+        content = channel.messages[older][1]
+        drive.backend.db.backups.delete_many({"message_id": older})
+        channel.pin = channel.store("tgdrive-backup.tgdb", content)
+    else:
+        channel.pin = older if change == "older one" else None
+    await check.step(store)
+    assert drive.replica.status()["restore_test"]["ok"], "It asked just before"
+    now += storage_check.PIN_CHECK_SECONDS
+    await check.step(store)
+    assert not drive.replica.status()["restore_test"]["ok"]
+    assert service._due(store)
+    if change == "another server":
+        with pytest.raises(BackupError, match="second installation"):
+            await service.snapshot_now(store, scheduled=True)
+        assert service.protection_status(store)["pin_conflicts"]
+        return
+    assert await service.snapshot_now(store, scheduled=True)
+    assert channel.pin > newest
+    await check.step(store)
+    assert drive.replica.status()["restore_test"]["ok"]
 
 
 @pytest.mark.parametrize(

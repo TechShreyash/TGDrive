@@ -56,6 +56,22 @@ async def test_account_that_failed_to_start_connects_later_without_a_refresh(qui
         await pool.stop()
 
 
+async def test_account_that_may_not_sign_in_yet_names_the_wait(monkeypatch):
+    clock = 1000.0
+    monkeypatch.setattr(client_pool.time, "time", lambda: clock)
+    limited = Account("limited", (FloodWaitError(request=None, capture=22 * 60 - 1),))
+    pool = ClientPool([Account("one"), limited], allow_partial_start=True)
+    await pool.start()
+    try:
+        for minutes in ("22 minutes", "2 minutes"):
+            [_, status] = await pool.status()
+            assert not status.healthy and minutes in (status.error or "")
+            assert status.error_code == "TELEGRAM_RECONNECTING"
+            clock += 20 * 60
+    finally:
+        await pool.stop()
+
+
 async def test_repair_backs_off_and_respects_a_sign_in_flood_wait(monkeypatch):
     waits: list[int] = []
     clock = 1000.0
