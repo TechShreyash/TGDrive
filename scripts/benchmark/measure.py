@@ -79,6 +79,7 @@ class Watch:
         self.waits: list[int] = []
 
     async def __aenter__(self) -> Watch:
+        await self._read()  # Before the work, so that its first waits count.
         self._started = time.perf_counter()
         self._work = time.process_time()
         self._tasks = [
@@ -109,8 +110,8 @@ class Watch:
 
     async def _sample(self) -> None:
         while True:
-            await self._read()
             await asyncio.sleep(SAMPLE_PAUSE)
+            await self._read()
 
     async def _read(self) -> None:
         connection = self._target.connect()

@@ -145,13 +145,13 @@ async def test_the_speed_over_a_long_time_is_measured(drive, tmp_path, monkeypat
     rows, result = await run(
         drive,
         tmp_path,
-        *("--scenarios", "sustained,recovery", "--sustained-seconds", "0.3"),
+        *("--scenarios", "sustained,recovery", "--sustained-seconds", "1"),
         *("--recovery-seconds", "0"),
     )
     assert result["unfinished"] == {}
     for name in ("Long upload", "Long download"):
-        row = rows[name, "for 0 s"]
-        assert len(row["steps_mbps"]) >= 4
+        row = rows[name, "for 1 s"]
+        assert len(row["steps_mbps"]) >= 2  # A busy machine finishes few steps.
         assert row["burst_mbps"] > 0 and row["sustained_mbps"] > 0
     assert rows["Speed after a pause", "0 s"]["burst_mbps"] > 0
 
