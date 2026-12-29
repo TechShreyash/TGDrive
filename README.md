@@ -92,7 +92,6 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 - [Speed check](docs/performance-tuning.md#run-a-speed-check) finds the slowest part of your server and says what to do.
 - [Transfers](docs/guides/transfers.md) and [logs](docs/guides/transfers.md#read-logs) in plain words, with retry. [Speed limits](docs/configuration.md#transfer-limits) for your line.
 - [Goes on by itself](docs/operations.md#after-a-shutdown-crash-or-network-loss) after a restart, a crash or a lost connection.
-- [Public demo mode](docs/configuration.md#public-demo-mode) lets visitors try your drive without a password.
 
 [See more pictures](docs/showcase.md) · [New in v2.3](docs/whats-new.md) · [Supported formats](docs/formats.md)
 

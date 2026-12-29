@@ -93,8 +93,6 @@
 - **Speed check** measures each part of your server, names the slowest one, and says what the
   speeds mean: how long 1 GB takes, and which video quality plays.
   [Run a speed check](performance-tuning.md#run-a-speed-check)
-- **Public demo.** Visitors enter without a password and can run a speed check.
-  [Public demo mode](configuration.md#public-demo-mode)
 - **Recent** lists the files you opened or added last.
 - **A new look** for Performance, Logs, Shared Links, Settings and Backups.
 

@@ -139,7 +139,7 @@ twice.
 | `GET /`, `GET /stream`, `GET /embed` | Public | App, standalone player and embed shells | Data requests still check access |
 | `GET /assets/…`, `/static/…`, `/third-party/…` | Public | Frontend and player assets | |
 
-**Demo mode.** A script needs `POST /api/demo/session` first; no other route starts a visit. Visitors get:
+**Demo mode** (only for a [public showcase](configuration.md#public-demo-mode), never for your own drive). A script needs `POST /api/demo/session` first; no other route starts a visit. Visitors get:
 
 - `403 DEMO_MODE_READ_ONLY` for writes under `/api/v1/settings`, `/api/v1/replica`,
   `POST /api/v1/backup`, `POST /api/v1/preloads/clear` and `GET /api/v1/replica/file`

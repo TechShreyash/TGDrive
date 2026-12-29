@@ -108,7 +108,7 @@ as long as one Storage Bot works.
 | `SESSION_SECRET` | Made by the standard Compose files, otherwise required, secret | Signs browser sessions and makes the links that you share. At least 32 characters, random, used nowhere else |
 | `SESSION_TTL_SECONDS` | `86400` (24 hours) | How long a browser stays signed in, at least 300. A stolen session lives as long. There is no separate limit for idle time |
 | `COOKIE_SECURE` | `true` | Sign-in then needs HTTPS. The local Compose file sets `false` for `http://localhost`. [Why plain HTTP does not work elsewhere](operations.md#can-tgdrive-run-over-http) |
-| `DEMO_MODE` | `false` | Lets everyone in as a visitor. Never for a drive with your own files. [Public demo mode](configuration.md#public-demo-mode) |
+| `DEMO_MODE` | `false` | **Keep it off.** Only for a public showcase of TGDrive: it lets everyone in without a password. [Public demo mode](configuration.md#public-demo-mode) |
 | `DEMO_OPEN` | `true` | Only with `DEMO_MODE=true`. `false` asks visitors for `ADMIN_PASSWORD`. It can't open a private drive |
 | `DEMO_ADMIN_PASSWORD` | Empty, secret | Full access in demo mode. At least 12 characters, and different from the owner password |
 | `DEMO_ADMIN_PASSWORD_HASH` | Empty, secret | Argon2id hash that wins over `DEMO_ADMIN_PASSWORD` |

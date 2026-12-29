@@ -19,7 +19,6 @@ database and the demo are set in `.env`.
 | Upload larger files | [**Temporary upload storage**](#transfer-limits) |
 | Choose who can use the bot | [Telegram bot access](#telegram-bot-access) |
 | Find out why a change in `.env` does nothing | [Settings in .env](#settings-in-env) |
-| Let strangers try my drive | [Public demo mode](#public-demo-mode) |
 
 <a name="change-discard-or-restore"></a>
 
@@ -162,11 +161,16 @@ address of your website.
 
 ## Public demo mode
 
-In demo mode, strangers can try your drive. They share it: each visitor can see, change and
-delete what others uploaded, but not **Demo Files**. TGDrive never cleans up by itself.
+> [!CAUTION]
+> **Do not turn this on for your own drive.** Demo mode exists only to show TGDrive to the public, as on
+> [tgdrive.nexgenbots.us](https://tgdrive.nexgenbots.us/). Everyone who opens the website is in, without a
+> password, and can see, download, change and delete your files.
+>
+> Do you want to give somebody access? [Create a share link](guides/share.md).
 
-**Use a separate database, channel and bot.** Never turn on demo mode for a drive with your own
-files.
+You need this section only if you run a public showcase of TGDrive. Use a **separate** server or folder,
+database, channel and bot for it, with sample files only. All visitors share the drive: each one can see,
+change and delete what others uploaded, but not **Demo Files**. TGDrive never cleans up by itself.
 
 > [!IMPORTANT]
 > New in v2.3: anyone who opens the website is in, without a password. If your demo asked
@@ -178,7 +182,7 @@ files.
 | Visitor | By opening the website. With `DEMO_OPEN=false`: with `ADMIN_PASSWORD`, which is not the owner's password in demo mode | Upload, change, copy (up to 1,000 items at once) and delete files, share them by link, and import URLs and torrents through your server. Run a [speed check](performance-tuning.md#speed-check-in-a-public-demo). Look at the settings, but change none. Tokens and the bot's user list stay hidden. No WebDAV, no backup download |
 | Demo administrator | Chooses **Owner sign-in** in the sidebar, or opens `/?signin=1`, and enters `DEMO_ADMIN_PASSWORD` | Everything, like the owner of a normal drive |
 
-1. Set up the drive as usual. Set a low **Temporary upload storage**, which limits the size of one
+1. Set up a new, empty drive only for the demo. Set a low **Temporary upload storage**, which limits the size of one
    file, and [a speed limit](#transfer-limits). There is no limit for the total, and you can't turn
    off imports. Torrents show your server's IP address to others.
 2. Add this to `.env` and repeat your `up -d` command:
