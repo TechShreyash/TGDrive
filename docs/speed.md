@@ -79,6 +79,10 @@ Not sure what slows down your drive? The
 
 <!-- server:end -->
 
+**The number of viewers is not a promise.** It is for one cached video of 6 Mbps and a line that never
+fills up. A better quality, [a slower line](#the-servers-connection) or a video that is
+[not cached](#the-cache) means fewer people.
+
 **What gets better:** how many people can watch the same video, and how fast files leave the cache.
 The big step at 8 GB comes from memory: from there on, TGDrive's memory cache holds the whole test
 file. Below that, the file comes from the disk.
