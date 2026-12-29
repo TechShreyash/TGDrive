@@ -1,9 +1,9 @@
-# Run TGDrive on your computer or a server
+# Your computer or a server?
 
 [Docs home](README.md) · [Good to know](good-to-know.md) · [Install TGDrive](setup.md)
 
 **A small server is enough:** 1 CPU, 1 GB of memory and a 20 GB SSD for one person. More
-important than a fast processor is that [MongoDB is close](performance-tuning.md#database-distance).
+important than a fast processor is that [the database is close](performance-tuning.md#database-distance).
 
 **On this page:** [Local computer or server](#local-computer-or-server) ·
 [Choose a server size](#choose-a-server-size) ·
@@ -13,10 +13,14 @@ important than a fast processor is that [MongoDB is close](performance-tuning.md
 
 ## Local computer or server
 
-| If you want to… | Choose |
-| --- | --- |
-| Try TGDrive, or use it only on this computer | [Your computer](setup.md#4-start-locally). It opens at `http://127.0.0.1:8000` |
-| Open your drive from a phone or another place, or share files | [A server](setup.md#hosting-beyond-your-machine) with an HTTPS address |
+- **To try TGDrive, or to use it only on this computer:** [install it on your computer](setup.md). It
+  costs nothing and needs no domain name.
+- **To open your drive from a phone or another place, or to share files:** [install it on a
+  server](setup-server.md), a computer that you rent and that runs all day. You also need a domain name
+  such as `drive.example.com`.
+
+You can begin on your computer and [move to a server](operations.md#move-to-another-host) later, without
+uploading anything again.
 
 The drive and all share links work only while TGDrive runs. When your computer sleeps, they
 stop. Your files stay in Telegram.
@@ -25,11 +29,16 @@ stop. Your files stay in Telegram.
 
 ## Choose a server size
 
-| Server | Works well | Slower or limited |
-| --- | --- | --- |
-| **Small**: 1 core, 1 GB, 20 GB SSD. 512 MB is enough with [MongoDB Atlas](setup.md#mongodb-atlas) | Browsing, uploads and downloads, and one or two videos at a time | Previews, archives and torrents run one at a time. Pictures of about 48 megapixels in PNG or HEIC get no thumbnail, and very large archives can fail with a message |
-| **Normal**: 2 cores, 4 GB, 40 GB SSD | Everything for one person or a family, with [MongoDB on the same server](setup.md#mongodb-on-the-same-server) | Dozens of new viewers at once, or many archives |
-| **Large**: 8 or more cores, 16 GB or more, 200 GB SSD or more | Many viewers, long import queues, large torrents | Telegram's limits for each account. [Add bots](setup.md#additional-bots-and-premium-accounts) |
+- **Small: 1 core, 1 GB of memory, 20 GB SSD.** Good for browsing, uploads and downloads, and one or two
+  videos at a time. Previews, archives and torrents run one at a time. Pictures of about 48 megapixels in
+  PNG or HEIC get no thumbnail, and very large archives can fail with a message. 512 MB is enough if the
+  database runs [at MongoDB Atlas](setup-server.md#mongodb-atlas).
+- **Normal: 2 cores, 4 GB, 40 GB SSD.** Good for everything that one person or a family does, with the
+  database [on the same server](setup-server.md#mongodb-on-the-same-server). Dozens of new viewers at
+  once, or many archives, take longer.
+- **Large: 8 or more cores, 16 GB or more, 200 GB SSD or more.** Good for many viewers, long import
+  queues and large torrents. Then Telegram's limits for each account count.
+  [Add bots](setup.md#additional-bots-and-premium-accounts)
 
 <a name="capacity-and-practical-limits"></a>
 
@@ -41,8 +50,7 @@ more. [Measured for six sizes](speed.md#a-better-server)
 
 **You do not need to tune anything.** TGDrive measures the processor and the memory and
 chooses its own limits. On a small server, add
-[1 GB of swap space](setup.md#docker-compose-on-a-server) and use a
-[ready-made image](setup.md#use-a-ready-made-image). On a large one, raise **Media disk cache**
+[1 GB of swap space](setup-server.md#2-prepare-the-server). On a large one, raise **Media disk cache**
 above 100 GiB if many people watch the same files. To limit TGDrive, see
 [Docker limits](configuration.md#cap-tgdrive-with-docker-limits).
 

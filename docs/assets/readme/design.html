@@ -44,6 +44,16 @@ h2 { font: 640 45px/1.12 Fraunces, serif; letter-spacing: -.015em; }
 .bar i { flex-shrink: 0; height: 74px; margin-right: 24px; border-radius: 6px 14px 14px 6px; background: linear-gradient(90deg, #3157ff, #57b6ff); }
 .bar strong { font-size: 34px; white-space: nowrap; }
 
+/* Speed */
+#speed { width: 1840px; padding: 62px 70px 54px; }
+#speed h2 { font-size: 56px; }
+#speed section { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-top: 44px; }
+#speed section div { padding: 34px 38px 32px; border-radius: 26px; background: #0a101b99; box-shadow: inset 0 0 0 2px #ffffff24; }
+#speed b { display: block; font: 680 74px/1 Fraunces, serif; letter-spacing: -.02em; white-space: nowrap; }
+#speed i { color: #9db4ff; font: 650 36px/1 Instrument, sans-serif; letter-spacing: 0; }
+#speed span { display: block; margin-top: 18px; color: #c3cee2; font-size: 30px; line-height: 1.32; text-wrap: balance; }
+#speed p { margin-top: 34px; color: #a9b7d0; font-size: 26px; }
+
 /* How it works */
 #flow { width: 1840px; height: 640px; }
 #flow .box { position: absolute; border-radius: 26px; background: #ffffff10; box-shadow: inset 0 0 0 2px #ffffff26; padding: 34px 36px; }
@@ -59,6 +69,13 @@ h2 { font: 640 45px/1.12 Fraunces, serif; letter-spacing: -.015em; }
 </style>
 
 <div data-out="hero" id="hero" class="panel"><div class="shot desk"></div><div class="shot phone"></div></div>
+
+<!-- The numbers are those of docs/speed.md. Change them together. -->
+<div data-out="speed" id="speed" class="panel">
+  <h2>Fast, also with many people at once</h2>
+  <section><div><b>502<i> Mbps</i></b><span>download from Telegram: 1 GB in 17 seconds</span></div><div><b>469<i> Mbps</i></b><span>upload to Telegram, with several bots at once</span></div><div><b>5.2<i> Gbps</i></b><span>from the server's cache, for files opened before</span></div><div><b>300<i> people</i></b><span>watch the same HD video at the same time</span></div><div><b>24<i> ms</i></b><span>for a click while 100 people use the drive</span></div><div><b>1 million<i> files</i></b><span>in one drive, and a folder opens in 0.2 seconds</span></div></section>
+  <p>Measured on a server with 4 CPU cores and 8 GB of memory, with 11 bots. Your line and your distance to Telegram decide yours.</p>
+</div>
 
 <!-- Why people choose TGDrive comes first, what every drive needs comes after. -->
 <div data-out="card-storage" class="panel card">

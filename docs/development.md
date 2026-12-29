@@ -24,11 +24,8 @@ checkout in its Linux filesystem. Branch from `dev`.
 - [Frontend contracts](#frontend-contracts)
   - [Patched video and PDF packages](#patched-video-and-pdf-packages)
   - [UI Audit Contracts](#ui-audit-contracts)
+- [Run your own build](#run-your-own-build)
 - [Source releases](#source-releases)
-
-To run your changes on a server, [build from your
-checkout](setup.md#build-from-the-repository-dev-or-local-edits) or [deploy your own
-image](setup.md#deploy-your-custom-image-to-another-machine).
 
 ## Install the development environment
 
@@ -423,6 +420,48 @@ Go through this list after a change to dialogs, navigation, selection or transfe
 - [ ] A failed load shows **Try Again** and not an empty list. An error of a revocation stays in its
   dialog. **Cancel All** asks first.
 - [ ] Files can be dropped only on My Files. A dropped folder is never flattened silently.
+
+## Run your own build
+
+Follow [the installation](setup.md) in your checkout instead of the downloaded folder.
+`docker compose up -d --build` builds the files as they are, with your changes, if `COMPOSE_FILE` in
+`.env` contains `compose.source.yaml`.
+
+**For a test drive next to your real one,** use another folder. Its `.env` needs another channel, bot,
+`PORT` and database, and the line `COMPOSE_PROJECT_NAME=tgdrive-test`, so that Docker keeps the data of
+the two drives apart. Check with `docker compose ls` before you delete anything.
+
+### Build on one machine and run on another
+
+Choose the platform of the server, `linux/amd64` or `linux/arm64`, and a new tag for each
+build, so that you can go back:
+
+~~~bash
+docker login registry.example.com
+docker buildx build --platform linux/amd64 \
+  --tag registry.example.com/myteam/tgdrive:custom-1 --push .
+~~~
+
+On the server, set `TGDRIVE_IMAGE=registry.example.com/myteam/tgdrive:custom-1` and start it
+like a [ready-made image](setup-server.md#use-a-ready-made-image). A private image also needs
+`docker login` on the server. To go back, set the previous tag and start again.
+
+### Build your own image with GitHub Actions
+
+Use a separate test application in Coolify with its own database, channel and volumes.
+
+1. Fork TGDrive. In GitHub, open **Actions → Build deployment image → Run workflow** and
+   select **dev**. It waits for [passing CI](#deployment-images-need-passing-ci)
+   on the same commit. It publishes the tag `:dev`, and records the exact commit tag and digest.
+2. Set the package to **Public**, or sign in to the registry on the server.
+3. Set `TGDRIVE_IMAGE=ghcr.io/<owner>/<repo>-deployment:dev` in Coolify, turn off
+   **Auto Deploy**, and choose **Redeploy** after each build.
+
+To deploy from the same run, create a GitHub environment `tgdrive-dev`, limited to the dev
+branch. Save Coolify's deploy hook as `COOLIFY_DEV_DEPLOY_WEBHOOK` and a deploy-only API
+token as `COOLIFY_DEV_API_TOKEN`. Then select **Redeploy the dev application in Coolify
+after publishing**.
+[Coolify deploy webhooks](https://coolify.io/docs/core/automation/deploy-webhooks)
 
 ## Source releases
 

@@ -10,6 +10,8 @@ there to try it again.
 [Preload a file for smoother playback and downloads](#preload-a-file-for-smoother-playback-and-downloads) ·
 [Read logs](#read-logs)
 
+![Transfers with two running, two queued and several finished items](../assets/transfers.jpg)
+
 ## What upload progress means
 
 1. **Device.** Your browser sends the file to your server. Keep the tab open.

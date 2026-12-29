@@ -2,7 +2,8 @@
 
 [← Docs home](../README.md) · [Upload from your device](upload.md) · [Transfers](transfers.md) · [Good to know](../good-to-know.md#uploads)
 
-Your server can fetch files by itself. You can close the tab as soon as an import has started,
+Forward a file from Telegram, paste a link, or load a torrent: your server then fetches the file by itself.
+You can close the tab as soon as an import has started,
 but TGDrive must keep running.
 
 **On this page:** [Upload through your Telegram bot](#upload-through-your-telegram-bot) ·
@@ -21,13 +22,11 @@ First time? The owner must [add your Telegram ID](../configuration.md#telegram-b
 Files go to **My Files / TGDriveBotModeFiles**. Change this in **Settings → Bot imports → Change
 folder**.
 
-| I want to… | Do this |
-| --- | --- |
-| Cancel one file | Reply to it with **/cancel** |
-| Cancel all that are left | Choose **Cancel remaining** on the progress message |
-| Try failed files again | Choose **Retry failed** on the summary. If there is no such button, send the file again |
-| Save a link | The bot can't do this. Use [**New → Upload from URL**](#import-from-a-url) |
-
+- **Cancel one file:** reply to it with **/cancel**.
+- **Cancel all that are left:** choose **Cancel remaining** on the progress message.
+- **Try failed files again:** choose **Retry failed** on the summary. If there is no such button, send the
+  file again.
+- **Save a link:** the bot can't do this. Use [**New → Upload from URL**](#import-from-a-url).
 - **TGDrive restarted.** Running imports stop, and the summary lists what to send again. Check
   **My Files** first if it asks you to.
 - **You sent files while TGDrive was off.** They are imported when it is back. Telegram keeps
@@ -70,19 +69,20 @@ the field with the reason. If the connection drops, start them again: no link is
 
 ### If the URL import fails
 
-| What happened? | Try this |
-| --- | --- |
-| A web page opens, access is denied, or the link expired | Get a new direct link. If the site needs a sign-in, download the file and [upload it](upload.md) |
-| The site refuses several connections | Start the import again with **Compatibility Mode** on. It uses one connection |
-| The connection dropped | Wait for the countdown, or choose **Retry** |
-| TGDrive restarted | Check **My Files**, then import again what is missing |
-| It waits for temporary storage | [Make room on the server](../performance-tuning.md#diagnose-an-upload-space-wait) |
+- **A web page opens, access is denied, or the link expired.** Get a new direct link. If the site needs a
+  sign-in, download the file and [upload it](upload.md).
+- **The site refuses several connections.** Start the import again with **Compatibility Mode** on. It uses
+  one connection.
+- **The connection dropped.** Wait for the countdown, or choose **Retry**.
+- **TGDrive restarted.** Check **My Files**, then import again what is missing.
+- **It waits for temporary storage.** [Make room on the
+  server](../performance-tuning.md#diagnose-an-upload-space-wait).
 
-[Limits of URL imports](../performance.md#url-import-intake)
+[How URL imports work inside](../performance.md#url-import-intake)
 
 ## Import a torrent or magnet link
 
-Use a `magnet:?` link, or a public link to a `.torrent` file. You can't upload a `.torrent` file
+With a torrent, many computers send you parts of a file. Use a `magnet:?` link, or a public link to a `.torrent` file. You can't upload a `.torrent` file
 from your device. [Supported torrents](../formats.md#torrents-and-magnet-links)
 
 1. Open the folder, choose **New → Import torrent**, paste the link and choose **Start Import**.

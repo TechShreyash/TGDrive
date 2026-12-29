@@ -1,9 +1,10 @@
-# Supported formats
+# Which files can I open?
 
-[Docs home](README.md) · [Using TGDrive](README.md#use-tgdrive)
+[Docs home](README.md) · [Find and open files](guides/files.md) · [Missing thumbnails](thumbnails.md)
 
-These formats describe v2.3. For v2.2.0, see the
-[tagged file previews](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/usage.md#open-preview-and-download).
+**You can store and download every kind of file, except empty ones.** This page tells you which files also
+open in the browser, so that you can look at them without downloading. It is for v2.3. For v2.2.0, see [its
+own list](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/usage.md#open-preview-and-download).
 
 **On this page:** [File previews](#file-previews) ·
 [TAR, 7z and RAR without extraction](#tar-7z-and-rar-without-extraction) ·
@@ -12,35 +13,52 @@ These formats describe v2.3. For v2.2.0, see the
 
 ## File previews
 
-Download any stored file in its original format. Use the browser preview to
-inspect supported files before downloading.
-
-| File | Browser preview |
-| --- | --- |
-| PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and SVG | Image viewer with [zoom](guides/files.md#look-closely-at-a-picture). Rendering depends on the browser. |
-| HEIC, HEIF and TIFF | Original download. They can still have a [thumbnail](thumbnails.md) in My Files. |
-| PDF | Page, zoom and fit controls, search in the text, and the outline if the PDF has one. Search stops counting at 10,000 matches. Up to 256 MiB and 10,000 pages. Page images up to 40 megapixels, or 16 on touch devices. |
-| Video: MP4, M4V, MOV, MKV, WebM, OGV, AVI, MPEG, 3GP, M2TS, FLV, WMV, ASF and VOB | Original playback, without conversion. If the file has more than one audio track or has subtitles, the player lets you choose. Whether it plays depends on the [codecs inside](#video-and-audio-codecs). |
-| Audio: MP3, M4A, AAC, FLAC, Ogg, Opus, WAV and WebA | The browser's own audio player, with the stored artwork if there is one. It goes on [where you stopped](guides/files.md#resume-playback-or-reading). There is no choice of audio track. |
-| Markdown | Rendered headings, lists, task lists, tables, emphasis, strikethrough and code, with a source view. Shows the first 256 KiB. Files above 64 KiB, or with an unusual amount of markup, open as source first. Links can't be clicked, images appear as their captions, and HTML is left out, so opening a file never contacts another site. |
-| Other supported text and code | Read-only preview of the first 256 KiB. Examples include plain text, CSV, JSON, YAML, HTML, JavaScript, Python, and shell scripts. Common programming languages, JSON, YAML, TOML, INI, CSS, HTML and XML get colours. In a very long file, the end stays without them. See the [extension map](../tgdrive/media/previews.py). |
-| ZIP and ZIP64 | Browse the folders, and open or [download a single file](guides/files.md#open-one-file-from-an-archive) without extracting the ZIP. Single files work with Stored and Deflate, the usual compression. Pictures (PNG, JPEG, GIF, WebP and AVIF up to 32 MiB) and the first 256 KiB of text open in the viewer. Single-volume archives only, with up to 10,000 entries and a 2 MiB directory. An encrypted file can appear in the listing when its directory is readable. |
-| TAR, 7z, RAR and RAR5 | The same viewer as for ZIP, with up to 10,000 entries. Files that are stored without compression open or download on their own: all in a plain TAR, and often pictures and videos in a RAR. For the others, extract the archive. See [what opens without extraction](#tar-7z-and-rar-without-extraction). |
-| Compressed TAR, such as `.tar.gz` and `.tar.zst` | Lists the files. To open one, extract the archive. |
-| Office, OpenDocument, ebooks and comics | Original download. |
+- **Pictures:** PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and SVG open in the viewer with
+  [zoom](guides/files.md#look-closely-at-a-picture), if your browser knows the format. HEIC, HEIF and TIFF
+  only download, but they can have a [thumbnail](thumbnails.md).
+- **Videos:** MP4, M4V, MOV, MKV, WebM, OGV, AVI, MPEG, 3GP, M2TS, FLV, WMV, ASF and VOB play as they are,
+  without conversion. If the file has several audio tracks or subtitles, you can choose. Whether it plays
+  depends on [what is inside](#video-and-audio-codecs).
+- **Music:** MP3, M4A, AAC, FLAC, Ogg, Opus, WAV and WebA play with their cover picture, and go on [where
+  you stopped](guides/files.md#resume-playback-or-reading). You can't choose an audio track.
+- **PDFs:** with zoom, search and the outline, up to 256 MiB and 10,000 pages.
+- **Archives:** ZIP, TAR, 7z and RAR [open like a folder](guides/files.md#open-one-file-from-an-archive).
+  Some files inside must be [extracted first](#tar-7z-and-rar-without-extraction).
+- **Text and code:** plain text, CSV, JSON, YAML, HTML, JavaScript, Python, shell scripts and many more,
+  with colours for common languages. You see the first 256 KiB.
+- **Markdown** looks like a finished page, and you can switch to the source.
+- **Office files, ebooks and comics** only download.
 
 [Open or download a file](guides/files.md#open-preview-and-download) ·
-[Fix a playback problem](guides/files.md#video-wont-start-or-keeps-buffering) ·
+[Fix a playback problem](guides/files.md#video-wont-start-or-keeps-buffering)
+
+<details>
+<summary>Exact limits of the previews</summary>
+
+- **PDF:** search stops counting at 10,000 matches. Page images up to 40 megapixels, or 16 on touch
+  devices.
+- **Markdown:** headings, lists, task lists, tables, emphasis, strikethrough and code. Files above 64 KiB,
+  or with an unusual amount of markup, open as source first. Links can't be clicked, images appear as
+  their captions, and HTML is left out, so opening a file never contacts another site.
+- **Code:** in a very long file, the end stays without colours. [All file
+  endings](../tgdrive/media/previews.py)
+- **ZIP and ZIP64:** one file only, not split, with up to 10,000 entries and a directory of up to 2 MiB.
+  Single files open with the usual compression, Stored and Deflate. Pictures inside (PNG, JPEG, GIF, WebP
+  and AVIF) open up to 32 MiB, text with its first 256 KiB. An encrypted file can appear in the list if the
+  directory is readable.
+- **TAR, 7z, RAR and RAR5:** up to 10,000 entries.
+
 [Preview API](api.md#previews-and-media)
+
+</details>
 
 ### TAR, 7z and RAR without extraction
 
-| Format | List of files | Open or download one file |
-| --- | --- | --- |
-| TAR | The start of a very long TAR | Yes |
-| 7z | Complete, also for a solid archive | Only if it is stored without compression |
-| RAR and RAR5 | The start of a very long RAR | Only if it is stored without compression |
-| Compressed TAR | The start of a very long archive | No |
+- **TAR:** you can open or download each file.
+- **7z, RAR and RAR5:** you can open a file only if it is stored without compression, as pictures and videos
+  in a RAR often are. For the others, extract the archive.
+- **Compressed TAR, such as `.tar.gz` and `.tar.zst`:** you see the list. To open a file, extract the
+  archive.
 
 - **Long archives.** A TAR or RAR has no table of contents, so TGDrive goes from file
   to file. For one list it reads at most 32 MiB from Telegram, in blocks of 1 MiB, and
@@ -56,9 +74,8 @@ A single compressed file, such as `notes.txt.gz`, has no preview. It can be extr
 
 ### Video and audio codecs
 
-A video file is a container, such as MKV, that holds a video and an audio codec.
-TGDrive sends the original file, and your browser or the player decodes it on your
-device.
+A video file, such as an MKV, is a box. The picture and the sound inside are packed with a method that is
+called a codec. TGDrive sends the original file, and your device must know its codecs.
 
 | Codec | Level | What to expect |
 | --- | --- | --- |
@@ -110,17 +127,9 @@ name that only differs in case gets ` (1)`.
 
 ## Torrents and magnet links
 
-Use a public HTTP(S) `.torrent` URL or a `magnet:?` link. TGDrive supports
-BitTorrent v1 and uses the v1 data in hybrid torrents. Local `.torrent` file
-uploads, bare infohashes, v2-only torrents, and IPv6 are unsupported.
-
-| Feature | Support |
-| --- | --- |
-| Trackers | IP-pinned UDP trackers (direct) and HTTP/HTTPS trackers via TGDrive's loopback validating proxy. Mixed tracker lists skip unsafe or unreachable entries and proceed. |
-| Web seeds | HTTP/HTTPS `url-list` and magnet `ws=` via the loopback validating proxy (post-DNS and redirect-safe private-IP blocking). The server does not need to host padding files. |
-| Peer discovery | IPv4 DHT (direct) plus supported trackers. Imports need reachable peers or web seeds. |
-| Long names | A name over 255 bytes is stored on the server under a shorter one. The file keeps its full name in your drive. |
-| Padding & 0-byte files | BitTorrent padding files (`attr` containing `p`) and 0-byte files are omitted from the manifest and file picker. Torrents with zero non-empty, non-pad files fail clearly. |
+You can import a `magnet:?` link, or a public web address of a `.torrent` file. A `.torrent` file from your
+device does not work, and neither do torrents that exist only in the newer version 2 (v2) of BitTorrent.
+Empty files in a torrent are left out. [Trackers, peers and other details](reference.md#torrents)
 
 [Import a torrent](guides/import.md#import-a-torrent-or-magnet-link) ·
 [Torrent limits and API](api.md#torrent-imports)

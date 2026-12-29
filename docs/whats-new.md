@@ -18,10 +18,11 @@
 
 ## Use your drive from your computer
 
-- **WebDAV.** Copy, sync or mount your drive with rclone, or connect it in Windows
-  Explorer, macOS Finder or a Linux file manager. So far it was tested with rclone, not on
-  real Windows or macOS computers. [Connect a computer](guides/webdav.md)
-- **App passwords.** Each computer gets its own password. It can be read-only, and you can
+- **A drive on your computer.** TGDrive can appear like a normal disk on Windows, macOS and Linux, and copy
+  or sync whole folders. This works over WebDAV, a way for programs to reach files on a server. So far it
+  was tested with the program rclone on Linux, not on real Windows or macOS computers.
+  [Choose your device](guides/webdav.md)
+- **App passwords.** Each device gets its own password. It can be read-only, and you can
   revoke it at any time.
 
 ## View more without downloading
@@ -69,8 +70,8 @@
   [Choose a server size](hosting.md#choose-a-server-size)
 - **Large drives.** TGDrive no longer keeps the whole drive in memory. [How fast a drive
   with a million items is](speed.md#a-larger-drive)
-- **MongoDB on your own server.** An extra Compose file sets it up.
-  [How to](setup.md#mongodb-on-the-same-server)
+- **No database account needed.** TGDrive can start its database, MongoDB, by itself.
+  [Install TGDrive](setup.md)
 
 ## Protect and recover your files
 
@@ -115,12 +116,16 @@ stay. TGDrive saves a copy of the old database before it changes anything.
 
 Follow the [update steps](operations.md#upgrade-from-22-or-earlier) for v2.0, v2.1 and v2.2.
 
-| | What to know |
-| --- | --- |
-| **Changes by itself** | The database is brought to the new format at the first start. New uploads are encrypted. Old files stay as they are and still open. Limits you never changed follow your server. |
-| **Needs you** | Set up an independent backup channel again. Check that your bot has **Post Messages** and **Delete Messages** in the storage channel, or it stays off. Make a new backup. |
-| **If you run a public demo** | With `DEMO_MODE=true`, visitors now enter without a password. Set `DEMO_OPEN=false` before you update to keep asking for it. Drives without demo mode do not change. |
-| **Stays off until you turn it on** | WebDAV, and new previews for old files. |
-| **Going back to v2.2** | v2.2 can't open the updated database. You restore your v2.2 backup into an empty one, without the changes you made after that backup. [How to go back](operations.md#upgrade-and-rollback) |
+**What to know:**
+
+- **Changes by itself:** the database is brought to the new format at the first start. New uploads are
+  encrypted. Old files stay as they are and still open. Limits you never changed follow your server.
+- **Needs you:** set up an independent backup channel again. Check that your bot has **Post Messages** and
+  **Delete Messages** in the storage channel, or it stays off. Make a new backup.
+- **Stays off until you turn it on:** access for programs (WebDAV), and new previews for old files.
+- **If you run a public demo:** with `DEMO_MODE=true`, visitors now enter without a password. Set
+  `DEMO_OPEN=false` before you update to keep asking for it. Drives without demo mode do not change.
+- **Going back to v2.2:** v2.2 can't open the updated database. You restore your v2.2 backup into an empty
+  one, without the changes you made after that backup. [How to go back](operations.md#upgrade-and-rollback)
 
 [All upgrade notes](release.md#upgrade-notes) · [Known limits](roadmap.md#known-correctness-and-recovery-gaps)

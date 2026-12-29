@@ -2,7 +2,7 @@
 
 [← Docs home](../README.md) · [Upload files](upload.md) · [Share files](share.md)
 
-Find your files, open them in the browser, and keep them in order.
+Find your files, open them in the browser without downloading them, and keep them in order.
 
 **On this page**
 
@@ -21,29 +21,34 @@ Find your files, open them in the browser, and keep them in order.
 
 ## Browse and organize
 
-Open **My Files**. Use **List** to compare names, dates, and sizes, or **Grid** to see thumbnails. Double-click a file to open it. On a touchscreen, tap it once. Inside a nested folder, choose the arrow button beside the folder title (**Back to** `<folder>`) to open its parent folder.
-
-Open **⋯** next to a file or folder for actions like **Rename**, **Move**, **Copy**, or **Share Link**.
+1. Open **My Files**. Double-click a file or folder to open it. On a touchscreen, tap it once.
+2. To do something with it, open **⋯** next to it and choose **Rename**, **Move**, **Copy**, **Share
+   Link** or another action.
+3. To go back to the folder above, choose the arrow beside the folder title.
 
 ![The menu of an archive in My Files, with download, organize, extract and share actions](../assets/guides/file-actions.jpg)
+
+**Grid** shows large pictures. **List** shows names, dates and sizes, one below the other.
 
 <a name="recent"></a>
 <a name="move-files-and-folders"></a>
 <a name="starred-files-and-folders"></a>
 
-| To… | Do this |
-| --- | --- |
-| Make a folder | **New → New Folder**. In **Move**, **Copy** or the **Bot imports** folder picker, you can also create a subfolder inline with **New Folder** without leaving the picker. |
-| Move items | Choose **Move**, pick a destination, then choose **Move Here**. A long folder list has a filter above it. TGDrive asks first if a link to the destination folder, or a folder above it, would give people access they don't already have. |
-| Copy items | Choose **Copy**, pick a destination, then choose **Copy Here**. [What a copy keeps](#what-a-copy-keeps) |
-| Find something you just used | Open **Recent**. From the file menu, choose **Show in Folder** to see where it is. |
-| Keep something handy | Choose **Add to Starred**. Find it in **Starred** in the sidebar. |
+- **Make a folder:** choose **New → New Folder**. While you move or copy, the list of folders has a
+  **New Folder** button too.
+- **Move items:** choose **Move**, pick a folder, then choose **Move Here**. TGDrive asks first if a link
+  to that folder, or to a folder above it, would show your files to more people.
+- **Copy items:** choose **Copy**, pick a folder, then choose **Copy Here**. [What a copy
+  keeps](#what-a-copy-keeps)
+- **Find something you just used:** open **Recent**. **Show in Folder** in the file menu opens its
+  place.
+- **Keep something handy:** choose **Add to Starred**. You find it in **Starred** in the sidebar.
 
 <details>
 <summary>Select multiple items</summary>
 
 Use **Select** or hold **Ctrl** (**Command** on Mac) as you click items.
-**Shift**-click selects a range on the current page. Filters and sorting apply to the entire folder.
+**Shift**-click selects a range on the current page.
 
 A selection stays while you change pages. To take a whole folder, select every item on the page, then choose **Select all … in this folder**.
 
@@ -112,8 +117,6 @@ Choose **Next file** or **Previous file** in the viewer. The files follow the or
 
 ### Look closely at a picture
 
-A picture opens as large as the window allows, but never larger than it is. 100% shows each of its pixels as one pixel of the page.
-
 | To… | Mouse or keyboard | Touch |
 | --- | --- | --- |
 | Zoom | Turn the wheel, or press **+** and **-** | Pinch |
@@ -121,7 +124,11 @@ A picture opens as large as the window allows, but never larger than it is. 100%
 | Move a zoomed picture | Drag it, or press the arrow keys | Drag it |
 | Fit it to the window | Press **0** | Choose **Fit image** |
 
+A picture opens as large as the window allows, but never larger than it is.
+
 ### Read a PDF
+
+![The PDF reader with page and zoom controls](../assets/pdf-reader.jpg)
 
 - **Jump to a page.** Enter its number and press **Enter**.
 - **Change the zoom.** Choose **Fit width** or **Fit page**. On a phone, tap the magnifier first.
@@ -141,7 +148,7 @@ Open a ZIP, TAR, 7z, or RAR to see its folders and files. The archive stays as i
 
 ![A ZIP open in the viewer, with two folders, two files and a download button for each file](../assets/archive-viewer.jpg)
 
-- **Look at a file.** Choose its name. This works for pictures up to 32 MiB and for text, which shows its first 256 KB. A web page or an SVG picture opens as text, so it can't run anything.
+- **Look at a file.** Choose its name. This works for pictures up to 32 MiB and for text, which shows its first 256 KiB. A web page or an SVG picture opens as text, so it can't run anything.
 - **Save a file.** Choose the download button in its row.
 - **A file has no download button.** Its row or the note above the list says why. Files in a 7z, a RAR, or a compressed TAR such as `.tar.gz` are usually packed together: choose **Extract archive**. Files with a password, or a compression TGDrive can't open here, need the archive on your device. The same goes for a file that would grow to more than 200 times its size.
 - **The list is not complete.** A long TAR or RAR shows only its first files, because TGDrive would have to read most of the archive to find the rest. Download it to see everything. [What opens without extraction](../formats.md#tar-7z-and-rar-without-extraction)
@@ -168,7 +175,7 @@ To hear or watch it from the beginning, choose **Start over** beside **Resumed a
 - **Create a ZIP.** Select the items, choose **Create ZIP**, enter a name, and start. You can add a password.
 - **Extract an archive.** Choose **Extract archive** from its menu. Pick **New folder** to put everything into a folder of its own, or **This folder** to put it next to the archive. For a locked ZIP, enter its password. Use **Retry** in **Transfers** if the password was incorrect.
 
-Follow the job in **Transfers**. It can finish with the tab closed while TGDrive stays running. Outputs in a shared folder inherit its access. [Supported archive formats](../formats.md#archive-extraction)
+Follow the job in **Transfers**. It can finish with the tab closed while TGDrive stays running. If the folder is shared, everyone with its link can open the new files too. [Supported archive formats](../formats.md#archive-extraction)
 
 - **Some items were skipped.** TGDrive can't store empty files and links. It leaves them out, saves the rest, and shows how many it skipped.
 - **The extraction failed or was cancelled.** The files saved so far stay in your drive. The transfer shows how many, such as "12 of 40 files saved". Choose **Show in Folder** to open them. **Retry** adds only the missing files.
@@ -182,7 +189,7 @@ Follow the job in **Transfers**. It can finish with the tab closed while TGDrive
 - **Empty Trash** counts every item in Trash and asks you to confirm before it deletes them permanently.
 - **Delete Permanently** removes the item from TGDrive. It also works while Telegram can't be reached. If it fails, **View Failed Items** shows why, with a retry. TGDrive also tries again at its next start.
 
-Accepted deletions can continue after you close the tab or restart TGDrive. A very large folder disappears at once; Transfers shows how far its removal is. They do not wait for a backup. The next backup records the deletion, and an older backup can still contain the item. [Backup and recovery](../backup-recovery.md)
+Accepted deletions can continue after you close the tab or restart TGDrive. A very large folder disappears at once, and **Transfers** shows how far its removal is. An older backup can still contain the item. [Backup and recovery](../backup-recovery.md)
 
 ### Why permanent deletion keeps the Telegram files
 

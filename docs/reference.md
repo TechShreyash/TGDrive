@@ -226,6 +226,23 @@ loopback, link-local, multicast and reserved ranges, `100.64.0.0/10`, IPv6 site-
 forms of these, and the public-looking addresses of cloud platforms are refused.
 [Retries and connections](performance.md#url-import-intake)
 
+### Torrents
+
+TGDrive supports BitTorrent v1 and uses the v1 data in hybrid torrents. Bare infohashes, v2-only torrents
+and IPv6 are not supported.
+
+- **Trackers:** UDP trackers with a fixed IP address (direct), and HTTP or HTTPS trackers through TGDrive's
+  own loopback proxy, which checks addresses. Unsafe or unreachable entries of a list are skipped.
+- **Web seeds:** `url-list` and magnet `ws=` over HTTP or HTTPS, through the same proxy. It refuses private
+  addresses, also after DNS and redirects. The server does not need to host padding files.
+- **Peers:** IPv4 DHT (direct) and the supported trackers. An import needs reachable peers or web seeds.
+- **Long names:** a name over 255 bytes is stored on the server under a shorter one. The file keeps its full
+  name in your drive.
+- **Empty and padding files** (`attr` contains `p`) are left out of the file list. A torrent with nothing
+  else fails with a message.
+
+[Torrent API and limits](api.md#torrent-imports)
+
 ### Deployment variables outside application Settings
 
 Docker Compose and the launcher read these. **Always run exactly one worker:** `--workers` is not a
@@ -233,7 +250,7 @@ way to scale.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `TGDRIVE_IMAGE` | `ghcr.io/techshreyash/tgdrive:latest` | Image that `compose.yaml` pulls. `compose.source.yaml` builds `tgdrive:local`. [Ready-made image](setup.md#use-a-ready-made-image) |
+| `TGDRIVE_IMAGE` | `ghcr.io/techshreyash/tgdrive:latest` | Image that `compose.yaml` pulls. `compose.source.yaml` builds `tgdrive:local`. [Ready-made image](setup-server.md#use-a-ready-made-image) |
 | `PORT` | `8000` | Port on the host. Inside the container it is always 8000 |
 | `BIND_ADDRESS` | `127.0.0.1` | Address on the host, only in the local Compose file. The server file always uses `127.0.0.1`, and Coolify publishes no port |
 | `TGDRIVE_PROXY_HOSTS` | Set by the Compose files: `coolify-proxy`, or `@gateway` on a server with its own proxy | Names of the proxies to trust, with commas. Only their private addresses count, looked up every minute. After a DNS error, the last address stays. `@gateway` is the container's own gateway |
@@ -242,7 +259,7 @@ way to scale.
 | `TGDRIVE_AUTO_SECRETS` | `true` in Compose | Makes a missing `SESSION_SECRET` for a new drive. Never an `ENCRYPTION_KEY` |
 | `TGDRIVE_RESTART_POLICY` | `no` locally, `unless-stopped` on a server | Docker does not restart a container only because it is unhealthy |
 | `TGDRIVE_MEMORY_LIMIT`, `MONGODB_MEMORY_LIMIT` | No limit | For example `2g`. Both programs adapt to it. [Choose a size](hosting.md#choose-a-server-size) |
-| `MONGODB_PASSWORD`, `MONGODB_ROOT_PASSWORD` | Required with `compose.mongodb.yaml` | MongoDB keeps the first values. **If you change them later, TGDrive can't connect.** [MongoDB on the same server](setup.md#mongodb-on-the-same-server) |
+| `MONGODB_PASSWORD`, `MONGODB_ROOT_PASSWORD` | Required with `compose.mongodb.yaml` | MongoDB keeps the first values. **If you change them later, TGDrive can't connect.** [MongoDB on the same server](setup-server.md#mongodb-on-the-same-server) |
 | `DATA_BACKING_CAPACITY_DIR`, `CACHE_BACKING_CAPACITY_DIR` | Empty | For a virtual disk that shows more space than the real one has, see below |
 
 **Check the real disk behind a virtual one.** Make an empty folder on the real disk, mount it into

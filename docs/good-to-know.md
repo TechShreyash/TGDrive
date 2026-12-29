@@ -2,7 +2,8 @@
 
 [Docs home](README.md) · [Set up TGDrive](setup.md) · [FAQ](faq.md)
 
-Read this before you store files that you care about. The most painful surprises come first.
+Read this before you store files that you care about. The most painful surprises come first. If you have
+only one minute, read [You can lose files](#you-can-lose-files).
 
 **On this page:** [You can lose files](#you-can-lose-files) ·
 [Uploads](#uploads) · [Privacy and sharing](#privacy-and-sharing) ·
@@ -12,9 +13,9 @@ Read this before you store files that you care about. The most painful surprises
 
 ### Without your encryption key, your files are gone
 
-`ENCRYPTION_KEY` in `.env` locks your files in Telegram and your backups. Nobody can
+`ENCRYPTION_KEY`, a line in the settings file `.env`, locks your files in Telegram and your backups. Nobody can
 recover it, and you can never change it, even [if somebody saw
-it](setup.md#if-somebody-saw-your-key). Save a copy in a password manager today. [Create and save the key](setup.md#save-your-encryption-key)
+it](operations.md#if-somebody-saw-your-encryption-key). Save a copy in a password manager today. [Create and save the key](setup.md#save-your-encryption-key)
 
 ### Your backup does not contain your files
 
@@ -30,14 +31,14 @@ Delete files only in TGDrive. [Rules for the channel](setup.md#2-prepare-telegra
 
 ### `docker compose down -v` can delete your database
 
-`-v` also deletes the volumes, where Docker keeps your data: unfinished uploads and, with
-MongoDB on the same server, all names and folders. Stop TGDrive with `docker compose stop`. That database is
-also lost if the server dies, so
-[download a backup](backup-recovery.md#how-backups-work) and keep it somewhere else.
+`-v` also deletes the places where Docker keeps your data: unfinished uploads and, if you followed the
+[installation](setup.md), the database MongoDB with all names and folders. Stop TGDrive with
+`docker compose stop`. That database is also lost if the computer breaks, so
+[download a backup](backup-recovery.md#make-a-backup-now) and keep it somewhere else.
 
 ### You cannot run a test copy of your drive
 
-Two TGDrives with the same `MONGODB_URI` are the same drive. The second one can't open while
+Two TGDrives with the same database address (`MONGODB_URI`) are the same drive. The second one can't open while
 the first one runs. When the first one is off, the second opens your real files, and what
 you delete there is really deleted. For a test, use another database, channel and bot.
 [When two copies fight](operations.md#two-servers-on-one-database)
@@ -85,8 +86,8 @@ are encrypted there. Older ones are not, so let nobody into the channel.
 
 ### A new password does not lock everybody out
 
-It signs out every browser. But share links and WebDAV app passwords keep working, and an
-app password opens your whole drive. If somebody got in, revoke those too, in **Shared
+It signs out every browser. But share links keep working, and so do app passwords,
+which [programs on your devices](guides/webdav.md) use. An app password opens your whole drive. If somebody got in, revoke those too, in **Shared
 Links** and **Settings → WebDAV**.
 [Change the password](operations.md#forgotten-login-password)
 
@@ -94,8 +95,8 @@ Links** and **Settings → WebDAV**.
 
 ### Editing `.env` often changes nothing
 
-`docker compose restart` does not read `.env` again. Repeat your `up -d` command, or choose
-**Redeploy** in Coolify. And once you save a setting in the app, such as the token of your
+`docker compose restart` does not read `.env` again. Repeat [your start
+command](operations.md#run-and-monitor), or choose **Redeploy** in Coolify. And once you save a setting in the app, such as the token of your
 bot, `.env` no longer changes it. [Which value counts](configuration.md#settings-in-env)
 
 ### A bot without "Edit Messages" can upload but not back up
@@ -109,8 +110,9 @@ Give each bot all three. [Set up the bot](setup.md#2-prepare-telegram)
 Plain `http://` works only on the computer that runs TGDrive. From a phone or another
 computer you need an `https://` address. The program that provides it (the proxy) can break
 uploads: nginx refuses more than 1 MB at once until you
-[change it](setup.md#https-in-front-of-tgdrive), and Coolify stops an rclone or WebDAV copy
-after 60 seconds until you [change it](setup.md#large-webdav-copies-on-coolify).
+[change it](setup-server.md#6-give-your-drive-an-https-address), and Coolify stops a copy from a program
+such as rclone after 60 seconds until you
+[change it](setup-server.md#large-webdav-copies-on-coolify).
 
 ### A bigger server rarely makes TGDrive faster
 

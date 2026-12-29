@@ -3,7 +3,7 @@
 [Docs home](README.md) · [What's new in v2.3](whats-new.md) · [Architecture](architecture.md)
 
 TGDrive is a drive for one owner on one server. Here is what was tested, what is still open, and
-what it can't do. What it can do is in the [gallery](showcase.md) and the [guides](README.md#use-tgdrive).
+what it can't do. What it can do is in the [gallery](showcase.md) and the [guides](README.md#use-your-drive).
 
 **On this page:** [Before public release](#before-public-release) ·
 [Known correctness and recovery gaps](#known-correctness-and-recovery-gaps) ·

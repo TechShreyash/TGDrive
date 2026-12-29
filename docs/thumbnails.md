@@ -1,10 +1,10 @@
-# Thumbnails, Posters, and Storyboards
+# Missing thumbnails
 
 [Docs home](README.md) · [Browse files](guides/files.md#browse-and-organize)
 
-**A file shows only an icon?** It has no preview image yet. The file itself is fine. For files
-uploaded before v2.3, [make the images once](#rebuild-existing-thumbnails). New uploads get
-theirs by themselves.
+A thumbnail is the small picture of a file in **My Files**. **A file shows only an icon?** It has no
+picture yet, or [none is possible](#what-gets-an-image). The file itself is fine. For files uploaded before
+v2.3, [make the pictures once](#rebuild-existing-thumbnails). New uploads get theirs by themselves.
 
 **On this page:** [Rebuild existing thumbnails](#rebuild-existing-thumbnails) ·
 [What gets an image](#what-gets-an-image) · [Video posters](#video-posters) ·

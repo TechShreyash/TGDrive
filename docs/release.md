@@ -90,7 +90,7 @@ python3 scripts/check_release_version.py
     relative ones do not work there. TGDrive has no `CHANGELOG.md`.
 
 Links in the app and in the guides point to `main`; downloads name the tag. To test `dev` on a server, use
-[Build deployment image](setup.md#coolify-with-a-manually-built-image).
+[Build deployment image](development.md#build-your-own-image-with-github-actions).
 
 ## Switch the guides on release day
 
@@ -100,13 +100,14 @@ published. Change them in the pull request to `main`:
 | File and section | Now | On release day |
 | --- | --- | --- |
 | [What's new](whats-new.md), top | The note **v2.3 is not published yet** | Remove the note |
-| [Project README](../README.md#get-started) | "This page shows v2.3, which is not released yet", and the v2.2.0 setup guide | Remove both sentences |
+| [Project README](../README.md#get-started) | "This page and the guides are for v2.3", and the v2.2.0 setup guide | Remove the paragraph |
 | [Roadmap](roadmap.md#before-public-release) | "v2.3 is not published yet." | Remove the sentence, and tick or move the checks that are done |
-| [Setup](setup.md), before **Before you start** | "For the published release, use the v2.2.0 guide" | Remove the sentence |
-| [Setup → Get the Compose files](setup.md#get-the-compose-files) | "v2.3 is on the branch `dev`", `git clone --branch dev`, and the ZIP link with `heads/dev.zip` | Use `main` in all three places |
-| [Setup → Coolify](setup.md#coolify), steps 1 and 2 | The branch **dev**, and `TGDRIVE_IMAGE` set to the ready-made image | Use **main**. `TGDRIVE_IMAGE` is only needed for an image that you built |
-| [Setup → Start locally](setup.md#4-start-locally) | Builds the image | Offer `docker compose up -d` first, which pulls the release |
-| [Setup → Use a ready-made image](setup.md#use-a-ready-made-image) | `tgdrive-deployment:dev`, "built by hand", and "which is not v2.3 yet" | Say that Compose pulls the release without `TGDRIVE_IMAGE` |
+| [Setup](setup.md), before step 1 | "This guide installs v2.3, which is not released yet" | Remove both sentences |
+| [Setup → step 1](setup.md#1-install-docker-and-get-tgdrive) and [Apply updates](setup.md#apply-updates-to-an-existing-drive), [Server → step 2](setup-server.md#2-prepare-the-server) | The download address ends in `heads/dev.tar.gz`, and the folder is `TGDrive-dev` | `heads/main.tar.gz` and `TGDrive-main`, also in all sentences that name the folder |
+| [Setup → step 3](setup.md#3-fill-in-your-settings) | `COMPOSE_FILE` contains `compose.source.yaml`, and step 4 builds the image | Remove it there and `--build` everywhere, so that Compose pulls the release |
+| [Server → step 4](setup-server.md#4-fill-in-the-settings), [Coolify](setup-server.md#coolify), [Operations → Upgrade from 2.2](operations.md#upgrade-from-22-or-earlier) | The line `TGDRIVE_IMAGE=…tgdrive-deployment:dev`; the branch **dev** in Coolify | Remove the line, and use **main** |
+| [Server → Use a ready-made image](setup-server.md#use-a-ready-made-image) | "which is not v2.3 yet" | Say that Compose pulls the release without `TGDRIVE_IMAGE` |
+| [Operations → Move to another host](operations.md#move-to-another-host) | "Do not forget the line `TGDRIVE_IMAGE`" | Remove the sentence |
 | [Operations → Upgrade and rollback](operations.md#upgrade-and-rollback) | Going back replaces `dev` in `TGDRIVE_IMAGE`, and `git switch dev` | Name the version tag of the image, and `main` |
 
 ## Verify a downloaded source archive

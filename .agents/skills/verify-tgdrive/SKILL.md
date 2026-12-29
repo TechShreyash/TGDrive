@@ -24,7 +24,7 @@ Select the launch branch matching the requested environment:
   server, provision a private `.env` (test owner password, empty MongoDB
   database, bot, private Telegram channel, fresh encryption key, free `PORT`
   and HTTPS proxy route per
-  [new drive setup](../../../docs/setup.md#docker-compose-on-a-server)) and a
+  [new drive setup](../../../docs/setup-server.md)) and a
   unique Compose project name (`$TGDRIVE_VERIFY_PROJECT`):
 
   ~~~bash

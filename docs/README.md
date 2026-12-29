@@ -2,64 +2,69 @@
 
 # TGDrive docs
 
-**New here? [Install TGDrive](setup.md), then read [Good to know: things that surprise
-people](good-to-know.md).** It can save your files.
+**On this page:** [Start here](#start-here) · [Use your drive](#use-your-drive) ·
+[Look after your drive](#look-after-your-drive) · [For developers](#for-developers)
 
-**Docs for v2.3** · [What's new in v2.3](whats-new.md) · [Docs for v2.2.0](https://github.com/TechShreyash/TGDrive/tree/v2.2.0/docs) · [FAQ](faq.md)
+<a name="install"></a>
+<a name="learn"></a>
 
-**On this page:** [Install](#install) · [Use TGDrive](#use-tgdrive) ·
-[Run and recover](#run-and-recover) · [Develop and contribute](#develop-and-contribute) ·
-[Learn](#learn) · [Reference](#reference)
+## Start here
 
-## Install
+1. **[Install TGDrive on your computer](setup.md)**, step by step. You need no knowledge of Docker or
+   databases. To open your drive from your phone too,
+   [install it on a server](setup-server.md).
+2. **[Things that surprise people](good-to-know.md).** Read this before you store files that you care
+   about.
 
-- **[Install TGDrive](setup.md)** and upload your first file.
-- [Run on a server with Docker Compose](setup.md#docker-compose-on-a-server) or [deploy with Coolify](setup.md#coolify).
-- [Choose where to host your drive](hosting.md#local-computer-or-server).
+First a look? [Try the demo](faq.md#can-i-try-tgdrive-before-installing-it) or
+[see pictures](showcase.md). Then: [how TGDrive works](new-user-guide.md) ·
+[your computer or a server?](hosting.md) · [questions and answers](faq.md)
 
-## Use TGDrive
+<a name="use-tgdrive"></a>
 
-| I want to… | Go to |
-| --- | --- |
-| Add files | [My device](guides/upload.md) · [Telegram bot](guides/import.md#upload-through-your-telegram-bot) · [Direct link](guides/import.md#import-from-a-url) · [Torrent](guides/import.md#import-a-torrent-or-magnet-link) |
-| Work with files | [Find and organize](guides/files.md) · [Preview and download](guides/files.md#open-preview-and-download) · [ZIP and extract](guides/files.md#create-zips-and-extract-archives) |
-| Use my computer | [rclone, Windows, macOS and Linux](guides/webdav.md) |
-| Give someone access | [Share or embed a file or folder](guides/share.md) |
-| See what’s happening | [Track transfers, check logs, and preload files](guides/transfers.md) |
+## Use your drive
 
-[Try the demo](faq.md#can-i-try-tgdrive-before-installing-it) · [See screenshots](showcase.md)
+- **[Upload files and folders](guides/upload.md)** from your device
+- **[Import files](guides/import.md)** from Telegram, a web link or a torrent
+- **[Find, open and organize files](guides/files.md):** videos, photos, PDFs, archives, Trash
+- **[Share a file or folder](guides/share.md)** with a link
+- **[Use it as a drive on your computer or phone](guides/webdav.md):** Windows, macOS, Linux, Android
+- **[See what your uploads are doing](guides/transfers.md)**, and why one failed
+- **[Which files can I open?](formats.md)** · [Missing thumbnails](thumbnails.md)
 
-## Run and recover
+<a name="run-and-recover"></a>
 
-- [Good to know: things that surprise people](good-to-know.md)
-- [Back up or recover your drive](backup-recovery.md)
-- [Update or go back](operations.md#upgrade-and-rollback)
-- [Restart](operations.md) · [Move to another server](operations.md#move-to-another-host) · [Forgot the password](operations.md#forgotten-login-password) · [Troubleshoot a problem](operations.md#troubleshooting)
-- [Change settings](configuration.md) · [Find out why TGDrive is slow](performance-tuning.md#run-a-speed-check) · [Make TGDrive faster](speed.md) · [Manage thumbnails](thumbnails.md)
+## Look after your drive
+
+- **[Back up your drive, or get it back](backup-recovery.md)** after a loss
+- **[Something does not work](operations.md#troubleshooting)**
+- **[Update TGDrive](setup.md#apply-updates-to-an-existing-drive)** ·
+  [What's new in v2.3](whats-new.md)
+- **[Set a new password](operations.md#forgotten-login-password)**
+- **[Move to another computer or server](operations.md#move-to-another-host)**
+- **[Change settings](configuration.md)**
+- **[TGDrive is slow](performance-tuning.md#run-a-speed-check)** ·
+  [How fast can it be?](speed.md)
+
+**No answer here?** [Ask in the Telegram group](https://t.me/TechZBots_Support) or
+[report a problem](https://github.com/TechShreyash/TGDrive/issues/new/choose).
+
+These guides are for v2.3. For v2.2.0, use
+[its own guides](https://github.com/TechShreyash/TGDrive/tree/v2.2.0/docs).
 
 <a name="contribute"></a>
+<a name="develop-and-contribute"></a>
+<a name="reference"></a>
 
-## Develop and contribute
+## For developers
 
-- [Make your first API request](api.md#list-files-from-your-own-software) · [Endpoint reference](api.md#endpoint-reference)
-- [Contribute to TGDrive](../CONTRIBUTING.md) · [Set up for development](development.md) · [Verify a change](verify.md)
+You don't need these pages to use TGDrive.
 
-<details>
-<summary>Project and release guides</summary>
-
-- [Architecture](architecture.md) · [Performance internals](performance.md) · [Benchmarks](benchmarks/README.md) · [Roadmap](roadmap.md)
-- [Check a release](release.md) · [Capture screenshots and video](assets/README.md)
-
-</details>
-
-## Learn
-
-[How TGDrive stores and protects files](new-user-guide.md)
-
-## Reference
-
-[Settings, limits, and security](reference.md) · [Supported formats](formats.md)
-
----
-
-[Get help in the Telegram group](https://t.me/TechZBots_Support) · [Report a docs issue](https://github.com/TechShreyash/TGDrive/issues/new/choose)
+- **Use the API:** [first request](api.md#list-files-from-your-own-software) ·
+  [all endpoints](api.md#endpoint-reference)
+- **Look something up:** [every setting, limit and security rule](reference.md) ·
+  [how it works inside](architecture.md) · [performance inside](performance.md) ·
+  [benchmarks](benchmarks/README.md)
+- **Take part:** [contribute](../CONTRIBUTING.md) · [set up the code](development.md) ·
+  [verify a change](verify.md) · [roadmap](roadmap.md)
+- **Maintain:** [release a version](release.md) · [make screenshots](assets/README.md)

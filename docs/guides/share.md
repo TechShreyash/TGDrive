@@ -31,7 +31,7 @@ A link lets other people read one file or folder. They need no account and see n
 ## Copy a Download Link
 
 A Download Link starts the download at once, without a page. Use it for download managers and
-scripts.
+other programs.
 
 > [!IMPORTANT]
 > A Download Link never asks for a password, even when the file's Share Link does. Everyone who
@@ -47,7 +47,7 @@ time, and **New Link** makes another one. The old one keeps working.
 ## Embed a file or folder in a website
 
 For a file, copy its **Share Link**. For a folder, choose **Copy Embed Link**. Put the address
-into an iframe. Everyone who can see your page can also get the link.
+into an iframe, the HTML element that shows one page inside another. Everyone who can see your page can also get the link.
 
 <details>
 <summary>Example iframe</summary>

@@ -1,12 +1,9 @@
 # See TGDrive in action
 
-[Docs home](README.md) · [User guide](README.md#use-tgdrive) · [Live demo](faq.md#can-i-try-tgdrive-before-installing-it)
+[Docs home](README.md) · [Use your drive](README.md#use-your-drive) · [Install TGDrive](setup.md)
 
-These screenshots show version 2.3 on 28 December 2026. They come from the public demo
-with sample files, or from a local test drive with made-up files and data. The pages of
-the test drive carry a **Local demo** note where they have a menu. Its numbers are
-examples. For measured numbers, see [How fast is TGDrive](speed.md).
-[Where each picture comes from](assets/README.md)
+Look around before you install anything. You can also [play the 67-second
+tour](assets/current-features.mp4) or [try the demo yourself](faq.md#can-i-try-tgdrive-before-installing-it).
 
 **On this page**
 
@@ -232,3 +229,10 @@ has an earlier design of Performance, Logs, Shared Links, Settings and Backups.
 | 0:46 | Share with a time limit |
 | 0:54 | See how your server is doing |
 | 1:03 | Keep a second copy |
+
+---
+
+These pictures show version 2.3 on 28 December 2026. They come from the public demo with sample files, or
+from a local test drive with made-up files and data, which carries a **Local demo** note where the page has
+a menu. Its numbers are examples. For measured numbers, see [How fast is TGDrive](speed.md).
+[Where each picture comes from](assets/README.md)

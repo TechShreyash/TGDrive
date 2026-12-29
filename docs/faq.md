@@ -16,12 +16,23 @@ visitor can open, change and delete it.
 
 ### What do I need to run TGDrive?
 
-A computer or a small server with Docker, a MongoDB database, a Telegram bot and a private
-channel. TGDrive is free. The server can cost money. [Which server?](hosting.md)
+A computer or a small server, and a Telegram account. The [installation](setup.md) shows how to get
+the rest: Docker, a Telegram bot and a private channel. All of this is free. A server and a domain name
+can cost money. [Your computer or a server?](hosting.md)
+
+### Do I need to know Docker or MongoDB?
+
+No. You copy the commands from the [installation](setup.md). Docker runs TGDrive, and MongoDB is the
+database that it starts next to it.
+
+### Can I open my drive from my phone?
+
+Yes, in the browser, if TGDrive runs [on a server](setup-server.md) with a domain name. TGDrive on your own
+computer opens only on that computer.
 
 ### Where are my files stored?
 
-In your private Telegram channel. MongoDB keeps only names, folders and links.
+In your private Telegram channel. The database, MongoDB, keeps only names, folders and links.
 [How it works](new-user-guide.md#what-tgdrive-needs)
 
 ## Storage and uploads
@@ -44,7 +55,7 @@ Yes. Forward them to your bot. [How to do it](guides/import.md#upload-through-yo
 ### Does uploading a folder keep it synchronized?
 
 No. An upload copies the folder once. To keep a folder in sync, use
-[rclone](guides/webdav.md#rclone).
+[rclone](guides/webdav.md#copy-and-sync-with-rclone), a free copy program.
 
 ### Can I resume an interrupted upload?
 
@@ -73,7 +84,7 @@ unencrypted. Your server can read everything, because it opens the files for you
 
 ### What should I keep in case I lose my drive?
 
-Your `ENCRYPTION_KEY`, a downloaded backup and a copy of `.env`, all outside the server. The
+Your `ENCRYPTION_KEY`, a downloaded backup and a copy of the settings file `.env`, all outside the server. The
 backup does not contain your files, so also keep the channel.
 [What to save, and how to restore](backup-recovery.md)
 
@@ -89,8 +100,8 @@ Yes. Those messages are your files. [What you can do](operations.md#if-someone-c
 
 ### Can I use TGDrive as a drive on my computer?
 
-Yes, over WebDAV: with rclone, Windows Explorer, macOS Finder or a Linux file manager.
-[Connect a computer](guides/webdav.md)
+Yes, on Windows, macOS and Linux, for example as a drive letter in File Explorer.
+[Choose your device](guides/webdav.md)
 
 ### Can I use TGDrive from my own software?
 

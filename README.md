@@ -29,6 +29,8 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 
 ## Features
 
+<p align="center"><a href="docs/speed.md"><img src="docs/assets/readme/speed.webp" alt="Fast, also with many people at once. 502 Mbps download from Telegram, 469 Mbps upload to Telegram, 5.2 Gbps from the server's cache, 300 people watch the same HD video at the same time, 24 ms for a click while 100 people use the drive, 1 million files in one drive. Measured with 4 CPU cores, 8 GB of memory and 11 bots." width="100%"></a></p>
+
 <p align="center">
   <a href="docs/faq.md#are-there-storage-or-upload-limits"><img src="docs/assets/readme/card-storage.webp" alt="No storage limit: TGDrive sets none. A large file is split for Telegram and comes back as one" width="410"></a>
   <a href="docs/new-user-guide.md"><img src="docs/assets/readme/card-private.webp" alt="Encrypted before it leaves: your server locks every upload with your own key. Telegram sees only random names and can't read the files" width="410"></a>
@@ -40,9 +42,57 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
   <a href="docs/guides/share.md"><img src="docs/assets/readme/card-share.webp" alt="Share with a link: send one file or a whole folder, with a password and an end date" width="410"></a>
 </p>
 
-- **Ready for a loss.** TGDrive [backs up names and folders](docs/backup-recovery.md) to Telegram by itself. A second channel can keep a copy of the files.
-- **Hard to lose by accident.** Deleted files wait in [Trash](docs/guides/files.md#browse-and-organize), and [interrupted uploads go on](docs/guides/upload.md#recover-an-interrupted-upload).
-- **And more:** [search and stars](docs/guides/files.md#browse-and-organize), [ZIPs](docs/guides/files.md#create-zips-and-extract-archives), [your phone](docs/showcase.md#browse-and-organize), [embedding in your website](docs/guides/share.md#embed-a-file-or-folder-in-a-website), an [HTTP API](docs/api.md). [More pictures](docs/showcase.md) · [New in v2.3](docs/whats-new.md)
+### Everything TGDrive can do
+
+**Get files in**
+
+- [Upload files and whole folders](docs/guides/upload.md). Interrupted uploads [go on where they stopped](docs/guides/upload.md#recover-an-interrupted-upload).
+- [Import web links](docs/guides/import.md#import-from-a-url), also many at once. Import [torrents and magnet links](docs/guides/import.md#import-a-torrent-or-magnet-link), and choose which files you want.
+- [Forward files to your Telegram bot](docs/guides/import.md#upload-through-your-telegram-bot). You choose the folder and who may use the bot.
+
+**Keep them in order**
+
+- [Folders, search, stars, Recent and sorting](docs/guides/files.md#browse-and-organize), as a list or a grid, in light and dark.
+- Move, rename and delete many items at once. [Copy](docs/guides/files.md#what-a-copy-keeps) them in moments, without a new upload.
+- [Trash](docs/guides/files.md#trash-and-permanent-deletion) brings deleted files back.
+- [Create ZIPs](docs/guides/files.md#create-zips-and-extract-archives), also with a password. Extract ZIP, TAR, 7z and RAR into your drive.
+
+**Open them**
+
+- [Videos](docs/guides/files.md#open-preview-and-download) with subtitles, audio tracks, chapters and pictures on the timeline. [Music](docs/formats.md#file-previews) with its cover.
+- [Photos with zoom](docs/guides/files.md#look-closely-at-a-picture), [PDFs with search](docs/guides/files.md#read-a-pdf), Markdown, text and code in colour.
+- [Archives](docs/guides/files.md#open-one-file-from-an-archive): look inside a ZIP, TAR, 7z or RAR before you extract it.
+- [Go on where you stopped](docs/guides/files.md#resume-playback-or-reading) in a video, a song or a PDF, also on another device.
+- [Thumbnails](docs/thumbnails.md) for photos, videos, PDFs and music.
+
+**Share them**
+
+- [Share Links](docs/guides/share.md#share-and-revoke) for a file or a folder, with a password and an end date. Take them back at any time.
+- [Download Links](docs/guides/share.md#copy-a-download-link) that start at once, for download managers and scripts.
+- [Embed](docs/guides/share.md#embed-a-file-or-folder-in-a-website) a player, a picture or a folder in your website.
+
+**Connect programs**
+
+- [rclone and WebDAV](docs/guides/webdav.md): mount, copy, sync and back up from your computer or phone. Each device gets its own password, which can be read-only.
+- [HTTP API](docs/api.md) for your own software: files, folders, uploads, links and jobs.
+
+**Keep them safe**
+
+- [Encryption](docs/reference.md#stored-file-encryption) with your own key, for files, previews and backups.
+- [Automatic backups](docs/backup-recovery.md#how-backups-work) of names, folders and links to Telegram. With an empty database, TGDrive offers to restore the drive.
+- [A backup channel](docs/backup-recovery.md#add-a-backup-channel) keeps a second copy of every file.
+- [Checksums](docs/reference.md#stored-file-encryption) compare each part that TGDrive stores.
+
+**Run it**
+
+- [Small or large server](docs/hosting.md#choose-a-server-size): from 512 MB of memory. TGDrive measures the server and chooses its own limits.
+- [Several bots](docs/setup.md#additional-bots-and-premium-accounts) share the work. A cache and [preloading](docs/guides/transfers.md#preload-a-file-for-smoother-playback-and-downloads) make popular files instant.
+- [Speed check](docs/performance-tuning.md#run-a-speed-check) finds the slowest part of your server and says what to do.
+- [Transfers](docs/guides/transfers.md) and [logs](docs/guides/transfers.md#read-logs) in plain words, with retry. [Speed limits](docs/configuration.md#transfer-limits) for your line.
+- [Goes on by itself](docs/operations.md#after-a-shutdown-crash-or-network-loss) after a restart, a crash or a lost connection.
+- [Public demo mode](docs/configuration.md#public-demo-mode) lets visitors try your drive without a password.
+
+[See more pictures](docs/showcase.md) · [New in v2.3](docs/whats-new.md) · [Supported formats](docs/formats.md)
 
 ## How it works
 
@@ -53,10 +103,12 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 ## Get started
 
 1. <a name="try-the-demo"></a><a name="try-the-public-demo"></a>**[Try the demo](https://tgdrive.nexgenbots.us/)**, without an account. Every visitor can open and delete what you upload, so use nothing private.
-2. **Get four things:** Docker, a MongoDB database, a Telegram bot and a private channel. The guide sets up each one.
-3. **[Install it on your computer](docs/setup.md)**, or [on a server](docs/setup.md#hosting-beyond-your-machine) to open your drive from anywhere. [A small server is enough](docs/hosting.md#choose-a-server-size).
+2. **[Install it on your computer](docs/setup.md).** Six steps, on Windows, macOS or Linux. You need a Telegram account; the guide shows how to get everything else, for free.
+3. **[Install it on a server](docs/setup-server.md)** if you want to open your drive from your phone or send links to others. This needs a domain name. [A small server is enough](docs/hosting.md#choose-a-server-size).
 
-This page shows v2.3, which is not released yet: the guide installs it from the `dev` branch. The newest release is v2.2.0, with [its own guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md).
+Did somebody else set up a drive and give you its address? You install nothing: [use it on your phone or computer](docs/README.md#use-your-drive).
+
+This page and the guides are for v2.3. Take it for a new drive: it works, but it is not officially released yet. The newest release is v2.2.0, with [its own guide](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/setup.md).
 
 ## Before you start
 
@@ -65,8 +117,8 @@ This page shows v2.3, which is not released yet: the guide installs it from the 
 > for good. Nobody can recover it, and it can never be changed.
 
 - **Your files depend on Telegram.** If you lose the channel or delete its messages, the files are gone, unless you added a [backup channel](docs/backup-recovery.md#add-a-backup-channel).
-- **The server must keep running.** While it is off, your drive and all links are offline.
-- **A file must first fit on the server's disk.** It waits there until Telegram has it. [Limits for one file](docs/faq.md#are-there-storage-or-upload-limits)
+- **TGDrive must keep running.** While your computer or server is off, your drive and all links are offline.
+- **A file must first fit on the disk of that computer or server.** It waits there until Telegram has it. [Limits for one file](docs/faq.md#are-there-storage-or-upload-limits)
 
 [**Good to know: things that surprise people**](docs/good-to-know.md) takes four minutes to read.
 
@@ -74,7 +126,7 @@ This page shows v2.3, which is not released yet: the guide installs it from the 
 
 ## Documentation
 
-**[All guides](docs/README.md)** · [Good to know](docs/good-to-know.md) · [Upload files](docs/guides/upload.md) · [Back up or restore](docs/backup-recovery.md) · [HTTP API](docs/api.md) · [FAQ](docs/faq.md)
+**[All guides](docs/README.md)** · [Install](docs/setup.md) · [Upload files](docs/guides/upload.md) · [Back up or restore](docs/backup-recovery.md) · [Something does not work](docs/operations.md#troubleshooting) · [FAQ](docs/faq.md)
 
 <a name="updates-and-support"></a>
 <a name="contribute"></a>
