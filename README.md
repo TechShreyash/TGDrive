@@ -16,10 +16,6 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 <a href="docs/setup.md"><img src="docs/assets/readme/button-install.webp" alt="Install TGDrive" height="44"></a>
 <a href="docs/README.md"><img src="docs/assets/readme/button-docs.webp" alt="Read the docs" height="44"></a>
 
-[![Latest release](https://img.shields.io/github/v/release/TechShreyash/TGDrive?style=flat-square&color=3157ff)](https://github.com/TechShreyash/TGDrive/releases/latest)
-[![CI](https://img.shields.io/github/actions/workflow/status/TechShreyash/TGDrive/ci.yml?branch=dev&style=flat-square&label=tests)](https://github.com/TechShreyash/TGDrive/actions/workflows/ci.yml?query=branch%3Adev)
-[![License](https://img.shields.io/github/license/TechShreyash/TGDrive?style=flat-square&color=3157ff)](LICENSE)
-
 <a name="see-it-in-action"></a>
 
 <a href="docs/showcase.md"><img src="docs/assets/readme/hero.webp" alt="TGDrive on a computer and on a phone: folders, and previews of a video, photos, a PDF, a song and a map" width="100%"></a>
