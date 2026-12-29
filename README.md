@@ -29,7 +29,9 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 
 ## Features
 
-<p align="center"><a href="docs/speed.md"><img src="docs/assets/readme/speed.webp" alt="Fast, also with many people at once. 502 Mbps from Telegram to you. 469 Mbps from your server to Telegram, with several bots. 5.2 Gbps from the server's cache, if your line can carry it. 300 people can stream one cached video, with a line of 3 Gbps. 24 ms or less for 95 % of clicks while 100 people browse. 1 million files listed in a test drive. Measured with 4 CPU cores, 8 GB of memory and 11 bots; the people were simulated on the same server." width="100%"></a></p>
+<p align="center"><a href="docs/speed.md"><img src="docs/assets/readme/speed.webp" alt="Fast, also with many people at once. What TGDrive itself can do on a good server: 502 Mbps download of a file that is still in Telegram, 469 Mbps upload from the server to Telegram, 5.2 Gbps download of a preloaded file from the server's cache. 300 people can stream one preloaded video on a 3 Gbps line, 95 % of clicks take 24 ms or less while 100 people browse, 1 million files listed in a test drive. Measured inside one server with 4 CPU cores, 8 GB of memory and 11 bots; the people were simulated." width="100%"></a></p>
+
+**Will you see these speeds?** Only if your connection can carry them. A download can't be faster than the slowest part of the way: Telegram → server → your internet. With 100 Mbps at home you get at most 100 Mbps, also for a [preloaded file](docs/guides/transfers.md#preload-a-file-for-smoother-playback-and-downloads). The [speed check](docs/performance-tuning.md#run-a-speed-check) shows your own slowest part. [How it was measured](docs/speed.md)
 
 <p align="center">
   <a href="docs/faq.md#are-there-storage-or-upload-limits"><img src="docs/assets/readme/card-storage.webp" alt="No storage limit: TGDrive sets none. A large file is split for Telegram and comes back as one" width="410"></a>

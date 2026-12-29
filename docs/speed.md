@@ -19,6 +19,11 @@ its release (revision `7e88039b`, December 2026).
 
 <!-- headline:end -->
 
+**These speeds are what TGDrive itself can do.** They were measured inside the server, without the
+internet between the server and a person. Your download can't be faster than the slowest part of the
+way: Telegram → server → your connection. On a line of 100 Mbps, you get at most 100 Mbps, also for a
+file in the cache.
+
 Three things that surprise most people:
 
 - **A larger server does not send files to Telegram faster.** One core was as fast as twelve.

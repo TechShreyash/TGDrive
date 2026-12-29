@@ -47,7 +47,8 @@ h2 { font: 640 45px/1.12 Fraunces, serif; letter-spacing: -.015em; }
 /* Speed */
 #speed { width: 1840px; padding: 62px 70px 54px; }
 #speed h2 { font-size: 56px; }
-#speed section { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-top: 44px; }
+#speed .lead { margin-top: 16px; color: #dbe4f6; font-size: 31px; }
+#speed section { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-top: 38px; }
 #speed section div { padding: 34px 38px 32px; border-radius: 26px; background: #0a101b99; box-shadow: inset 0 0 0 2px #ffffff24; }
 #speed b { display: block; font: 680 74px/1 Fraunces, serif; letter-spacing: -.02em; white-space: nowrap; }
 #speed i { color: #9db4ff; font: 650 36px/1 Instrument, sans-serif; letter-spacing: 0; }
@@ -73,8 +74,9 @@ h2 { font: 640 45px/1.12 Fraunces, serif; letter-spacing: -.015em; }
 <!-- The numbers are those of docs/speed.md. Change them together. -->
 <div data-out="speed" id="speed" class="panel">
   <h2>Fast, also with many people at once</h2>
-  <section><div><b>502<i> Mbps</i></b><span>from Telegram to you: 1 GB in 17 seconds</span></div><div><b>469<i> Mbps</i></b><span>from your server to Telegram, with several bots</span></div><div><b>5.2<i> Gbps</i></b><span>from the server's cache, if your line can carry it</span></div><div><b>300<i> people</i></b><span>can stream one cached video, with a line of 3 Gbps</span></div><div><b>24<i> ms</i></b><span>or less for 95 % of clicks while 100 people browse</span></div><div><b>1 million<i> files</i></b><span>listed in a test drive. A huge folder opens in 0.2 s</span></div></section>
-  <p>Measured with 4 CPU cores, 8 GB of memory and 11 bots. The people were simulated on the same server. Your line sets your limit.</p>
+  <p class="lead">What TGDrive itself can do on a good server. Your internet connection is usually slower, and then it sets your speed.</p>
+  <section><div><b>502<i> Mbps</i></b><span>download of a file that is still in Telegram</span></div><div><b>469<i> Mbps</i></b><span>upload from your server to Telegram</span></div><div><b>5.2<i> Gbps</i></b><span>download of a preloaded file, from the server's cache</span></div><div><b>300<i> people</i></b><span>can stream one preloaded video, on a 3 Gbps line</span></div><div><b>24<i> ms</i></b><span>or less for 95 % of clicks while 100 people browse</span></div><div><b>1 million<i> files</i></b><span>listed in a test drive. A huge folder opens in 0.2 s</span></div></section>
+  <p>Measured inside one server with 4 CPU cores, 8 GB of memory and 11 bots. The people were simulated.</p>
 </div>
 
 <!-- Why people choose TGDrive comes first, what every drive needs comes after. -->
