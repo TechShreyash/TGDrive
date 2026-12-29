@@ -329,6 +329,8 @@ def test_restore_defaults_is_reviewable_scoped_and_durable(server, desktop, widt
     policy = page.request.get(server.url + "/api/v1/settings/performance").json()
     assert policy["upload_split_mib"] == 2000
     assert policy["timezone"] == "UTC"
+    # The notice stays while the mouse is on it, and it can cover the button.
+    page.get_by_role("button", name="Dismiss Notification", exact=True).click()
     split.fill("2001")
     page.get_by_role("button", name="Save Performance Settings", exact=True).click()
     expect(page.locator(".performance-settings").get_by_role("alert")).to_contain_text(

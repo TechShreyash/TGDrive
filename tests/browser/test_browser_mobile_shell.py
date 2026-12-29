@@ -296,6 +296,10 @@ def test_only_a_press_opens_or_closes_tools_and_settings(
         def drawer():
             if page.locator(".sidebar").get_attribute("inert") is not None:
                 page.get_by_role("button", name="Toggle Navigation", exact=True).click()
+                # The drawer slides in; positions are final when it has arrived.
+                page.wait_for_function(
+                    "document.querySelector('.sidebar').getBoundingClientRect().x === 0"
+                )
 
         drawer()
         navigation = page.get_by_role("navigation", name="Drive pages")

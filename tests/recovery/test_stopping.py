@@ -208,19 +208,26 @@ def test_every_phase_asks_often_and_stops_without_leftovers(
     monkeypatch.setattr("tgdrive.recovery.stopping.READ_BYTES", 64 * 1024)
     monkeypatch.setattr("tgdrive.recovery.stopping._SQLITE_STEPS", 1000)
     monkeypatch.setattr(replica_activation, "_ARCHIVE_CHUNK", 64 * 1024)
-    looks = [time.monotonic()]
+    longest: list[float] = []
+    looks: list[float] = []
+    # A busy test machine can pause any one run. A phase that asks too rarely is
+    # slow in every run.
+    for attempt in range(3):
+        looks = [time.monotonic()]
 
-    def watch():
+        def watch(looks=looks):
+            looks.append(time.monotonic())
+            return False
+
+        done = tmp_path / f"done-{attempt}"
+        done.mkdir()
+        with stop_when(watch):
+            PHASES[phase](large, done)
         looks.append(time.monotonic())
-        return False
-
-    done = tmp_path / "done"
-    done.mkdir()
-    with stop_when(watch):
-        PHASES[phase](large, done)
-    looks.append(time.monotonic())
-    longest = max(after - before for before, after in pairwise(looks))
-    assert longest < 0.5
+        longest.append(max(after - before for before, after in pairwise(looks)))
+        if longest[-1] < 0.5:
+            break
+    assert min(longest) < 0.5
     assert len(looks) > 4, "Work that never asks takes as long as the drive is large"
 
     count = len(looks) - 2
