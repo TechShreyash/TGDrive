@@ -286,8 +286,12 @@ class Collection:
         return None if row is None else _project(row, projection)
 
     @_locked
-    def aggregate(self, pipeline, **_kwargs):
+    def aggregate(self, pipeline, *, session=None, **_kwargs):
         """Evaluate the aggregation shapes used by the catalog tests."""
+        if isinstance(session, TransactionSession) and any(
+            "$unionWith" in stage for stage in pipeline
+        ):
+            raise OperationFailure("Not supported in a transaction: $unionWith", 263)
         rows: list[Any] = list(self.rows)
         for stage in pipeline:
             if "$match" in stage:
@@ -559,6 +563,10 @@ class Database:
         return self[name]
 
 
+class TransactionSession:
+    """Marks work inside a transaction, where MongoDB refuses some stages."""
+
+
 class FakeMongoBackend:
     def __init__(self):
         self._lock = threading.RLock()
@@ -593,7 +601,7 @@ class FakeMongoBackend:
                 for name, value in self.db.collections.items()
             }
             try:
-                yield object()
+                yield TransactionSession()
             except BaseException:
                 for name, collection in self.db.collections.items():
                     collection.rows = before.get(name, [])

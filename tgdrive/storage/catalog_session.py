@@ -98,6 +98,11 @@ class CatalogSession:
         """The open write transaction's changes."""
         return getattr(self._local, "change", None)
 
+    @property
+    def writing(self) -> bool:
+        """Whether this thread is inside a write transaction."""
+        return self._pending is not None
+
     def close(self) -> None:
         self._closed = True
 

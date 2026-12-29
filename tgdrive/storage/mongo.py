@@ -134,6 +134,19 @@ def _server_time(seconds: int) -> dict[str, Any]:
     return {"$dateAdd": {"startDate": "$$NOW", "unit": "second", "amount": seconds}}
 
 
+def _log_refusal(error: PyMongoError) -> None:
+    """Name the cause; the message itself could contain private values."""
+    code = getattr(error, "code", None)
+    details = getattr(error, "details", None)
+    name = details.get("codeName") if isinstance(details, dict) else None
+    logger.warning(
+        "MongoDB transaction failed error_type=%s code=%s name=%s",
+        type(error).__name__,
+        code,
+        name,
+    )
+
+
 def _is_transient(error: PyMongoError) -> bool:
     """Whether nothing was saved and the transaction can simply run again."""
     label = "TransientTransactionError"
@@ -693,6 +706,7 @@ class MongoBackend:
             except PyMongoError as error:
                 if _is_transient(error):
                     raise TransactionConflict(_TRANSACTION_FAILED) from None
+                _log_refusal(error)
                 raise DatabaseUnavailable(_TRANSACTION_FAILED) from None
             self._committed()
 
@@ -728,7 +742,8 @@ class MongoBackend:
                         read_concern=ReadConcern("snapshot"),
                         write_concern=_MAJORITY,
                     )
-            except PyMongoError:
+            except PyMongoError as error:
+                _log_refusal(error)
                 raise DatabaseUnavailable(_TRANSACTION_FAILED) from None
             self._committed()
             return result

@@ -179,6 +179,12 @@ class MongoStore:
             yield session
 
     @contextmanager
+    def metadata_snapshot(self):
+        """Several reads of one catalog state; writers do not wait for them."""
+        with self._transaction(snapshot=True):
+            yield
+
+    @contextmanager
     def metadata_batch(self):
         """Several changes in one transaction; see ``metadata_change``."""
         with self._transaction(write=True):

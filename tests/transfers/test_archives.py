@@ -19,6 +19,7 @@ from tgdrive.core import encryption
 from tgdrive.core.config import Settings
 from tgdrive.observability.owner_logs import OwnerLogs
 from tgdrive.storage.demo_files import DemoFilesReadOnly
+from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.transfers import archives, tasks
 from tgdrive.transfers.archives import ArchiveError, archive_members, zip_manifest
@@ -731,6 +732,20 @@ async def test_archive_reads_multipart_sources_and_checks_their_hashes(tmp_path)
             io.BytesIO(ledger.messages[output["message_id"]].content)
         ) as archive:
             assert archive.read("logical.bin") == b"firstsecond"
+    finally:
+        await dispose(manager)
+
+
+async def test_the_first_zip_after_a_restart_reads_its_folder(tmp_path):
+    manager, ledger, _ = await manager_for(tmp_path)
+    try:
+        folder = manager.store.create_folder("/", "Folder")
+        path = manager.store.resolve_id(folder["id"])
+        source(manager, ledger, "a.txt", b"a", path)
+        restarted = MongoStore(manager.store.backend)
+        assert len(archive_members(restarted, [path])) == 2
+        with restarted.metadata_batch():
+            assert len(restarted.list_page(path)["items"]) == 1
     finally:
         await dispose(manager)
 

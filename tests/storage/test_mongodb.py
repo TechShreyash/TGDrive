@@ -552,6 +552,23 @@ def test_atomic_batch_rollback_and_savepoint(store, backend):
     assert loaded[second["id"]]["name"] == "Final"
 
 
+def test_a_new_process_reads_folders_for_a_zip_and_inside_a_change(store, backend):
+    from tgdrive.transfers.archives import archive_members
+
+    top = store.create_folder("/", "Top")
+    store.create_folder(path(top), "Inner")
+    for number in range(120):
+        store.add_file(path(top), f"{number:03}.txt", number + 1, 1)
+    # A new store remembers no folder, as after a restart.
+    assert len(archive_members(MongoStore(backend), [path(top)])) == 122
+    fresh = MongoStore(backend)
+    with fresh.metadata_batch():
+        first = fresh.list_page(path(top), limit=100)
+        rest = fresh.list_page(path(top), limit=100, after=first["next_cursor"])
+    names = [row["name"] for row in first["items"] + rest["items"]]
+    assert names == ["Inner", *(f"{number:03}.txt" for number in range(120))]
+
+
 def test_folder_manifest_retry_move_search_and_uniqueness(store):
     request_id = "folder-request-id-12345"
     result = store.prepare_folder_tree("/", "Root", [["Inner"]], request_id)

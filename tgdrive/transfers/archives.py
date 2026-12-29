@@ -204,7 +204,7 @@ def archive_members(store, paths):
                     break
                 page = store.list_page(path, limit=100, after=page["next_cursor"])
 
-    with store.metadata_batch():
+    with store.metadata_snapshot():
         for path in selected:
             visit(path, (), True)
     return result

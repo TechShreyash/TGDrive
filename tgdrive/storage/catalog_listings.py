@@ -331,19 +331,21 @@ class CatalogListingsDomain:
         ]
         if count is not None:
             parts.append(self._count_stages(count))
-        first, *others = parts
+        if self._session.writing:
+            pipelines = parts  # MongoDB refuses $unionWith in a transaction.
+        else:
+            first, *others = parts
+            union = ({"$unionWith": {"coll": "nodes", "pipeline": p}} for p in others)
+            pipelines = [[*first, *union]]
         found, counts = [], {}
-        for row in self._session.db.nodes.aggregate(
-            [
-                *first,
-                *({"$unionWith": {"coll": "nodes", "pipeline": p}} for p in others),
-            ],
-            session=self._session.session,
-        ):
-            if "n" in row:
-                counts[row["_id"]] = row["n"]
-            else:
-                found.append(row)
+        for pipeline in pipelines:
+            for row in self._session.db.nodes.aggregate(
+                pipeline, session=self._session.session
+            ):
+                if "n" in row:
+                    counts[row["_id"]] = row["n"]
+                else:
+                    found.append(row)
         # The union promises no order. Python compares these keys like MongoDB.
         fields = [field for field, _ in ordering]
         found.sort(
