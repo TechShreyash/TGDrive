@@ -553,7 +553,8 @@ async def test_read_parts_leave_memory_at_once() -> None:
         return DownloadIterator([bytes(MIB // 2), bytes(MIB // 2)])
 
     def finished() -> set[asyncio.Task[Any]]:
-        found = (item for item in gc.get_objects() if isinstance(item, asyncio.Task))
+        # Not isinstance: it asks an object, and weak proxies of other tests can be dead.
+        found = (o for o in gc.get_objects() if issubclass(type(o), asyncio.Task))
         return {item for item in found if item.done()}
 
     client = transport_client(SimpleNamespace(iter_download=read))
