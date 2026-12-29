@@ -69,7 +69,7 @@ DPKG
 echo "Debian package refresh: $APT_REFRESH"
 timeout 5m apt-get update -o APT::Update::Error-Mode=any
 DEBIAN_FRONTEND=noninteractive timeout 12m apt-get upgrade -y --no-install-recommends
-DEBIAN_FRONTEND=noninteractive timeout 12m apt-get install -y --no-install-recommends libarchive13t64 ffmpeg poppler-utils aria2 qpdf util-linux
+DEBIAN_FRONTEND=noninteractive timeout 12m apt-get install -y --no-install-recommends libarchive13t64 libpng16-16t64 libtiff6 ffmpeg poppler-utils aria2 qpdf util-linux
 for tool in ffmpeg ffprobe pdftoppm aria2c qpdf prlimit; do
     # Fail the build if a tool needs a library that is not in the image.
     ldd "$(command -v "$tool")" > /tmp/tgdrive-libraries
@@ -77,6 +77,10 @@ for tool in ffmpeg ffprobe pdftoppm aria2c qpdf prlimit; do
         echo "$tool cannot start" >&2
         exit 1
     fi
+done
+# The renderer reads very large pictures with these two directly (picture_rows.py).
+for library in libpng16.so.16 libtiff.so.6; do
+    ldconfig -p | grep -q "$library" || { echo "$library is missing" >&2; exit 1; }
 done
 rm "$APT_CONFIG" /tmp/tgdrive-libraries
 unset APT_CONFIG

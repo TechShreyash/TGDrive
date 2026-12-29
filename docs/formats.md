@@ -32,6 +32,21 @@ own list](https://github.com/TechShreyash/TGDrive/blob/v2.2.0/docs/usage.md#open
 [Open or download a file](guides/files.md#open-preview-and-download) ·
 [Fix a playback problem](guides/files.md#video-wont-start-or-keeps-buffering)
 
+<a name="very-large-pictures"></a>
+
+**Very large pictures:** a thumbnail of a HEIC, PNG, TIFF or usual JPEG with 100 megapixels works even on
+a server with 512 MB. A few other kinds must be in memory as a whole. If they don't fit, the file keeps its
+icon, and you can still open and download it:
+
+| Picture | Memory it needs | Server with 512 MB | Server with 1 GB |
+| --- | --- | --- | --- |
+| WebP without loss, 24 megapixels; AVIF or progressive JPEG, 48 megapixels | 190 MB | Only if enough is free | Works |
+| WebP without loss, 48 megapixels | 300 MB | No thumbnail | Works |
+| BMP, or progressive JPEG in full colour (4:4:4), 48 megapixels | 330 MB | No thumbnail | Works |
+| WebP without loss or BMP, 100 megapixels | 570 MB | No thumbnail | No thumbnail |
+
+After you give the server more memory, [make the missing pictures](thumbnails.md#rebuild-existing-thumbnails).
+
 <details>
 <summary>Exact limits of the previews</summary>
 

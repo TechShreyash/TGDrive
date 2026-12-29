@@ -246,3 +246,12 @@ def test_the_startup_line_and_the_snapshot_name_the_server():
     report = sizing.snapshot()
     assert report["server"]["memory_bytes"] == 4 * GIB
     assert report["sizes"]["database_connections"] == 40
+
+
+@pytest.mark.parametrize("name", SERVERS)
+def test_one_large_picture_leaves_room_for_the_app_and_viewers(name):
+    server = SERVERS[name]
+    sizes = choose(server)
+    memory = server.memory_bytes or sizing.ASSUMED_MEMORY
+    assert sizes.lone_helper_bytes >= sizes.helper_bytes
+    assert sizes.lone_helper_bytes + sizing.APP_BYTES + sizes.stream_bytes < memory

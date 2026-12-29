@@ -35,6 +35,7 @@ CHUNK_BYTES = 10 * MIB  # An 8 MiB upload chunk in a buffer that grows.
 TRANSFER_BYTES = 4 * MIB  # The parts that a transfer sends to Telegram.
 CONNECTION_BYTES = 2 * MIB  # The receive buffer of an import connection.
 HELPER_BYTES = 128 * MIB  # FFmpeg with a 12 megapixel picture.
+RENDERER_BYTES = 512 * MIB  # Its own limits let no picture use more.
 TORRENT_BYTES = 32 * MIB  # One aria2 program with a small write cache.
 # A block in flight also exists for a moment as encrypted and joined copies.
 STREAM_COPIES = 1.5
@@ -89,6 +90,7 @@ class Sizes:
     block_cache_bytes: int  # Blocks shared between downloads of one file.
     listing_cache_bytes: int  # Contents of ZIP files and books.
     helper_bytes: int  # FFmpeg, archive and PDF programs together.
+    lone_helper_bytes: int  # One large picture, while no other helper runs.
     torrent_bytes: int  # All aria2 programs together.
     planned_bytes: int  # Everything above at once, plus the app itself.
 
@@ -187,6 +189,13 @@ def choose(server: Server) -> Sizes:
         block_cache_bytes=blocks,
         listing_cache_bytes=listings,
         helper_bytes=helpers,
+        # The caches are given back for it, but never the memory of viewers.
+        lone_helper_bytes=max(
+            helpers,
+            _between(0, usable - APP_BYTES - stream * STREAM_COPIES, RENDERER_BYTES)
+            // MIB
+            * MIB,
+        ),
         torrent_bytes=torrents,
         planned_bytes=int(
             app

@@ -30,9 +30,10 @@ stop. Your files stay in Telegram.
 ## Choose a server size
 
 - **Small: 1 core, 1 GB of memory, 20 GB SSD.** Good for browsing, uploads and downloads, and one or two
-  videos at a time. Previews, archives and torrents run one at a time. Pictures of about 48 megapixels in
-  PNG or HEIC get no thumbnail, and very large archives can fail with a message. 512 MB is enough if the
-  database runs [at MongoDB Atlas](setup-server.md#mongodb-atlas).
+  videos at a time. Previews, archives and torrents run one at a time. Phone photos of 48 megapixels get
+  a thumbnail, but [a few very large pictures](formats.md#very-large-pictures) do not. Very large archives
+  can fail with a message. 512 MB is enough if the database runs
+  [at MongoDB Atlas](setup-server.md#mongodb-atlas).
 - **Normal: 2 cores, 4 GB, 40 GB SSD.** Good for everything that one person or a family does, with the
   database [on the same server](setup-server.md#mongodb-on-the-same-server). Dozens of new viewers at
   once, or many archives, take longer.

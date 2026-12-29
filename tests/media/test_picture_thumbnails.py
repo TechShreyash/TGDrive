@@ -104,7 +104,7 @@ def test_large_tiled_heic_renders_within_the_worker_memory_limit(
     assert _near(_pixels(thumbnail, 480, 360), 480, 240, 180, RED)
 
 
-@pytest.mark.parametrize("mebibytes", [200, 260, 307, 330])
+@pytest.mark.parametrize("mebibytes", [20, 40, 60, 200])
 def test_a_tiled_photo_is_never_a_single_tile_when_memory_is_short(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mebibytes: int
 ) -> None:
@@ -195,8 +195,8 @@ def _run_worker(picture: Path, change: str) -> subprocess.CompletedProcess[bytes
 
 def test_worker_names_the_cause_when_memory_runs_out(tmp_path: Path) -> None:
     picture = tmp_path / "private-name.png"
-    _large_png(picture, 8064, 6048, (*BLUE, 255))
-    result = _run_worker(picture, "worker.IMAGE_MAX_ALLOC = 64 * 1024**2")
+    _large_png(picture, 4032, 3024, (*BLUE, 255))
+    result = _run_worker(picture, "worker.IMAGE_MAX_ALLOC = 32 * 1024**2")
     assert result.stdout == b""
     assert b"Cannot allocate memory" in result.stderr
     assert b"private-name" not in result.stderr
@@ -281,13 +281,17 @@ def test_only_readable_audio_is_reported_as_having_no_artwork(tmp_path: Path) ->
     assert asyncio.run(generate(song, song.name, raise_no_artwork=True)) is None
 
 
-async def test_the_smallest_server_renders_photos_one_at_a_time(tmp_path, monkeypatch):
-    """A 512 MB container still previews a phone photo and skips an extreme one."""
+async def test_the_smallest_server_renders_photos_one_at_a_time(
+    tmp_path, monkeypatch, caplog
+):
+    """A 512 MB container previews large photos and skips an extreme one at once."""
     small = sizing.Server(cores=1, memory_bytes=512 * 1024**2)
     monkeypatch.setattr(sizing, "_sizes", sizing.choose(small))
-    usual, extreme = tmp_path / "photo.png", tmp_path / "scan.png"
+    usual, large = tmp_path / "photo.png", tmp_path / "scan.png"
     _large_png(usual, 4032, 3024, (*BLUE, 255))
-    _large_png(extreme, 8064, 6048, (*BLUE, 255))
+    _large_png(large, 8064, 6048, (*BLUE, 255))
+    extreme = tmp_path / "scan.bmp"
+    extreme.write_bytes(b"BM" + bytes(16) + struct.pack("<iiHH", 30000, 30000, 1, 24))
     most = 0
 
     async def watch():
@@ -297,13 +301,15 @@ async def test_the_smallest_server_renders_photos_one_at_a_time(tmp_path, monkey
             await asyncio.sleep(0.005)
 
     watcher = asyncio.create_task(watch())
-    photo, scan, background = await asyncio.gather(
+    photo, scan, background, refused = await asyncio.gather(
         generate(usual, usual.name),
-        generate(extreme, extreme.name),
+        generate(large, large.name),
         generate(usual, usual.name, background=True),
+        generate(extreme, extreme.name),
     )
     watcher.cancel()
     assert photo is not None and photo == background
-    assert scan is None
+    assert scan is not None and refused is None
+    assert "needs 2622 MiB of memory" in caplog.text
     assert most == 1
     assert helpers.running == helpers.reserved == 0

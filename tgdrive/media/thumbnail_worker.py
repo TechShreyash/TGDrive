@@ -14,7 +14,13 @@ import subprocess  # nosec B404
 import sys
 import threading
 import time
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, NoReturn
+
+from tgdrive.media import heif, picture_rows
+from tgdrive.media.picture_memory import read_jpeg
 
 IMAGE_CODECS = {
     ".jpg": "mjpeg",
@@ -61,7 +67,8 @@ MAX_STORYBOARD_BYTES = 1024 * 1024
 # New sheets stay below the smaller limit of earlier versions, so a drive can
 # still go back to one of them.
 STORYBOARD_TARGET_BYTES = 512 * 1024
-MAX_HEIF_META = 4 * 1024**2
+# The longest side after the first reduction of a large picture.
+SHRUNKEN_SIDE = 960
 MAX_WEBP_FRAME = 64 * 1024**2
 # One 48 MP RGBA picture needs 192 MiB; ADDRESS_SPACE_BYTES still bounds the total.
 IMAGE_MAX_ALLOC = 256 * 1024**2
@@ -111,6 +118,7 @@ KNOWN_CAUSES = (
     "Couldn't read xref table",
     "Couldn't find trailer dictionary",
 )
+DAMAGED = "the picture is damaged"
 # One worker process renders one file, so this holds only that file's attempts.
 failures: list[str] = []
 
@@ -175,49 +183,6 @@ def video_seek_time(path: Path | str, suffix: str, *, remote=False) -> str:
     return "10"
 
 
-def _heif_boxes(data: bytes, start: int = 0):
-    """Yield (type, payload) for the ISO media boxes in data[start:]."""
-    while start + 8 <= len(data):
-        size, kind = struct.unpack_from(">I4s", data, start)
-        if size < 8 or start + size > len(data):
-            return
-        yield kind, data[start + 8 : start + size]
-        start += size
-
-
-def heif_quarter_turns(path: Path) -> int:
-    """Anticlockwise quarter turns of the primary picture; ffprobe 7 omits them."""
-    with path.open("rb") as source:
-        while True:
-            size, kind = struct.unpack(">I4s", source.read(8))
-            if kind == b"meta":
-                meta = dict(_heif_boxes(source.read(min(size, MAX_HEIF_META)), 4))
-                break
-            if size == 1:
-                size = struct.unpack(">Q", source.read(8))[0] - 8
-            if size < 8:
-                return 0
-            source.seek(size - 8, os.SEEK_CUR)
-    wide_id = meta[b"pitm"][0] > 0
-    primary = struct.unpack_from(">I" if wide_id else ">H", meta[b"pitm"], 4)[0]
-    properties = dict(_heif_boxes(meta[b"iprp"]))
-    transforms = list(_heif_boxes(properties[b"ipco"]))
-    links = properties[b"ipma"]
-    item_format = ">IB" if links[0] else ">HB"
-    link_format = ">H" if links[3] & 1 else ">B"
-    index_mask = 0x7FFF if links[3] & 1 else 0x7F
-    at = 8
-    for _ in range(struct.unpack_from(">I", links, 4)[0]):
-        item, count = struct.unpack_from(item_format, links, at)
-        at += struct.calcsize(item_format)
-        for _ in range(count):
-            index = struct.unpack_from(link_format, links, at)[0] & index_mask
-            at += struct.calcsize(link_format)
-            if item == primary and index and transforms[index - 1][0] == b"irot":
-                return transforms[index - 1][1][0] & 3
-    return 0
-
-
 def webp_first_frame(path: Path) -> bytes | None:
     """Repack an animation's first frame as a still; FFmpeg 7 cannot read ANMF."""
     try:
@@ -279,157 +244,193 @@ def has_no_artwork(source: Path | str, suffix: str, *, remote=False) -> bool:
     return result.returncode == 0 and b"audio" in kinds and b"video" not in kinds
 
 
-def _memory_is_limited() -> bool:
-    """True when a small server gave this renderer less memory than it may need."""
-    try:
-        import resource
-    except ImportError:
-        return False
-    return resource.getrlimit(resource.RLIMIT_DATA)[0] != resource.RLIM_INFINITY
+class NoInput(Exception):
+    """The input of a program ended early, because the file could not be read."""
 
 
-class UnknownTiles(Exception):
-    """Memory ran out before the photo's tiles were known."""
+def feed(command: list[str], parts: Iterable[Any]) -> subprocess.CompletedProcess:
+    """Run FFmpeg on input that is made while it runs, and never held as a whole."""
+    # Fixed tool/flags; no shell parses input.
+    with subprocess.Popen(  # noqa: S603  # nosec B603
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as process:
+        source, process.stdin = process.stdin, None
+        assert source is not None
+        problems: list[Exception] = []
 
+        def write():
+            try:
+                with source:
+                    for part in parts:
+                        source.write(part)
+            except BrokenPipeError:
+                pass  # FFmpeg stopped first, and says why.
+            except Exception as error:
+                problems.append(error)
 
-def tile_grid(path: Path, suffix: str) -> dict | None:
-    """Describe a photo stored as separate tiles, as phone cameras do, or None."""
-    command = [
-        "ffprobe",
-        "-v",
-        "error",
-        "-max_alloc",
-        "67108864",
-        "-protocol_whitelist",
-        "file,pipe",
-        "-f",
-        IMAGE_FORMATS[suffix],
-        "-show_stream_groups",
-        "-of",
-        "json",
-        "-i",
-        str(path),
-    ]
-    try:
-        result = subprocess.run(  # noqa: S603  # nosec B603
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-            check=False,
-        )
-        if result.returncode and _memory_is_limited():
-            raise UnknownTiles
-        group = next(
-            group
-            for group in json.loads(result.stdout)["stream_groups"]
-            if group["type"] == "Tile Grid" and group["disposition"]["default"]
-        )
-        grid = group["components"][0]
-        rows: dict[int, list[tuple[int, int]]] = {}
-        for tile in grid["subcomponents"]:
-            rows.setdefault(tile["tile_vertical_offset"], []).append(
-                (tile["tile_horizontal_offset"], tile["stream_index"])
-            )
-        turns = 0
-        with contextlib.suppress(OSError, KeyError, IndexError, struct.error):
-            turns = heif_quarter_turns(path)
-        return {
-            "rows": [[index for _, index in sorted(rows[y])] for y in sorted(rows)],
-            "coded": (grid["coded_width"], grid["coded_height"]),
-            "crop": (
-                grid["width"],
-                grid["height"],
-                grid["horizontal_offset"],
-                grid["vertical_offset"],
-            ),
-            "quarter_turns": turns,
-        }
-    except (
-        OSError,
-        ValueError,
-        KeyError,
-        IndexError,
-        StopIteration,
-        subprocess.TimeoutExpired,
-    ):
-        return None
-
-
-def join_tiles(
-    path: Path, suffix: str, grid: dict
-) -> tuple[bytes, tuple[int, int], str] | None:
-    """Return shrunken RGB pixels, their size, and the crop/rotation still to apply.
-
-    Every tile needs its own decoder, so decoding the whole photo at once exceeds
-    the address-space limit. One row at a time stays inside it.
-    """
-    rows, (coded_width, coded_height) = grid["rows"], grid["coded"]
-    columns = len(rows[0])
-    if any(len(row) != columns for row in rows):
-        return None
-    tile_width, tile_height = coded_width // columns, coded_height // len(rows)
-    shrink = 1
-    while (
-        max(coded_width, coded_height) // (shrink * 2) >= 960
-        and tile_width % (shrink * 2) == tile_height % (shrink * 2) == 0
-    ):
-        shrink *= 2
-    width, height = coded_width // shrink, tile_height // shrink
-    pixels = bytearray()
-    deadline = time.monotonic() + LOCAL_SECONDS
-    for row in rows:
-        pads = "".join(f"[0:{index}]" for index in row)
-        stack = f"hstack=inputs={columns}," if columns > 1 else ""
-        command = [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-threads",
-            "1",
-            "-filter_complex_threads",
-            "1",
-            "-max_alloc",
-            "67108864",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-f",
-            IMAGE_FORMATS[suffix],
-            "-i",
-            str(path),
-            "-filter_complex",
-            f"{pads}{stack}scale={width}:{height},format=rgb24[row]",
-            "-map",
-            "[row]",
-            "-frames:v",
-            "1",
-            "-threads",
-            "1",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ]
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
         try:
-            # Fixed tool/flags and a resolved path; no shell parses input.
-            result = subprocess.run(  # noqa: S603  # nosec B603
-                command,
-                capture_output=True,
-                timeout=max(0, deadline - time.monotonic()),
-                check=False,
-            )
-        except OSError, subprocess.TimeoutExpired:
-            note_failure(command)
-            return None
-        if result.returncode != 0 or len(result.stdout) != width * height * 3:
-            note_failure(command, result)
-            return None
-        pixels += result.stdout
-    crop = ":".join(str(value // shrink) for value in grid["crop"])
+            output, messages = process.communicate(timeout=LOCAL_SECONDS)
+        finally:
+            process.kill()  # After a timeout. A finished process ignores it.
+        writer.join(5)
+        if problems:
+            raise NoInput(problems[0])
+        return subprocess.CompletedProcess(
+            command, process.returncode, output, messages
+        )
+
+
+@dataclass(slots=True)
+class Shrunken:
+    """A large picture after its first reduction, which needs little memory."""
+
+    pixels: bytes
+    pixel_format: str
+    # One frame of the pixels. The filters put the frames together.
+    size: tuple[int, int]
+    filters: str
+    premultiplied: bool = False
+
+
+class NotReduced(Exception):
+    """A large picture has no thumbnail. The reason is in ``failures``."""
+
+
+def shrink_command(source: list[str], filters: str, *, frame_bytes: int) -> list[str]:
+    limit = str(max(64 * 1024**2, frame_bytes))
+    return [
+        *("ffmpeg", "-hide_banner", "-loglevel", "error"),
+        *("-threads", "1", "-filter_threads", "1", "-max_alloc", limit),
+        *("-protocol_whitelist", "file,pipe", *source, "-i", "pipe:0"),
+        *("-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filters),
+        *("-fps_mode", "passthrough", "-threads", "1", "-f", "rawvideo", "pipe:1"),
+    ]
+
+
+def shrink(
+    source: list[str],
+    parts: Iterable[Any],
+    *,
+    frames: int,
+    size: tuple[int, int],
+    pixel_format: str,
+    frame_bytes: int = 0,
+) -> bytes:
+    """Reduce every frame of the input to one size and return all their pixels."""
+    # Whole pixels are averaged, so the frames fit together without a seam.
+    filters = f"scale={size[0]}:{size[1]}:flags=area,format={pixel_format}"
+    command = shrink_command(source, filters, frame_bytes=frame_bytes)
+    try:
+        result = feed(command, parts)
+    except subprocess.TimeoutExpired:
+        note_failure(command)
+        raise NotReduced from None
+    except NoInput as error:
+        short = isinstance(error.args[0], MemoryError)
+        failures.append("Cannot allocate memory" if short else DAMAGED)
+        raise NotReduced from error
+    except OSError as error:
+        failures.append("ffmpeg could not start")
+        raise NotReduced from error
+    expected = frames * size[0] * size[1] * {"rgb24": 3, "rgba": 4}[pixel_format]
+    if result.returncode:
+        note_failure(command, result)
+        raise NotReduced
+    if len(result.stdout) != expected:
+        # A part that is missing would shift or hide the rest of the picture.
+        failures.append(DAMAGED)
+        raise NotReduced
+    return result.stdout
+
+
+def reduction(width: int, height: int) -> int:
+    """How often a picture may be divided and still be sharp as a thumbnail."""
+    return max(1, min(max(width, height) // SHRUNKEN_SIDE, min(width, height)))
+
+
+def shrink_photo(path: Path, photo: heif.Photo) -> Shrunken:
+    """Decode the tiles of a phone photo one after the other."""
+    divisor = reduction(photo.width, photo.height)
+    # Every tile gets the same size, so rounding cannot move them apart.
+    width = max(1, round(photo.tile_width / divisor))
+    height = max(1, round(photo.tile_height / divisor))
+    pixels = shrink(
+        ["-f", photo.demuxer],
+        heif.stream(path, photo),
+        frames=len(photo.tiles),
+        size=(width, height),
+        pixel_format="rgb24",
+        frame_bytes=photo.tile_width * photo.tile_height * (4 if photo.ten_bit else 2),
+    )
+    shown_width = max(1, photo.width * width // photo.tile_width)
+    shown_height = max(1, photo.height * height // photo.tile_height)
     turn = {1: "transpose=cclock,", 2: "hflip,vflip,", 3: "transpose=clock,"}
-    transform = f"crop={crop},{turn.get(grid['quarter_turns'], '')}"
-    return bytes(pixels), (width, height * len(rows)), transform
+    filters = (
+        f"tile={photo.columns}x{photo.rows},"
+        f"crop={shown_width}:{shown_height}:0:0,{turn.get(photo.quarter_turns, '')}"
+    )
+    return Shrunken(pixels, "rgb24", (width, height), filters)
+
+
+def shrink_rows(rows: picture_rows.Rows) -> Shrunken:
+    """Reduce a picture whose rows arrive from top to bottom."""
+    divisor = reduction(rows.width, rows.height)
+    # A frame is a strip of the picture. Its height is a multiple of the divisor.
+    strip = divisor * max(1, 64 // divisor)
+    frames = -(-rows.height // strip)
+    width, height = rows.width // divisor, strip // divisor
+
+    def complete() -> Iterator[Any]:
+        last = b""
+        for part in rows.data:
+            yield part
+            last = bytes(memoryview(part).cast("B")[-rows.width * rows.pixel_bytes :])
+        # Fill the last strip with the last row. It is cut off again below.
+        for _ in range(frames * strip - rows.height):
+            yield last
+
+    pixels = shrink(
+        [
+            *("-f", "rawvideo", "-pixel_format", rows.pixel_format),
+            *("-video_size", f"{rows.width}x{strip}"),
+        ],
+        complete(),
+        frames=frames,
+        size=(width, height),
+        pixel_format="rgba",
+        frame_bytes=rows.width * strip * rows.pixel_bytes,
+    )
+    filters = f"crop={width}:{max(1, rows.height // divisor)}:0:0,"
+    size = (width, frames * height)
+    return Shrunken(pixels, "rgba", size, filters, rows.premultiplied)
+
+
+def shrink_large(path: Path, suffix: str) -> Shrunken | None:
+    """First reduce a picture that FFmpeg would decode with too much memory.
+
+    None means that FFmpeg can read the file itself.
+    """
+    if suffix in IMAGE_FORMATS:
+        try:
+            photo = heif.read_photo(path)
+        except heif.UnreadablePhoto as error:
+            # FFmpeg would show the first tile, a misleading piece of the photo.
+            failures.append("the order of the photo's tiles is unknown")
+            raise NotReduced from error
+        return shrink_photo(path, photo) if photo else None
+    rows = picture_rows.read_rows(path, suffix, stop_damaged)
+    return shrink_rows(rows) if rows else None
+
+
+def stop_damaged() -> NoReturn:
+    failures.append(DAMAGED)
+    report_failure()
+    os._exit(1)
 
 
 def read_counter(pid):
@@ -492,6 +493,16 @@ def run_remote(command):
         )
 
 
+def jpeg_halvings(path: Path, remote_size: int | None) -> int:
+    """How often FFmpeg halves a large JPEG while decoding it."""
+    size, picture = remote_size, None
+    if size is None:
+        size = path.stat().st_size
+        with contextlib.suppress(LookupError, struct.error), path.open("rb") as source:
+            picture = read_jpeg(source)
+    return max(3 if size > 8 * 1024**2 else 0, picture.halvings if picture else 0)
+
+
 def render(
     path: Path,
     suffix: str,
@@ -503,28 +514,25 @@ def render(
 ) -> bytes:
     source_name = remote_url or str(path)
     cover_input = image_data
-    joined_size = None
     transform = ""
-    grid = None
-    if suffix in IMAGE_FORMATS and not remote_url:
+    shrunken = None
+    if not remote_url and image_data is None:
         try:
-            grid = tile_grid(path, suffix)
-        except UnknownTiles:
-            failures.append("ffprobe Cannot allocate memory")
+            shrunken = shrink_large(path, suffix)
+        except NotReduced:
             return b""
-    if grid:
-        joined = join_tiles(path, suffix, grid)
-        if joined is None:
-            # The first tile alone would be a misleading crop of the photo.
-            return b""
-        cover_input, joined_size, transform = joined
-    elif suffix in ALPHA_SUFFIXES:
-        if suffix == ".webp" and cover_input is None and not remote_url:
-            cover_input = webp_first_frame(path)
+        except OSError:
+            pass  # FFmpeg cannot read the file either, and says why.
+    if shrunken:
+        cover_input, transform = shrunken.pixels, shrunken.filters
+    elif suffix == ".webp" and cover_input is None and not remote_url:
+        cover_input = webp_first_frame(path)
+    if suffix in ALPHA_SUFFIXES:
         # librsvg hands over colors already multiplied by their opacity.
-        alpha = "premultiplied" if suffix == ".svg" else "straight"
+        multiplied = shrunken.premultiplied if shrunken else suffix == ".svg"
+        alpha = "premultiplied" if multiplied else "straight"
         # Shrink before the RGBA copies, which would multiply a large image's memory.
-        transform = (
+        transform += (
             "scale=w='min(iw,1920)':h='min(ih,1920)':"
             "force_original_aspect_ratio=decrease,format=rgba,split[picture][canvas];"
             "[canvas]drawbox=color=white:t=fill:replace=1[white];"
@@ -572,9 +580,10 @@ def render(
         if remote_url:
             # Progress lines keep the stall watchdog in run_remote() alive.
             command += ["-progress", "pipe:2", "-nostats"]
-        if joined_size is not None:
-            size = "{}x{}".format(*joined_size)
-            command += ["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", size]
+        if shrunken:
+            size = "{}x{}".format(*shrunken.size)
+            command += ["-f", "rawvideo", "-pixel_format", shrunken.pixel_format]
+            command += ["-video_size", size]
         elif suffix in IMAGE_CODECS:
             command += ["-f", "image2pipe" if cover_input is not None else "image2"]
             if cover_input is None:
@@ -591,20 +600,12 @@ def render(
                         **({"remote": True} if remote_url else {}),
                     ),
                 ]
-        if (
-            suffix in {".jpg", ".jpeg"}
-            and (
-                len(cover_input)
-                if cover_input is not None
-                else (source_size or 0)
-                if remote_url
-                else path.stat().st_size
-            )
-            > 8 * 1024**2
-        ):
-            # Decode large JPEGs at one-eighth resolution before scaling; a
-            # full-resolution RGB allocation can exceed the worker's budget.
-            command += ["-lowres", "3"]
+        if suffix in {".jpg", ".jpeg"} and image_data is None:
+            # A smaller picture comes directly out of the decoder, so the full
+            # size never needs memory. Of a remote file only its length is known.
+            halvings = jpeg_halvings(path, source_size if remote_url else None)
+            if halvings:
+                command += ["-lowres", str(halvings)]
         if suffix in VIDEO_FORMATS:
             # A cover needs one picture; keyframes decode without reference chains.
             command += ["-skip_frame", "nokey"]

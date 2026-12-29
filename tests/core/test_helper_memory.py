@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from tgdrive.core import helper_memory
-from tgdrive.core.helper_memory import HelperMemory, smaller_limit
+from tgdrive.core.helper_memory import HelperMemory, NotEnoughMemory, smaller_limit
 
 MIB = 1024**2
 
@@ -134,3 +134,55 @@ async def test_a_program_that_never_started_leaves_nothing_behind(failing):
     assert pool.snapshot()["waiting_for"] is None
     pool.release(100)
     assert await pool.acquire(100) == 100
+
+
+def exact_memory(monkeypatch, *, free):
+    """A budget of 100, and up to 200 for one program that runs alone."""
+    monkeypatch.setattr(helper_memory, "PATIENCE_SECONDS", 0.05)
+    state = {"free": free}
+    return (
+        HelperMemory(
+            lambda: 100,
+            free_memory=lambda: state["free"],
+            most=lambda: 200,
+            viewers=lambda: 20,
+        ),
+        state,
+    )
+
+
+async def test_a_large_picture_exceeds_the_budget_only_while_it_runs_alone(monkeypatch):
+    pool, _ = exact_memory(monkeypatch, free=500)
+    small = await pool.acquire(60, exact=True)
+    assert small == 60
+    large = asyncio.create_task(pool.acquire(180, exact=True))
+    await asyncio.sleep(0.1)
+    assert not large.done()
+    pool.release(small)
+    assert await asyncio.wait_for(large, 1) == 180
+    following = asyncio.create_task(pool.acquire(60, exact=True))
+    assert not await settle(following)
+    pool.release(180)
+    assert await asyncio.wait_for(following, 1) == 60
+
+
+async def test_a_large_picture_waits_for_the_caches_but_not_for_ever(monkeypatch):
+    """What viewers may use is never counted as free."""
+    pool, state = exact_memory(monkeypatch, free=199)
+    task = asyncio.create_task(pool.acquire(180, exact=True))
+    await asyncio.sleep(0.02)
+    assert not task.done() and pool.needs_memory
+    state["free"] = 200
+    assert await asyncio.wait_for(task, 1) == 180
+    pool.release(180)
+    state["free"] = 199
+    with pytest.raises(NotEnoughMemory):
+        await asyncio.wait_for(pool.acquire(180, exact=True), 1)
+    assert (pool.running, pool.reserved, pool.waiting) == (0, 0, 0)
+
+
+async def test_an_impossible_picture_is_refused_at_once(monkeypatch):
+    pool, _ = exact_memory(monkeypatch, free=10_000)
+    await pool.acquire(100)
+    with pytest.raises(NotEnoughMemory):
+        await asyncio.wait_for(pool.acquire(201, exact=True), 0.02)

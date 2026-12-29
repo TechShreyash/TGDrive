@@ -20,8 +20,14 @@ from pathlib import Path
 
 from tgdrive.core import encryption, sizing
 from tgdrive.core.concurrency import await_owned, finish_owned, owned_worker
-from tgdrive.core.helper_memory import PREVIEW_BYTES, helpers, smaller_limit
+from tgdrive.core.helper_memory import (
+    PREVIEW_BYTES,
+    UNUSED_BYTES,
+    NotEnoughMemory,
+    helpers,
+)
 from tgdrive.media.media_cache import write_checked_atomic
+from tgdrive.media.picture_memory import bytes_needed
 from tgdrive.media.thumbnail_worker import (
     MAX_POSTER_BYTES,
     MAX_STORYBOARD_BYTES,
@@ -380,13 +386,21 @@ async def _run_worker(
     on_start=None,
     raise_busy: bool = False,
     acquire_timeout: float | None = None,
+    need: int | None = None,
 ) -> tuple[bytes | None, int | None]:
-    """Run thumbnail_worker in an isolated process group under slot and timeout."""
+    """Run thumbnail_worker in an isolated process group under slot and timeout.
+
+    ``need`` is the memory that this picture is known to take.
+    """
     try:
         async with asyncio.timeout(acquire_timeout):
             await slot.acquire()
             try:
-                granted = await helpers.acquire(PREVIEW_BYTES, background=background)
+                granted = await helpers.acquire(
+                    need or PREVIEW_BYTES,
+                    background=background,
+                    exact=need is not None,
+                )
             except BaseException:
                 slot.release()
                 raise
@@ -394,7 +408,13 @@ async def _run_worker(
         if raise_busy:
             raise ThumbnailRendererBusy from exc
         return None, None
-    limit = smaller_limit(granted, PREVIEW_BYTES)
+    except NotEnoughMemory as exc:
+        logger.warning("No preview for a %s file: %s", args[1], exc)
+        return None, None
+    # A file can need more than its start says. On a small server the system then
+    # stops the renderer before it takes memory from the app.
+    most = max(granted, helpers.budget())
+    limit = most + UNUSED_BYTES if most < PREVIEW_BYTES else None
     try:
         process = None
         try:
@@ -542,6 +562,7 @@ async def _generate(
     maximum = (
         VIDEO_IMAGES_HEADER.size + MAX_BYTES + MAX_POSTER_BYTES if images else MAX_BYTES
     )
+    need = None if remote_url else await asyncio.to_thread(bytes_needed, path, suffix)
     # shortcut: outer hang guard above the worker's stall rule; tune if real
     # slow-network renders hit it.
     data, returncode = await _run_worker(
@@ -555,6 +576,7 @@ async def _generate(
         acquire_timeout=(
             None if (background or not raise_busy) else NATIVE_ADMISSION_SECONDS
         ),
+        need=need,
     )
     if (
         returncode == 0

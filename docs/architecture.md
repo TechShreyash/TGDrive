@@ -716,21 +716,30 @@ except the protected loopback source of a rebuild:
 | --- | --- |
 | At once | [One for every two CPU cores](performance.md#sizes-for-your-server), 1–16, for viewers, and as many for background work |
 | Time | 2 seconds for a place, 3 minutes in total, 60 seconds for each frame, 30 CPU seconds |
-| Memory | 768 MiB of address space, less data on a small server, one thread. One allocation: 64 MiB, or 256 MiB for pictures (enough for 48 megapixels) |
+| Memory | 768 MiB of address space, less data on a small server, one thread. One allocation: 64 MiB, or 256 MiB for pictures |
 
 - **Which frame:** one between 40 % and 60 % of the video, or at ten seconds if the length is unknown, then the
   first one. Only key frames are decoded, because long chains in UHD videos would take too long. Thumbnail and
   poster come from the same frame. It can be black.
-- **Phone photos (HEIC)** have many tiles. They are decoded row by row to stay inside the memory limit. If one tile
-  fails, the file keeps its icon.
+- **Phone photos (HEIC) and AVIF** often have many tiles. FFmpeg opens a decoder for each, 300 MB for 48
+  megapixels. So `heif.py` reads the order of the tiles, and FFmpeg gets them as one short video: one decoder,
+  about 30 MB for any size. If one tile fails, the file keeps its icon.
+- **PNG and TIFF above 64 MiB of pixels** are read a few rows at a time with libpng and libtiff, also about 30 MB
+  (`picture_rows.py`). Both come with FFmpeg's packages. They work inside the renderer, because a damaged file can
+  end the process. Of an interlaced PNG only the first passes are read, a quarter of the width and height.
 - **Animated WebP:** FFmpeg can't read it, so the first frame is packed as a picture first.
-- JPEGs above 8 MiB are decoded smaller.
+- JPEGs above 16 megapixels or 8 MiB are decoded smaller.
+- **Memory before the start:** `picture_memory.py` reads a picture's size, depth and kind from the first bytes, so a
+  small one does not wait for much memory. One that needs more than the
+  [budget for previews](performance.md#sizes-for-your-server) runs alone, after the media cache was emptied, and only
+  if what viewers may use stays free. If that never happens within 30 seconds, or the server is too small, the file
+  keeps its icon and the log says how much was missing. Only a rebuild tries again.
 - After any failure the file keeps its icon. The server log has the reason, never a file name.
 
 **A rebuild** reads stored files through the cache, one at a time and with low priority:
 
-- 64 MiB and 16 minutes for each file, 256 MiB for a PDF. PDF, HEIC, HEIF, AVIF and WebP are copied to a private
-  temporary file first, which needs free space.
+- 64 MiB and 16 minutes for each file, 256 MiB for a PDF. PDF, HEIC, HEIF, AVIF, PNG, TIFF and WebP are copied
+  to a private temporary file first, which needs free space.
 - Network waits are normal here, so FFmpeg is stopped only after 30 seconds without any sign of work, with ends at
   10 minutes for a try and 15 for all.
 - `no_artwork` (audio without a picture) and `too_short` (video under 15 seconds) are saved as results. **Missing

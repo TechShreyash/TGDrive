@@ -71,6 +71,7 @@ VALID_MODES = {"missing_or_failed", "force"}
 STATE_MAX_BYTES = 1024 * 1024
 MAX_FAILED_FILES = 500
 SUPPORTED = covers.SUPPORTED
+STAGED_PICTURES = {".png", ".tif", ".tiff", ".webp"}
 # Recorded results that no retry can change. "Everything" still checks again.
 SETTLED = {"thumbnail": "no_artwork", "storyboard": "too_short"}
 CHECK_BATCH = 500
@@ -464,7 +465,7 @@ class ThumbnailRebuild:
                     result.update(await self._render_storyboard(source))
                 return result or None
             if (
-                (suffix in IMAGE_CODECS and suffix != ".webp")
+                (suffix in IMAGE_CODECS and suffix not in STAGED_PICTURES)
                 or suffix in VIDEO_FORMATS
                 or suffix in AUDIO_FORMATS
             ):
@@ -489,10 +490,10 @@ class ThumbnailRebuild:
                         result["thumbnail"] = thumb
                     return result or None
                 return thumb
-            # Tiled HEIC/AVIF photos are read once per tile row, and an animated
-            # WebP's first frame is unpacked from the file. Both are staged locally
-            # like PDFs instead of repeating Telegram reads.
-            if suffix not in {".pdf", ".webp"} and suffix not in IMAGE_FORMATS:
+            # The renderer jumps around in these files, or first looks how large the
+            # picture is. They are staged locally like PDFs instead of repeating
+            # Telegram reads.
+            if suffix != ".pdf" and suffix not in STAGED_PICTURES | {*IMAGE_FORMATS}:
                 return None
             if data["size"] > source.budget:
                 raise SourceLimit(

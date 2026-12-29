@@ -18,7 +18,7 @@ from tgdrive.core.system_resources import memory_snapshot
 
 MIB = 1024**2
 # What one program may need. Each also has its own fixed address-space limit.
-PREVIEW_BYTES = 256 * MIB  # A transparent 48 megapixel picture.
+PREVIEW_BYTES = 256 * MIB  # A video or a PDF. A picture's own need is measured.
 ARCHIVE_BYTES = 256 * MIB
 PDF_BYTES = 256 * MIB
 LISTING_BYTES = 96 * MIB
@@ -37,6 +37,15 @@ def _free_memory() -> int | None:
     return memory_snapshot(stream_headroom=True).get("helper_available_bytes")
 
 
+class NotEnoughMemory(Exception):
+    """This server cannot run the program now."""
+
+    def __init__(self, need: int, most: int) -> None:
+        super().__init__(
+            f"it needs {need // MIB} MiB of memory, and {most // MIB} MiB can be used"
+        )
+
+
 class HelperMemory:
     """One memory budget, handed out in arrival order with viewers first."""
 
@@ -45,8 +54,13 @@ class HelperMemory:
         budget: Callable[[], int],
         *,
         free_memory: Callable[[], int | None] = _free_memory,
+        most: Callable[[], int] | None = None,
+        viewers: Callable[[], int] = lambda: 0,
     ) -> None:
         self.budget = budget
+        # One program alone may get this much, if viewers still keep their part.
+        self.most = most or budget
+        self.viewers = viewers
         self.free_memory = free_memory
         self.running = 0
         self.reserved = 0
@@ -98,6 +112,7 @@ class HelperMemory:
         budgeted: bool = True,
         on_wait: Callable[[], Awaitable[Any]] | None = None,
         check: Callable[[], None] | None = None,
+        exact: bool = False,
     ) -> int:
         """Wait for room and return the granted bytes. The caller releases them.
 
@@ -105,17 +120,32 @@ class HelperMemory:
         limit, so an extreme file fails with a clear reason. Where the owner chose
         how many run at once, ``budgeted=False`` waits only for free memory.
         ``check`` runs every two seconds and raises when nobody needs it any more.
+
+        With ``exact`` the program is known to fail with less than ``need``. It may
+        then exceed the budget while it runs alone and the memory is really free.
+        Otherwise NotEnoughMemory tells why it did not start.
         """
+        if exact and need > self.most():
+            raise NotEnoughMemory(need, self.most())
         loop = asyncio.get_running_loop()
         ticket = (background, next(self._arrivals))
         self._line.append(ticket)
         started = loop.time()
+        short_since = None
         try:
             while True:
-                granted = min(need, self.budget())
+                granted = need if exact else min(need, self.budget())
                 obstacle = self._find_obstacle(
                     ticket, granted, loop.time() - started, budgeted
                 )
+                if granted > self.budget() and obstacle in {None, "memory"}:
+                    free = self.free_memory()
+                    spare = None if free is None else max(0, free - self.viewers())
+                    if spare is not None and spare < granted:
+                        obstacle = "memory"
+                        short_since = short_since or loop.time()
+                        if loop.time() - short_since >= PATIENCE_SECONDS:
+                            raise NotEnoughMemory(granted, spare)
                 if obstacle is None:
                     self.obstacle = None
                     self.running += 1
@@ -169,7 +199,11 @@ class HelperMemory:
 
 # Torrents run for hours, so they have their own budget: a small server can still
 # render previews and extract an archive while one downloads.
-helpers = HelperMemory(lambda: sizing.current().helper_bytes)
+helpers = HelperMemory(
+    lambda: sizing.current().helper_bytes,
+    most=lambda: sizing.current().lone_helper_bytes,
+    viewers=lambda: sizing.current().stream_bytes,
+)
 torrents = HelperMemory(lambda: sizing.current().torrent_bytes)
 
 

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import shutil
+import struct
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -248,13 +249,14 @@ async def test_native_rebuild_uses_selected_bytes_and_preserves_originals(
     assert not list(manager.directory.glob(".repair-*.source"))
 
 
-async def test_heic_rebuild_reads_each_source_byte_once_from_local_staging(
-    rebuild, monkeypatch
+@pytest.mark.parametrize("suffix", [".heic", ".png", ".tif", ".webp"])
+async def test_rebuild_reads_each_source_byte_once_from_local_staging(
+    rebuild, monkeypatch, suffix
 ):
     manager, store, _ = rebuild
     _install_fake_uploader(manager, monkeypatch)
     original = bytes(range(256)) * 6000
-    store.add_file("/", "photo.heic", 12, len(original))
+    store.add_file("/", "photo" + suffix, 12, len(original))
     reads = []
 
     async def fetch(pool, channel, data, start, count, authorize, *, background):
@@ -262,7 +264,7 @@ async def test_heic_rebuild_reads_each_source_byte_once_from_local_staging(
         return original[start : start + count]
 
     async def generate(path, name, *, background, remote_url=None, **_):
-        assert remote_url is None and name.endswith(".heic")
+        assert remote_url is None and name.endswith(suffix)
         assert path.read_bytes() == original
         return b"\xff\xd8\xffnew\xff\xd9"
 
@@ -419,13 +421,14 @@ async def test_poster_budget_and_identity_fail_before_publication(rebuild, monke
 async def test_foreground_after_native_admission_defers_without_skipping(
     rebuild, monkeypatch, cancel
 ):
-    from tests.support.book_samples import png
 
     if not shutil.which("ffmpeg"):
         pytest.skip("native decoder unavailable")
     manager, store, runtime = rebuild
-    payload = png()
-    item = store.add_file("/", "picture.png", 10, len(payload))
+    # A kind that is read while it renders: a few white pixels.
+    payload = struct.pack("<2s4I2i2H", b"BM", 246, 0, 54, 40, 8, 8, 1, 24) + bytes(24)
+    payload += b"\xff" * 192
+    item = store.add_file("/", "picture.bmp", 10, len(payload))
     foreground = False
     runtime.pool = SimpleNamespace(
         performance_snapshot=lambda: {"active": int(foreground)}
