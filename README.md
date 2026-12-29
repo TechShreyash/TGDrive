@@ -29,7 +29,7 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 
 ## Features
 
-<p align="center"><a href="docs/speed.md"><img src="docs/assets/readme/speed.webp" alt="Fast, also on a small server. About three times faster to and from Telegram with four bots than with one. 1 GB to or from Telegram in 25 seconds or less, on a fast line. Preloaded files at the full speed of your internet connection. 0.1 seconds or less for almost every click of 100 people in a small drive. 512 MB of memory are enough, with the database somewhere else. No file lost when we restarted TGDrive in the middle of 200 uploads." width="100%"></a></p>
+<p align="center"><a href="docs/speed.md"><img src="docs/assets/readme/speed.webp" alt="Fast, also on a small server. About three times faster to and from Telegram with four bots than with one. 1 GB to or from Telegram in 25 seconds or less with four bots or more, on a fast line. Preloaded files at the full speed of your internet connection. 0.1 seconds or less for almost every click of 100 people in a small drive. 512 MB of memory are enough, with the database somewhere else. No file lost when we restarted TGDrive in the middle of 200 uploads." width="100%"></a></p>
 
 **What will it be for you?** A download can't be faster than the slowest part of the way: Telegram → server → your internet. How many people can watch videos at once depends on the upload line of your server, the quality of the video, and whether it is [preloaded](docs/guides/transfers.md#preload-a-file-for-smoother-playback-and-downloads). The [speed check](docs/performance-tuning.md#run-a-speed-check) shows your own slowest part. [All measurements, and how they were made](docs/speed.md)
 
