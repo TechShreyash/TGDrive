@@ -128,6 +128,10 @@ your old values, above all the same `ENCRYPTION_KEY` and the same `STORAGE_CHANN
 2. Restart when TGDrive asks: `docker compose restart app`, or **Restart** in Coolify.
 3. [Check the restored drive](#verify-the-recovered-drive).
 
+**The drive is as it was on the date of the backup.** Files that you deleted later are back. Files
+that you uploaded later are missing, and TGDrive can't tell you their names. Their messages are still in
+the channel, but only the lost database could open them. Upload these files again.
+
 A file whose messages are gone from Telegram keeps its name, but can't be opened. TGDrive
 lists these files, and **Download report** saves the list. All others are restored. In a
 large drive this check goes on in the background.
@@ -229,12 +233,14 @@ channel**. Wait for **Backup confirmed**. Nothing is deleted in Telegram.
 ## How backups work
 
 TGDrive makes a backup about 10 minutes after your last change, at most about once an hour, and at
-least once a day. In Telegram, the newest one is the pinned message of the channel.
+least once a day. In Telegram, the newest one is the pinned message of the channel. If you lose the
+database, you also lose the changes since the last backup.
 
 What **Backups** tells you:
 
 - **Saved to MongoDB:** your changes are in the database, but not yet in a backup.
-- **Last Confirmed Telegram Backup:** the newest backup that TGDrive has checked.
+- **Last Confirmed Telegram Backup:** the newest backup that TGDrive has checked. It has all changes
+  up to this date.
 - **Saved in the main channel. The backup channel waits until** a time: nothing to do. The backup
   channel gets the changes later.
 - **Backup confirmed,** in **Backups and recovery:** the backup channel has a complete copy. Later
@@ -256,8 +262,10 @@ are gone from Telegram. **Backups** tells you if something is wrong.
   processor core. After a start, TGDrive waits five minutes.
   [Change the daily backup](reference.md#persistence-and-initialization)
 - **Main and backup channel** do not wait for each other. If the backup channel is paused or
-  has a problem, the main channel still gets its backup. **Backups** warns you if the backup
-  channel stays behind for two days.
+  has a problem, the main channel still gets its backup, up to an hour later than usual.
+  **Backups** warns you if the backup channel stays behind for two days.
+- **You deleted or unpinned a backup in Telegram:** the weekly test finds it, and TGDrive makes and
+  pins a new one. **Back Up Now** does this at once.
 - **"A second installation may be using this channel":** TGDrive found a pinned backup that is
   newer or belongs to another drive, and does not replace it. Stop the other installation. If
   this one is right, unpin that message in Telegram and choose **Back Up Now**. If you have a
@@ -350,3 +358,5 @@ Files, folders, Trash, stars and share links come back. Old files stay unencrypt
   Link** if its file is named exactly `Download link`.
 - If files were missing in Telegram when a backup was made, only the newer version can open that
   backup. The older one says `RECOVERY_FILE_INVALID`, although the file is not damaged.
+- For 7 days after you upload a folder with more than about 15,000 subfolders, an older version can't
+  make or open a backup.

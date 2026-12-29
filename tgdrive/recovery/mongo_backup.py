@@ -33,6 +33,7 @@ from tgdrive.recovery.schedule import (
     ChangeSchedule,
     interval_after,
     retry_seconds,
+    seconds_until,
     timed,
     timestamp,
 )
@@ -99,7 +100,18 @@ def failure_reason(error: BaseException) -> str:
         return "MongoDB could not confirm a step of the backup; it will retry."
     if isinstance(error, OSError) and error.errno in {errno.ENOSPC, errno.EDQUOT}:
         return "Not enough free disk space for the backup; it will retry."
+    if isinstance(error, ValueError):
+        # Trying again rarely helps, so do not say that all will be well.
+        return (
+            "The new backup did not pass its own check, so it was not sent. The last "
+            "confirmed backup is kept. Please report this problem."
+        )
     return "The encrypted Telegram backup will retry automatically."
+
+
+def _named_wait(error: BaseException) -> float | None:
+    """Return the pause that Telegram asked for with this error."""
+    return getattr(error, "retry_after", None) or getattr(error, "seconds", None)
 
 
 def file_checksum(path):
@@ -222,10 +234,13 @@ class MongoProtection:
         self._archives: list[dict] | None = None
         self._schedule = ChangeSchedule()
         self._started_at = time.time()
+        # Moments of the monotonic clock.
         self._late_since: float | None = None
         self._retry_at = 0.0
         self._failures = 0
         self._send_failures: dict[str, int] = {}
+        # A finished file whose row may be missing in MongoDB.
+        self._unsaved_file: Path | None = None
         self._requested = False
         self._check: asyncio.Task | None = None
         # A backup that the owner asked for and that may outlast the request.
@@ -336,13 +351,13 @@ class MongoProtection:
         if row.get("status") == "confirmed" and (
             row.get("format") != "tgdrive-backup-v2" or row.get("pin_verified_at")
         ):
-            confirmed_at, revision = row.get("confirmed_at"), row.get("revision") or 0
+            # The moment of its content. After an outage, Telegram can confirm a
+            # backup days later, and it lacks everything that changed meanwhile.
+            saved_at, revision = row.get("created_at"), row.get("revision") or 0
             # A backup confirmed by this run is the newest one, even if the server's
             # clock was set back meanwhile.
-            if confirmed_at and (
-                newest or confirmed_at > (self._last_success_at or "")
-            ):
-                self._last_success_at = confirmed_at
+            if saved_at and (newest or saved_at > (self._last_success_at or "")):
+                self._last_success_at = saved_at
                 self._last_success_trigger = row.get("trigger")
                 self._last_success_revision = revision
                 self._last_work_seconds = row.get("work_seconds") or 0.0
@@ -609,16 +624,17 @@ class MongoProtection:
         if not changed and now - saved_at < self.settings.mongodb_backup_seconds:
             self._late_since = None
             return False
-        retry_at = (status.get("error") or {}).get("retry_at") or 0
+        wait = seconds_until((status.get("error") or {}).get("retry_at"), now)
         if (
             not config.get("enabled")
             or status.get("phase") in {"paused", "error"}
-            or retry_at - now > CHANNEL_WAIT_SECONDS
+            or wait > CHANNEL_WAIT_SECONDS
         ):
             return True
+        tick = time.monotonic()
         if self._late_since is None:
-            self._late_since = now
-        return now - self._late_since >= CHANNEL_BACKUP_GRACE_SECONDS
+            self._late_since = tick
+        return tick - self._late_since >= CHANNEL_BACKUP_GRACE_SECONDS
 
     def _replaced_by_channel_backup(self, row) -> bool:
         """The backup channel's cycle may have pinned newer content meanwhile."""
@@ -630,8 +646,12 @@ class MongoProtection:
     def confirmed_revision(self) -> int:
         return self._last_success_revision
 
+    def newest_revision(self) -> int:
+        """Return the revision of the newest confirmed restore point."""
+        return self._last_point(self._channel_state()[1])[0]
+
     def last_restore_point(self) -> float:
-        """Return when the newest restore point was confirmed, or 0."""
+        """Return the date of the newest confirmed restore point, or 0."""
         return self._last_point(self._channel_state()[1])[1]
 
     def request_backup(self):
@@ -684,6 +704,11 @@ class MongoProtection:
             {"status": "pending"},
             sort=[("created_at", 1)],
         )
+        if self._unsaved_file is not None and pending is None:
+            # MongoDB did not save the row of the last attempt, so nothing knows its
+            # file. Repeated failures would fill the disk.
+            await asyncio.to_thread(self._unsaved_file.unlink, missing_ok=True)
+        self._unsaved_file = None
         restored = await asyncio.to_thread(self._restore_identity)
         if pending is not None and (
             await asyncio.to_thread(self._replaced_by_channel_backup, pending)
@@ -732,6 +757,7 @@ class MongoProtection:
             path = directory / (identity + ".tgdb")
             # Journals are event-loop owned; workers receive only this value.
             outstanding_bytes = self._remaining_staging_bytes()
+            started_at = datetime.now(UTC).isoformat()
             try:
                 (revision, counts, digest), work_seconds = await stoppable(
                     _worker(
@@ -754,7 +780,7 @@ class MongoProtection:
                 "id": identity,
                 "status": "pending",
                 "trigger": "scheduled" if scheduled else "manual",
-                "created_at": datetime.now(UTC).isoformat(),
+                "created_at": started_at,
                 "revision": revision,
                 "local_path": str(path),
                 "sha256": digest,
@@ -769,14 +795,16 @@ class MongoProtection:
                 "restore": restored,
                 "work_seconds": round(work_seconds, 1),
             }
+            self._unsaved_file = path
             await _worker(backend.write, backend.db.backups, "insert_one", row)
+            self._unsaved_file = None
             pending = row
         self._observe_backup(pending)
         if pending["channel_id"] != self.settings.storage_channel:
             await self._give_up(
                 pending, "The previous backup belongs to another channel"
             )
-        remaining = pending.get("retry_at", 0) - time.time()
+        remaining = seconds_until(pending.get("retry_at"), time.time())
         if remaining > 0:
             raise BackupError(
                 "Telegram backup is waiting before retry", retry_after=remaining
@@ -914,9 +942,16 @@ class MongoProtection:
             async with self.pool.lease(client_name=sender) as client:
                 self.backend.check_owner()
                 await self._check_current_pin(client, row)
-                await client.pin_message(self.settings.storage_channel, message_id)
-                if await client.get_pinned_message_id(row["channel_id"]) != message_id:
-                    raise BackupError("The backup pin could not be verified")
+                try:
+                    await client.pin_message(self.settings.storage_channel, message_id)
+                    if await client.get_pinned_message_id(row["channel_id"]) != (
+                        message_id
+                    ):
+                        raise BackupError("The backup pin could not be verified")
+                except Exception as error:
+                    if not _named_wait(error) and await self._is_deleted(client, row):
+                        await self._give_up(row, "The backup was deleted in Telegram")
+                    raise
 
         try:
             try:
@@ -929,15 +964,27 @@ class MongoProtection:
         except DatabaseUnavailable, PinConflict, TelegramConnectionError:
             raise
         except Exception as error:
+            if row["status"] == "interrupted":
+                raise
             self._last_error = (
                 "The backup is awaiting its recovery pin. Grant the storage bot "
                 "Edit Messages permission; publication will retry automatically."
             )
             raise BackupError(
                 self._last_error,
-                retry_after=getattr(error, "retry_after", None)
-                or getattr(error, "seconds", None),
+                retry_after=_named_wait(error),
             ) from error
+
+    @staticmethod
+    async def _is_deleted(client, row) -> bool:
+        """Nobody can pin a message that is gone, so its backup can never finish."""
+        try:
+            message = await client.get_messages(
+                row["channel_id"], message_ids=row["message_id"]
+            )
+        except Exception:
+            return False
+        return getattr(message, "document", None) is None
 
     async def _check_current_pin(self, client, row):
         """Never hide a backup that this installation did not make."""
@@ -1149,7 +1196,7 @@ class MongoProtection:
             except TimeoutError:
                 pass
             delay = LOOK_INTERVAL_SECONDS
-            if time.time() < self._retry_at:
+            if time.monotonic() < self._retry_at:
                 continue
             try:
                 if not await asyncio.to_thread(self._due, store):
@@ -1164,7 +1211,7 @@ class MongoProtection:
                 pause = max(
                     retry_seconds(self._failures), getattr(error, "retry_after", 0) or 0
                 )
-                self._retry_at = time.time() + pause
+                self._retry_at = time.monotonic() + pause
                 logger.warning(
                     "Drive backup failed (%s); retrying in %s seconds",
                     type(error).__name__,

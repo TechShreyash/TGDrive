@@ -1017,6 +1017,25 @@ class ReplicaTransport:
             await self.inspect(channel, writable=False)
             await self._verify_capsule(channel, message_id, size, digest, BACKUP_NAME)
 
+    @staticmethod
+    def _pin_request(peer, message_id: int):
+        return functions.messages.UpdatePinnedMessageRequest(
+            peer=peer, id=message_id, silent=True
+        )
+
+    async def pin(self, channel: int, message_id: int) -> None:
+        """Pin a file again that ``verify_capsule`` has checked."""
+        client = self._ready()
+        channel, message_id = _channel(channel), _message(message_id)
+        async with self._lock, self._guard():
+            await self.inspect(channel)
+            peer = await self._peer(channel)
+            await self._request(
+                "messages.updatePinnedMessage",
+                client,
+                self._pin_request(peer, message_id),
+            )
+
     async def _publish(
         self,
         channel: int,
@@ -1088,13 +1107,7 @@ class ReplicaTransport:
                 async def pin_checkpoint():
                     if can_pin is not None and not await can_pin():
                         return False
-                    await client(
-                        functions.messages.UpdatePinnedMessageRequest(
-                            peer=peer,
-                            id=identity,
-                            silent=True,
-                        )
-                    )
+                    await client(self._pin_request(peer, identity))
                     return True
 
                 if not await self._request(

@@ -200,6 +200,7 @@ class StorageCheck:
 
     async def _test_backup(self):
         """Open the pinned backup the way a restore does, then discard it."""
+        expected = await asyncio.to_thread(self._protection.newest_revision)
         found = await self._protection.read_current_pin()
         drive_id = await asyncio.to_thread(self._protection.drive_id)
         problem = None
@@ -209,6 +210,9 @@ class StorageCheck:
             problem = "The pinned backup cannot be opened with this ENCRYPTION_KEY."
         elif found["drive_id"] != drive_id:
             problem = "The pinned backup belongs to another drive."
+        elif found["revision"] < expected:
+            # Unpinning or deleting the newest message shows the one before it.
+            problem = "An older backup is pinned instead of the newest one."
         await self._save(
             {
                 "restore_test": {

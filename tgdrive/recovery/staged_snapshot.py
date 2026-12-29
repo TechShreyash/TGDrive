@@ -45,7 +45,9 @@ from tgdrive.storage.store import (
 MAX_BSON_BYTES = 16 * 1024**2
 MAX_VALUE_BYTES = 32 * 1024**2
 MAX_TOKEN_BYTES = MAX_VALUE_BYTES
-MAX_VALUE_ITEMS = 65_536
+# An item takes at least 8 bytes in BSON, so every document that MongoDB can hold
+# fits. A lower limit once let one large folder upload stop all backups.
+MAX_VALUE_ITEMS = MAX_BSON_BYTES // 8
 MAX_NESTING = 128
 _PLAIN_EVENTS = frozenset({"string", "number", "boolean", "null"})
 READ_BYTES = 64 * 1024

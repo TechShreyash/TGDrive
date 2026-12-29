@@ -58,6 +58,7 @@ def test_rejected_legacy_journal_is_visible_and_cannot_be_cleared_by_controls(
     client, _, replica = owner
     login(client)
     database = replica.journal.backend.db
+    monkeypatch.setattr("tgdrive.recovery.staged_snapshot.MAX_VALUE_ITEMS", 65_536)
     raw = json.dumps([{}] * 65_537)
     database.replica_state.insert_one({"_id": "candidate", "length": len(raw)})
     database.replica_chunks.insert_one(

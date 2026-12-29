@@ -760,6 +760,8 @@ and no Premium sign-ins. [How to restore](backup-recovery.md) · [Security](refe
   backup, or a pin that is newer or belongs to another drive.
 - **When:** `recovery/schedule.py` compares revisions in memory, so an idle drive sends nothing. A backup is due 10
   minutes after the last change, at most about once an hour, and after the set interval without changes.
+- **The date of a backup is the moment when its reading began,** not when Telegram confirmed it. After an outage
+  these can be days apart, and the next backup then follows at once.
 - With a backup channel, its cycle also pins the main channel. If it is an hour late, paused or failing,
   `MongoProtection` makes a backup without it.
 - `recovery/storage_check.py` looks at up to 100 stored messages a minute, one round a week, and lists files whose
@@ -807,7 +809,7 @@ are kept.
 | Errors | Tried again after 30 seconds, then with doubled waits up to an hour. What only the owner can fix waits for **Retry** |
 
 - **Nothing gets around a time that Telegram named,** not a restart, **Sync now**, **Resume** or a new token. It is
-  saved.
+  saved. Only a time more than two days away is ignored: the server's clock was wrong when it was saved.
 - **Back Up Now** waits about a minute for this channel. If it is paused, waits or fails, the main channel gets the
   backup alone, and this one follows later.
 - A copy counts only in the right channel and with the right document. Privacy, rights and auto-delete of the

@@ -1037,6 +1037,65 @@ async def test_resumed_backup_reverifies_acknowledged_recovery_file(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["deleted", "own main backup", "unpinned"])
+async def test_stopped_cycle_finishes_after_its_files_or_pins_changed(tmp_path, change):
+    """Without a repair, every later try would find the same message or pin."""
+    configured, store, remote, replica, config = setup(tmp_path)
+    main = configured.storage_channel
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+
+            def killed(*_args):
+                raise ReplicaTransportError("Stopped here.", retryable=True)
+
+            patch.setattr(replica, "_confirm_publication", killed)
+            with pytest.raises(ReplicaTransportError):
+                await replica._sync(config)
+        sent = dict(remote.pins)
+        began = replica.journal.get("job")["created_at"]
+        if change == "deleted":
+            del remote.messages[BACKUP, sent[BACKUP]]
+            del remote.pins[BACKUP]
+        elif change == "unpinned":
+            remote.pins.clear()
+        else:
+            # The daily backup of the main channel, with the same catalog revision.
+            remote.pins[main] = remote.new_message(main, b"own")
+            own = {"_id": "own", "channel_id": main, "message_id": remote.pins[main]}
+            replica.runtime.mongo.db.backups.insert_one(own)
+        await replica._sync(config)
+        assert replica.status()["phase"] == "protected"
+        assert replica.status()["last_success_at"] == began
+        assert remote.pins[main] == sent[main]
+        assert (remote.pins[BACKUP] == sent[BACKUP]) == (change != "deleted")
+        assert remote_bundle(remote, replica)["catalog"]["revision"] == store.revision
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
+async def test_retry_after_a_changed_pin_pins_the_newest_backup_again(
+    tmp_path, monkeypatch
+):
+    _, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        remote.pins[BACKUP] = 9000
+        replica.update(checked_at=0)
+        with pytest.raises(SettingsProblem) as error:
+            await replica._sync(config)
+        replica._record_failure(error.value)
+        assert replica.status()["phase"] == "error"
+        monkeypatch.setattr(replica, "start", lambda: None)
+        await replica.action("retry")
+        await replica._pass()
+        assert replica.status()["phase"] == "protected"
+        assert remote_bundle(remote, replica)["catalog"]["revision"] == store.revision
+    finally:
+        await dispose(replica, store)
+
+
+@pytest.mark.asyncio
 async def test_pause_after_final_publication_reuses_both_acknowledgements(
     tmp_path, monkeypatch
 ):

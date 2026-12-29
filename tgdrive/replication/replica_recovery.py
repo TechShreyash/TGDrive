@@ -20,6 +20,7 @@ from pydantic import SecretStr
 
 from tgdrive.recovery.backup import pin_conflict
 from tgdrive.recovery.missing_files import MissingFiles, lost_documents
+from tgdrive.recovery.schedule import seconds_until
 from tgdrive.replication.replica_activation import (
     apply_activation,
     has_manifest,
@@ -188,10 +189,8 @@ class ReplicaRecovery:
         return replica.factory(replica.settings.model_copy(update=updates), token)
 
     def check_recovery_wait(self) -> None:
-        retry_at = (self._replica.journal.get("status", {}).get("error") or {}).get(
-            "retry_at", 0
-        )
-        if retry_at > time.time():
+        error = self._replica.journal.get("status", {}).get("error") or {}
+        if seconds_until(error.get("retry_at"), time.time()):
             raise SettingsProblem(
                 "Telegram is waiting before recovery can retry. "
                 "Wait for the displayed retry time.",

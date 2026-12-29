@@ -429,6 +429,7 @@ async def test_first_resource_rejection_blocks_mutations_and_keeps_status_readab
     _configured, store, _remote, replica, _config = setup(tmp_path)
     assert replica.journal.backend is not None
     database = replica.journal.backend.db
+    monkeypatch.setattr("tgdrive.recovery.staged_snapshot.MAX_VALUE_ITEMS", 65_536)
     raw = json.dumps([{}] * 65_537)
     database.replica_state.insert_one({"_id": "candidate", "length": len(raw)})
     database.replica_chunks.insert_one(

@@ -18,7 +18,7 @@ from bson import BSON, json_util
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from pymongo.errors import OperationFailure
 
-from tgdrive.recovery.backup import BackupError
+from tgdrive.recovery.backup import BackupError, BackupTooLarge
 from tgdrive.recovery.recovery_file import (
     MAGIC,
     MAX_DATABASE_BYTES,
@@ -78,7 +78,10 @@ class _Writer:
 
     def write(self, content):
         if self.maximum is not None and self.size + len(content) > self.maximum:
-            raise ValueError("The recovery file exceeds its configured byte limit")
+            raise BackupTooLarge(
+                "The backup is larger than its byte limit of "
+                f"{self.maximum // 1024**2} MiB. The last confirmed backup is kept."
+            )
         self.size += len(content)
         offset = 0
         while offset < len(content):

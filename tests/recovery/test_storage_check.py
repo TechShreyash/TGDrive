@@ -183,16 +183,25 @@ async def test_pinned_backup_is_opened_once_a_week_without_changes(drive, channe
     assert check._test_due()
 
 
-@pytest.mark.parametrize("problem", ["nothing", "picture", "damaged", "other drive"])
+@pytest.mark.parametrize(
+    "problem", ["nothing", "picture", "damaged", "other drive", "older one"]
+)
 async def test_unusable_pin_is_reported_and_replaced(drive, channel, problem):
     service, store = drive.service, drive.store
     assert await service.snapshot_now(store)
+    older = channel.pin
+    if problem == "older one":
+        store.create_folder("/", "Only in the newest backup")
+        assert await service.snapshot_now(store)
     good = channel.pin
     drive.replica.journal.set("restore_test", None)
     if problem == "nothing":
         channel.pin = None
     elif problem == "picture":
         channel.pin = channel.store("holiday.jpg", b"not a backup")
+    elif problem == "older one":
+        # Telegram shows this one after somebody unpinned the newest message.
+        channel.pin = older
     elif problem == "damaged":
         name, content = channel.messages[good]
         channel.messages[good] = (name, content[:-1] + bytes([content[-1] ^ 1]))

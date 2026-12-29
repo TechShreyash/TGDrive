@@ -11,6 +11,10 @@ class BackupError(RuntimeError):
         self.retry_after = retry_after
 
 
+class BackupTooLarge(BackupError, ValueError):
+    """The drive needs a larger file than one Telegram message can hold."""
+
+
 class RecoveryConflict(BackupError):
     """Local metadata cannot safely mutate the configured remote drive."""
 

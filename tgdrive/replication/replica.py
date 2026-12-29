@@ -25,6 +25,7 @@ from tgdrive.recovery.schedule import (
     ChangeSchedule,
     interval_after,
     retry_seconds,
+    seconds_until,
     timed,
     timestamp,
 )
@@ -567,9 +568,9 @@ class ChannelReplica:
             return False
         self._requests += 1
         request, status = self._requests, saved["status"]
-        if (
-            status.get("phase") in _WAITING_PHASES - {"error"}
-            or (status.get("error") or {}).get("retry_at", 0) > time.time()
+        retry_at = (status.get("error") or {}).get("retry_at")
+        if status.get("phase") in _WAITING_PHASES - {"error"} or seconds_until(
+            retry_at, time.time()
         ):
             return False
         self._quiet_until, self._retry_saved_error = 0.0, True
@@ -648,9 +649,12 @@ class ChannelReplica:
                     saved = self.journal.get_many({"status": {}, "config": {}})
                     status = dict(saved["status"])
                     error = status.get("error")
-                    if error and error.get("retry_at", 0) > time.time():
+                    if error and seconds_until(error.get("retry_at"), time.time()):
                         status["phase"] = "waiting"
                     else:
+                        if error and error.get("code") == "REPLICA_PIN_CHANGED":
+                            # Looking again would only find the same pin.
+                            status["recopy"] = True
                         status["phase"] = "idle"
                         status["error"] = None
                         if action == "sync" or error:
@@ -746,7 +750,7 @@ class ChannelReplica:
             phase == "error" and self._retry_saved_error
         ):
             return False
-        if error.get("retry_at", 0) > moment:
+        if seconds_until(error.get("retry_at"), moment):
             return False
         if saved["activation"]:
             return self._recovery.applies_now()
@@ -912,7 +916,7 @@ class ChannelReplica:
             error.get("startup_discovery") and error.get("retry_at")
         ):
             return None
-        return max(0.0, error["retry_at"] - time.time())
+        return seconds_until(error["retry_at"], time.time())
 
     def clear_startup_discovery_failure(self) -> None:
         with self.journal.lock:
@@ -1098,6 +1102,19 @@ class ChannelReplica:
             self.journal.set_many(values)
             return True
 
+    @staticmethod
+    async def _still_published(transport, channel, message, size, digest) -> bool:
+        """Check a file that an earlier attempt sent; False when it was deleted."""
+        from tgdrive.replication.replica_transport import ReplicaTransportError
+
+        try:
+            await transport.verify_capsule(channel, message, size, digest)
+        except ReplicaTransportError as error:
+            if error.code != "REPLICA_MESSAGE_MISSING":
+                raise
+            return False
+        return True
+
     async def _publish(
         self,
         transport,
@@ -1162,6 +1179,12 @@ class ChannelReplica:
                 random_id, message = await _worker(self.journal.intent, identity, size)
                 if not await _worker(self._publication_active, expected_recovery):
                     return None
+                if message is not None and not await self._still_published(
+                    transport, channel, message, size, ciphertext_digest
+                ):
+                    # Telegram ignores a second send with the ID of the first one.
+                    message, random_id = None, new_send_id()
+                    await _worker(self.journal.renew_intents, {identity: random_id})
                 if message is None:
                     message = await transport.publish(
                         channel,
@@ -1178,10 +1201,14 @@ class ChannelReplica:
                     if message is None:
                         return None
                     await _worker(self.journal.confirm, identity, message)
-                else:
-                    await transport.verify_capsule(
-                        channel, message, size, ciphertext_digest
-                    )
+                elif (
+                    pin
+                    and expected_recovery is None
+                    and await transport.pinned_message(channel) != message
+                ):
+                    # Sent by an earlier attempt, and something else was pinned since
+                    # then. ``check_replaced_pin`` has allowed to replace that.
+                    await transport.pin(channel, message)
                 if not await _worker(self._publication_active, expected_recovery):
                     return None
                 if pin:
@@ -1262,10 +1289,9 @@ class ChannelReplica:
         )
         state, point, job = saved["status"], saved["restore_point"] or {}, saved["job"]
         error = state.get("error") or {}
-        if error.get("retry_at", 0) > time.time():
+        if wait := seconds_until(error.get("retry_at"), time.time()):
             raise BackupError(
-                "Telegram requested a wait before backup resumes.",
-                retry_after=error["retry_at"] - time.time(),
+                "Telegram requested a wait before backup resumes.", retry_after=wait
             )
         connections: int | None = self.settings.managed_revision
         current_credentials = await asyncio.to_thread(self._credentials)
@@ -1366,6 +1392,7 @@ class ChannelReplica:
                 return
             await _worker(
                 self._finish_sync,
+                job["created_at"],
                 catalog["revision"],
                 connections,
                 missing["count"],
@@ -1387,7 +1414,7 @@ class ChannelReplica:
                 await _worker(copy_mapping.close)
             await transport.close()
 
-    def _finish_sync(self, revision, connections, uncopied, work_seconds):
+    def _finish_sync(self, saved_at, revision, connections, uncopied, work_seconds):
         message = (
             f"Restore point confirmed in both channels at catalog revision {revision}."
         )
@@ -1408,7 +1435,9 @@ class ChannelReplica:
                         else "protected",
                         "protected_revision": revision,
                         "protected_connections": connections,
-                        "last_success_at": now(),
+                        # A first copy can take days. The backup has only what was
+                        # there when it began.
+                        "last_success_at": saved_at,
                         "work_seconds": round(work_seconds, 1),
                         "current_file": "",
                         "error": None,
@@ -1466,7 +1495,7 @@ class ChannelReplica:
             # The copies are new here and were confirmed one by one just now.
             saved = {"prefix": prefix, "finished_at": time.time()}
             await _worker(self.journal.set, "copy_check", saved)
-        if time.time() - saved.get("finished_at", 0) < COPY_CHECK_ROUND_SECONDS:
+        if 0 <= time.time() - saved.get("finished_at", 0) < COPY_CHECK_ROUND_SECONDS:
             return
         rows = await _worker(
             self.journal.copies_after, prefix, saved.get("after"), COPIES_PER_CHECK

@@ -922,6 +922,38 @@ def test_primary_database_commits_do_not_wait_for_telegram_backups(
     assert backend.db.backups.count_documents({}) == 0
 
 
+def test_backup_is_one_moment_of_a_drive_that_changes_meanwhile(
+    store, backend, tmp_path, monkeypatch
+):
+    from tests.support.recovery_fixtures import settings
+    from tgdrive.recovery import recovery_file, snapshot_stream
+
+    configured = settings(tmp_path).model_copy(update={"min_free_bytes": 0})
+    store.bind_storage_channel(configured.storage_channel)
+    before = store.create_folder("/", "Before")
+    revision, changes = store.revision, []
+    rows = snapshot_stream._Writer.rows
+
+    def change_after_read(writer, source):
+        """Commit a change after each collection, before the next one is read."""
+        count = rows(writer, source)
+        folder = store.create_folder("/", f"After {len(changes)}")
+        store.create_share(path(folder))
+        changes.append(folder["name"])
+        return count
+
+    monkeypatch.setattr(snapshot_stream._Writer, "rows", change_after_read)
+    target, key = tmp_path / "backup.tgdb", b"k" * 32
+    saved, counts, _ = recovery_file.write_recovery_snapshot(
+        backend, target, key, configured
+    )
+    assert len(changes) > 10 and store.revision > revision
+    assert (saved, counts["nodes"], counts["shares"]) == (revision, 2, 0)
+    value = recovery_file.decode_recovery_file(target.read_bytes(), key.hex())
+    names = {row["name"] for row in value["database"]["nodes"]}
+    assert before["name"] in names and names.isdisjoint(changes)
+
+
 async def test_transfer_journal_cannot_write_after_owner_takeover(backend):
     registry = TransferRegistry(mongo=backend.db.jobs, mongo_backend=backend)
     record = await registry.create("queued", total=10)

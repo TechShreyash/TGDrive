@@ -199,7 +199,13 @@ class Transport:
                 "Remote verification failed.", "REPLICA_VERIFY_FAILED"
             )
 
+    async def pin(self, channel, message_id):
+        await self.inspect(channel)
+        self.remote.pins[channel] = message_id
+
     async def verify_capsule(self, channel, message_id, size, digest):
+        if (channel, message_id) not in self.remote.messages:
+            raise ReplicaTransportError("It is gone.", "REPLICA_MESSAGE_MISSING")
         await self.verify(channel, message_id, size)
         await self._verify_archive(channel, message_id, size, digest)
 

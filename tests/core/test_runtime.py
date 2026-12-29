@@ -485,6 +485,7 @@ async def test_oversize_legacy_journal_stops_startup_without_redecoding_or_erasu
     from tgdrive.replication.replica import ChannelReplica
 
     config = settings(tmp_path)
+    monkeypatch.setattr("tgdrive.recovery.staged_snapshot.MAX_VALUE_ITEMS", 65_536)
     raw = json.dumps([{}] * 65_537)
     mongo_backend.db.replica_state.insert_one({"_id": key, "length": len(raw)})
     mongo_backend.db.replica_chunks.insert_one(

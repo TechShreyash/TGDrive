@@ -17,6 +17,9 @@ WORK_TO_INTERVAL = 20
 QUIET_START_SECONDS = 5 * 60
 # How often a loop looks for changes in memory. It sends no database command.
 LOOK_INTERVAL_SECONDS = 15
+# Telegram asks for at most about a day. A saved time that is further away was
+# written while the server's clock was wrong, and must not stop backups until then.
+LONGEST_WAIT_SECONDS = 2 * 24 * 60 * 60
 FIRST_RETRY_SECONDS = 30
 MAXIMUM_RETRY_SECONDS = 60 * 60
 
@@ -24,6 +27,12 @@ MAXIMUM_RETRY_SECONDS = 60 * 60
 def retry_seconds(attempts: int) -> int:
     """Wait longer after each failure in a row, up to an hour."""
     return min(MAXIMUM_RETRY_SECONDS, FIRST_RETRY_SECONDS * 2 ** min(attempts - 1, 10))
+
+
+def seconds_until(moment: float | None, now: float) -> float:
+    """Return how long a saved time asks to wait, or 0 when it is over."""
+    left = (moment or 0) - now
+    return left if 0 < left <= LONGEST_WAIT_SECONDS else 0.0
 
 
 def interval_after(work_seconds: float) -> float:

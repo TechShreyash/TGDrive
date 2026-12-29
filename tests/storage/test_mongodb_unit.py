@@ -124,7 +124,7 @@ async def test_startup_read_cannot_rewind_concurrent_backup_confirmation(monkeyp
     monkeypatch.setattr("tgdrive.recovery.mongo_backup.asyncio.wait_for", stop_wait)
     await service._loop(object())
     assert service.latest_history() == [confirmed]
-    assert service._last_success_at == confirmed["confirmed_at"]
+    assert service._last_success_at == confirmed["created_at"]
 
 
 def decode_file(path):
@@ -260,7 +260,7 @@ async def test_backup_observation_reloads_on_restore_and_history_stays_fresh(
         observed = service.latest_history()[0]
         assert observed["id"] == "first"
         assert "_id" not in observed and "local_path" not in observed
-        assert service._last_success_at == first["confirmed_at"]
+        assert service._last_success_at == first["created_at"]
         observed["counts"]["nodes"] = 999
         assert service.latest_history()[0]["counts"] == {"nodes": 1}
 
@@ -372,7 +372,7 @@ async def test_backup_observation_confirms_only_after_verified_publication_and_c
     else:
         assert observed["status"] == record["status"] == "confirmed"
         assert observed["message_id"] == 77
-        assert service._last_success_at == observed["confirmed_at"]
+        assert service._last_success_at == observed["created_at"]
         assert Path(record["local_path"]).is_file()
         service._observe_backup(
             dict(
@@ -383,7 +383,7 @@ async def test_backup_observation_confirms_only_after_verified_publication_and_c
             )
         )
         assert service.latest_history()[0]["id"] == record["id"]
-        assert service._last_success_at == observed["confirmed_at"]
+        assert service._last_success_at == observed["created_at"]
 
 
 async def test_missing_pending_snapshot_updates_observed_status(snapshot_source):
@@ -904,9 +904,8 @@ async def test_scheduled_backup_waits_through_provider_cooldown(
         if len(attempts) < 2:
             raise TimeoutError
 
-    monkeypatch.setattr(
-        "tgdrive.recovery.mongo_backup.time", SimpleNamespace(time=lambda: clock[0])
-    )
+    clocks = SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0])
+    monkeypatch.setattr("tgdrive.recovery.mongo_backup.time", clocks)
     monkeypatch.setattr("tgdrive.recovery.mongo_backup.asyncio.wait_for", next_wait)
     await service._loop(store)
 
@@ -922,9 +921,8 @@ async def test_actual_verified_send_and_pin_retry_share_durable_failure_handling
 ):
     service, store, backend = snapshot_source
     clock = [1000]
-    monkeypatch.setattr(
-        "tgdrive.recovery.mongo_backup.time", SimpleNamespace(time=lambda: clock[0])
-    )
+    clocks = SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0])
+    monkeypatch.setattr("tgdrive.recovery.mongo_backup.time", clocks)
     directory = service.settings.resolved_cache_dir / "mongo-backups"
     directory.mkdir(parents=True)
     previous = directory / "last-good.tgdb"
@@ -991,14 +989,14 @@ async def test_actual_verified_send_and_pin_retry_share_durable_failure_handling
     row = backend.db.backups.find_one({"status": "pending"})
     assert row["message_id"] == 77
     assert row["trigger"] == "manual"
-    assert service._last_success_at == good["confirmed_at"]
+    assert service._last_success_at == good["created_at"]
     assert previous.is_file()
     Path(row["local_path"]).unlink()
     restarted = MongoProtection(service.settings, service.pool, backend)
     reopened = await restarted.restore()
     assert restarted.latest_history()[0]["status"] == "pending"
     assert (
-        restarted.protection_status(reopened)["last_success_at"] == good["confirmed_at"]
+        restarted.protection_status(reopened)["last_success_at"] == good["created_at"]
     )
     assert restarted.protection_status(reopened)["standalone_backup"] == {
         "last_trigger": None,
@@ -1156,7 +1154,7 @@ async def test_publication_preserves_last_good_backup_after_ownership_loss(
     assert fences == []  # The failed owner check ran before any durable mutation.
     assert backend.db.backups.find_one({"_id": pending["id"]}) == pending
     assert service.latest_history()[0]["status"] == "pending"
-    assert service._last_success_at == good["confirmed_at"]
+    assert service._last_success_at == good["created_at"]
     assert previous.read_bytes() == b"last confirmed ciphertext"
     assert Path(pending["local_path"]).is_file()
     service._prune_confirmed_files.assert_not_called()
@@ -1200,7 +1198,7 @@ async def test_cancelled_backup_confirmation_drains_its_fenced_write(
         assert (
             backend.db.backups.find_one({"_id": pending["id"]})["status"] == "confirmed"
         )
-        assert service._last_success_at == good["confirmed_at"]
+        assert service._last_success_at == good["created_at"]
         assert previous.is_file()
         service._prune_confirmed_files.assert_not_called()
     finally:
@@ -1266,7 +1264,7 @@ async def test_restore_rechecks_historic_pin_without_repinning_or_losing_evidenc
         if pin == 77:
             assert saved["status"] == observed["status"] == "confirmed"
             assert saved["pin_verified_at"] == observed["pin_verified_at"]
-            assert service._last_success_at == row["confirmed_at"]
+            assert service._last_success_at == row["created_at"]
             assert service._last_error is None
         else:
             assert saved["status"] == observed["status"] == "unverified"
@@ -1367,7 +1365,7 @@ async def test_newer_verified_backup_leaves_older_historic_archives_unchanged(
     try:
         assert backend.db.backups.find_one({"_id": old["id"]}) == old
         assert service.latest_history()[0]["id"] == "current"
-        assert service._last_success_at == current["confirmed_at"]
+        assert service._last_success_at == current["created_at"]
         assert service._last_error is None
         service.pool.lease.assert_not_called()
     finally:

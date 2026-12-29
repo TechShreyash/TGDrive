@@ -1062,6 +1062,8 @@ async def test_publish_verifies_remote_capsule_then_pins_backup(tmp_path):
         **expected_capsule(source),
     )
     assert result == 902 and MAIN not in native.pins
+    await transport.pin(MAIN, 902)
+    assert native.pins[MAIN] == 902
 
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     await transport.verify_capsule(BACKUP, 901, source.stat().st_size, digest)

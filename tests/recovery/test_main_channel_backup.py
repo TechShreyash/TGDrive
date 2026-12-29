@@ -6,7 +6,7 @@ import asyncio
 import errno
 import time
 from contextlib import asynccontextmanager, nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -16,7 +16,7 @@ import pytest
 from tests.support.mongo_fixtures import FakeMongoBackend
 from tests.support.recovery_fixtures import settings as recovery_settings
 from tgdrive.core import encryption
-from tgdrive.recovery import mongo_backup
+from tgdrive.recovery import mongo_backup, recovery_file
 from tgdrive.recovery.backup import BackupError
 from tgdrive.recovery.mongo_backup import MongoProtection
 from tgdrive.recovery.schedule import (
@@ -26,7 +26,7 @@ from tgdrive.recovery.schedule import (
     SETTLE_SECONDS,
 )
 from tgdrive.replication.replica import ChannelReplica
-from tgdrive.storage.mongo import MongoBackend
+from tgdrive.storage.mongo import DatabaseUnavailable, MongoBackend
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.telegram.connection_errors import removed_sender
 
@@ -84,6 +84,8 @@ class Channel:
         return SimpleNamespace(id=identity)
 
     async def get_messages(self, _channel, *, message_ids) -> Any:
+        if message_ids not in self.messages:
+            return None
         name, content = self.messages[message_ids]
         return SimpleNamespace(
             id=message_ids,
@@ -91,10 +93,13 @@ class Channel:
         )
 
     async def stream_media(self, message, **_kwargs):
+        self._step("read")
         yield self.messages[message.id][1]
 
     async def pin_message(self, _channel, identity):
         self._step("pin")
+        if identity not in self.messages:
+            raise RuntimeError("MESSAGE_ID_INVALID")
         self.pin = identity
         self._step("pinned")
 
@@ -141,7 +146,8 @@ def drive(tmp_path, channel):
 def clock(monkeypatch):
     """Move both clocks that decide when a backup is due."""
     now = SimpleNamespace(value=time.time())
-    monkeypatch.setattr(mongo_backup, "time", SimpleNamespace(time=lambda: now.value))
+    clocks = SimpleNamespace(time=lambda: now.value, monotonic=lambda: now.value)
+    monkeypatch.setattr(mongo_backup, "time", clocks)
     return now
 
 
@@ -186,7 +192,7 @@ async def test_busy_drive_is_saved_at_most_about_once_an_hour(drive, clock):
             saved.append(minute)
             row = service._latest_backup | {"revision": store.revision}
             moment = datetime.fromtimestamp(clock.value, UTC).isoformat()
-            service._observe_backup(row | {"confirmed_at": moment})
+            service._observe_backup(row | {"created_at": moment})
     assert len(saved) == 2
     assert saved[1] - saved[0] >= 60
 
@@ -376,7 +382,7 @@ async def test_older_waiting_backup_never_replaces_a_newer_pin(drive, channel):
     assert drive.backend.db.backups.find_one({})["status"] == "superseded"
 
 
-@pytest.mark.parametrize("stop", ["send", "sent", "pin", "pinned"])
+@pytest.mark.parametrize("stop", ["send", "sent", "read", "pin", "pinned"])
 async def test_update_killed_during_its_first_backup_keeps_the_last_one(
     tmp_path, drive, channel, stop
 ):
@@ -457,6 +463,117 @@ async def test_backup_that_can_never_finish_makes_way_for_a_new_one(
     assert await service.snapshot_now(store, scheduled=True)
     assert service.confirmed_revision() == store.revision
     assert channel.pin in channel.messages
+
+
+async def test_backup_deleted_in_telegram_before_its_pin_is_made_again(drive, channel):
+    """Nobody can pin a message that is gone, so trying again would never end."""
+    service, store = drive.service, drive.store
+    channel.stop_at = "pin"
+    with pytest.raises(Killed):
+        await service.snapshot_now(store)
+    channel.stop_at = None
+    channel.messages.clear()
+    with pytest.raises(BackupError, match="deleted in Telegram"):
+        await service.snapshot_now(store)
+    shown = service.protection_status(store)["backup_error"]
+    assert "deleted in Telegram" in shown
+    assert service._due(store), "The next look makes the new one"
+    assert await service.snapshot_now(store, scheduled=True)
+    assert channel.pin in channel.messages
+
+
+async def test_file_that_telegram_changed_is_never_pinned(drive, channel):
+    service, store = drive.service, drive.store
+    assert await service.snapshot_now(store)
+    good = channel.pin
+    store.create_folder("/", "New")
+    keep = channel.store
+
+    def damaged(name, content):
+        return keep(name, content[:-1] + bytes([content[-1] ^ 1]))
+
+    channel.store = damaged
+    with pytest.raises(BackupError, match="verification failed"):
+        await service.snapshot_now(store)
+    assert channel.pin == good
+    summary = service.protection_status(store)["summary"]
+    assert summary["unprotected_changes"] == 1 and summary["needs_attention"]
+
+
+async def test_database_without_room_for_a_row_does_not_fill_the_disk(
+    drive, monkeypatch
+):
+    service, store = drive.service, drive.store
+    write = drive.backend.write
+
+    def full(collection, operation, *args, **kwargs):
+        if operation == "insert_one":
+            raise DatabaseUnavailable("Synthetic quota")
+        return write(collection, operation, *args, **kwargs)
+
+    folder = service.settings.resolved_cache_dir / "mongo-backups"
+    with monkeypatch.context() as patch:
+        patch.setattr(drive.backend, "write", full)
+        for _ in range(3):
+            with pytest.raises(DatabaseUnavailable):
+                await service.snapshot_now(store)
+            assert len(list(folder.iterdir())) == 1
+    assert await service.snapshot_now(store)
+    assert len(list(folder.iterdir())) == 1
+
+
+async def test_backup_that_was_sent_late_does_not_look_new(drive, channel, clock):
+    """Telegram was away for three days, and the drive changed meanwhile."""
+    service, store = drive.service, drive.store
+    use_clock(service, clock)
+    channel.failing = True
+    with pytest.raises(OSError):
+        await service.snapshot_now(store, scheduled=True)
+    three_days_ago = (datetime.now(UTC) - timedelta(days=3)).isoformat()
+    drive.backend.db.backups.update_one({}, {"$set": {"created_at": three_days_ago}})
+    store.create_folder("/", "Made during the outage")
+    channel.failing = False
+    assert await service.snapshot_now(store, scheduled=True)
+    summary = service.protection_status(store)["summary"]
+    assert summary["restore_point_at"][:19] == three_days_ago[:19]
+    assert summary["unprotected_changes"] == 1 and summary["late"]
+    assert service._due(store), "The missing changes do not wait another hour"
+    assert await service.snapshot_now(store, scheduled=True)
+    assert not service.protection_status(store)["summary"]["needs_attention"]
+
+
+@pytest.mark.parametrize("channel_waits", [False, True])
+async def test_wait_saved_by_a_wrong_clock_does_not_stop_backups(
+    drive, channel, clock, channel_waits
+):
+    """The clock was a year ahead when Telegram asked for a pause."""
+    service, store = drive.service, drive.store
+    use_clock(service, clock)
+    if channel_waits:
+        error = {"code": "REPLICA_FLOOD_WAIT", "retry_at": clock.value + 365 * DAY}
+        set_channel_backup(
+            drive.replica, age=DAY, now=clock.value, phase="waiting", error=error
+        )
+        assert drive.replica._due()
+        await drive.replica.action("retry")
+        assert drive.replica.status()["phase"] == "idle"
+        await drive.replica.close()
+        return
+    channel.failing = True
+    with pytest.raises(OSError):
+        await service.snapshot_now(store)
+    channel.failing = False
+    retry_at = {"retry_at": clock.value + 365 * DAY}
+    drive.backend.db.backups.update_one({}, {"$set": retry_at})
+    assert await service.snapshot_now(store)
+
+
+async def test_drive_that_needs_a_larger_file_says_so(drive, monkeypatch):
+    monkeypatch.setattr(recovery_file, "MAX_STAGED_RECOVERY_BYTES", 100)
+    with pytest.raises(BackupError, match="larger than its byte limit"):
+        await drive.service.snapshot_now(drive.store)
+    detail = drive.service.protection_status(drive.store)["backup_error"]
+    assert "larger than its byte limit" in detail
 
 
 async def test_second_installation_cannot_hide_the_newest_backup(
@@ -596,6 +713,7 @@ async def test_status_says_what_could_be_restored_now(drive, channel, clock):
         (OSError(errno.ENOSPC, "private/path"), "Not enough free disk space"),
         (removed_sender("first-bot"), "no longer configured"),
         (RuntimeError("private provider text"), "will retry automatically"),
+        (ValueError("private row"), "did not pass its own check"),
     ],
 )
 async def test_failed_backup_shows_its_real_reason(drive, monkeypatch, error, shown):

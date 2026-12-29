@@ -842,6 +842,7 @@ def test_record_item_budget_resets_between_independent_values(monkeypatch):
 def test_structural_amplification_is_refused_before_bson_encoding(
     tmp_path, snapshot, monkeypatch
 ):
+    monkeypatch.setattr(staged_snapshot, "MAX_VALUE_ITEMS", 65_536)
     snapshot["database"]["jobs"] = [
         {
             "_id": "amplified",
@@ -859,6 +860,15 @@ def test_structural_amplification_is_refused_before_bson_encoding(
     with pytest.raises(ValueError, match="item limit"):
         stage(tmp_path, snapshot)
     assert not (tmp_path / "snapshot.sqlite").exists()
+
+
+def test_one_record_can_have_as_many_items_as_mongodb_allows(tmp_path, snapshot):
+    """The upload of a folder with 20,000 subfolders has one row for all of them."""
+    values: list[None] = [None] * 1_000_000
+    snapshot["database"]["jobs"] = [{"_id": "many-items", "values": values}]
+    result = stage(tmp_path, snapshot)
+    with closing(result.records("jobs")) as rows:
+        assert next(rows)["values"] == values
 
 
 def test_valid_large_binary_fits_the_json_token_budget(tmp_path, snapshot):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from types import SimpleNamespace
 
@@ -21,6 +22,7 @@ from tests.support.mongo_fixtures import new_store
 from tgdrive.replication import replica_recovery, staged_snapshot_store
 from tgdrive.replication.replica import ChannelReplica
 from tgdrive.replication.replica_transport import ReplicaTransportError
+from tgdrive.settings.managed_settings import SettingsProblem
 
 pytestmark = pytest.mark.usefixtures("replica_backend")
 
@@ -109,6 +111,30 @@ def discovering(replica, remote, monkeypatch):
         replica.runtime.mongo.db[name].delete_many({})
     replica.journal.forget()
     return found
+
+
+@pytest.mark.asyncio
+async def test_two_restores_at_once_make_one_drive(tmp_path, monkeypatch):
+    _, store, remote, replica, config = setup(tmp_path)
+    try:
+        await replica._sync(config)
+        found = discovering(replica, remote, monkeypatch)
+        assert await found.discover_backup() is True
+        answers = await asyncio.gather(
+            *(found.restore_discovered() for _ in range(2)), return_exceptions=True
+        )
+        refused = [answer for answer in answers if isinstance(answer, Exception)]
+        assert len(refused) < 2
+        assert all(isinstance(answer, SettingsProblem) for answer in refused)
+        prepared = found.journal.get("recovery")
+        await asyncio.gather(*(found._pass() for _ in range(2)))
+        assert found.status()["phase"] == "restart_required"
+        candidate = journal_record(found.journal, "candidate")
+        assert candidate["complete"]
+        assert candidate["catalog"]["revision"] == store.revision
+        assert found.journal.get("recovery") in (None, prepared)
+    finally:
+        await dispose(replica, store)
 
 
 @pytest.mark.asyncio
@@ -591,7 +617,7 @@ async def test_discovery_stops_at_real_legacy_drive_json_marker(tmp_path):
     ],
 )
 async def test_recovery_admission_keeps_authenticated_resource_and_key_errors_distinct(
-    tmp_path, entrypoint, failure, code, status
+    tmp_path, monkeypatch, entrypoint, failure, code, status
 ):
     import secrets
     import zlib
@@ -620,6 +646,9 @@ async def test_recovery_admission_keeps_authenticated_resource_and_key_errors_di
         )
         payload = json_util.loads(plaintext.read_text())
         if failure == "resource":
+            monkeypatch.setattr(
+                "tgdrive.recovery.staged_snapshot.MAX_VALUE_ITEMS", 65_536
+            )
             payload["database"]["identities"] = [
                 {"_id": "too-many-items", "values": [{}] * 65_537}
             ]
