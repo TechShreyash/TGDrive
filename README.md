@@ -53,7 +53,7 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 **Keep them in order**
 
 - [Folders, search, stars, Recent and sorting](docs/guides/files.md#browse-and-organize), as a list or a grid, in light and dark.
-- Move, rename and delete many items at once. [Copy](docs/guides/files.md#what-a-copy-keeps) them in moments, without a new upload.
+- Rename an item, or move and delete many at once. [Copy](docs/guides/files.md#what-a-copy-keeps) them in moments, without a new upload.
 - [Trash](docs/guides/files.md#trash-and-permanent-deletion) brings deleted files back.
 - [Create ZIPs](docs/guides/files.md#create-zips-and-extract-archives), also with a password. Extract ZIP, TAR, 7z and RAR into your drive.
 
