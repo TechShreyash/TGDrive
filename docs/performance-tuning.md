@@ -237,7 +237,7 @@ the database and back:
 
 The line **MongoDB answer** of the [speed check](#run-a-speed-check) shows your distance.
 Under 5 ms is good. Above 15 ms, move the database closer: choose the Atlas region nearest to
-the server, or run [MongoDB on the same server](setup.md#mongodb-on-the-same-server) and
+the server, or run [MongoDB on the same server](setup-server.md#mongodb-on-the-same-server) and
 [restore a backup into it](backup-recovery.md#restore-after-losing-mongodb).
 
 For a slow private connection, such as a VPN, add `compressors=zstd` to `MONGODB_URI`. For

@@ -184,7 +184,7 @@ two to three trips to MongoDB, a rename about five, and moving something to the 
 something in the drive changes. File speeds do not depend on the database, but with 100 ms to it,
 small files went up more slowly: 95 instead of 124 a minute.
 
-**What to do:** run [MongoDB on the same server](setup.md#mongodb-on-the-same-server), or choose the
+**What to do:** run [MongoDB on the same server](setup-server.md#mongodb-on-the-same-server), or choose the
 Atlas region nearest to it.
 
 ## The cache

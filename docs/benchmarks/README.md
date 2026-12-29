@@ -535,7 +535,7 @@ On 28 and 29 December 2026, with revision `7e88039b` of the `dev` branch, before
 > Use a separate test drive with its own bots, channel and database. The suite makes heavy load and
 > uploads several gigabytes to Telegram. Never run it on a server that belongs to somebody else.
 
-1. Install a [test drive with MongoDB on the same server](../setup.md#mongodb-on-the-same-server)
+1. Install a [test drive with MongoDB on the same server](../setup-server.md#mongodb-on-the-same-server)
    from the source code of the version that you measure.
 2. Run the suite from the source directory, on the server or on a second machine near it. It needs
    Python 3.12 or newer and no other packages:

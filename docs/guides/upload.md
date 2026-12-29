@@ -3,7 +3,7 @@
 [← Docs home](../README.md) · [Import from Telegram, a URL, or a torrent](import.md) · [Transfers](transfers.md) · [Good to know](../good-to-know.md#uploads)
 
 1. Open a folder in **My Files**.
-2. Choose **New → Upload Files** or **New → Upload Folder**, or drag files or one folder into
+2. Choose **New** (on a phone, the **+** button), then **Upload Files** or **Upload Folder**, or drag files or one folder into
    the list.
 3. For a folder, check the summary and confirm.
 4. In **Transfers**, wait for **Completed**. If a folder says **Finished**, open it to see if
@@ -48,9 +48,9 @@ large it can be:
 <summary>Folder uploads and retries</summary>
 
 - Subfolders stay as they are. Empty files and empty folders are left out. If a name exists
-  already, both items stay.
-- When you choose a folder again, TGDrive skips the files that it has and lists those that it
-  could not find.
+  already, both items stay and nothing is replaced.
+- To continue an interrupted folder, choose **Choose Folder** at its entry in **Transfers** and pick the same
+  folder. TGDrive sends only what is missing, and lists files that it could not find.
 - Uploads need HTTPS, or `http://127.0.0.1:8000` on the same computer.
 
 </details>
