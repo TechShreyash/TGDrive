@@ -84,6 +84,9 @@ class Native:
     def is_connected(self) -> bool:
         return True
 
+    def reads_directly(self, dc_id: int | None) -> bool:
+        return True
+
     def iter_download(self, target, *, offset, request_size, limit):
         dc, location = utils.get_input_location(target)
         assert dc == 2 and request_size == MIB // 2

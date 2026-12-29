@@ -64,7 +64,8 @@ MIB = 1024**2
 # The setting's largest and standard value: TGDrive chooses the split itself.
 STANDARD_SPLIT_MIB = 2000
 # Measured with 1 GiB on 2 CPUs: 2 parts are 1.7 times and 4 parts 2.7 times as
-# fast as one. Eight parts were slower than four and leave no account for others.
+# fast as one. Six and eight parts were slower than four, also with 11 accounts:
+# each part is a message, and the channel gets only about one message a second.
 PARALLEL_PARTS = 4
 PARALLEL_PART_BYTES = 128 * MIB
 # A job that waited longer than this checks its folder before it sends any bytes.

@@ -140,12 +140,12 @@ async def test_cross_dc_handoff_completes_started_response(
         assert all(row.active_leases == 0 for row in await pool.status())
         assert media_cache_for(pool).activity_snapshot()["scratch"]["bytes"] == 0
         if stall == "import_authorization":
-            sender.disconnect.assert_awaited_once()
-            assert not native._borrowed_senders
-        else:
-            state, pooled_sender = native._borrowed_senders[2]
-            assert pooled_sender is sender and state._n == 0
-            sender.disconnect.assert_not_awaited()
+            # The read moved on, but its new connection still opens for later ones.
+            blocked.set()
+            await asyncio.gather(*native._borrowing)
+        state, pooled_sender = native._borrowed_senders[2]
+        assert pooled_sender is sender and state._n == 0
+        sender.disconnect.assert_not_awaited()
     finally:
         blocked.set()
         await pool.stop()

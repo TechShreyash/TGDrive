@@ -20,6 +20,7 @@ from tgdrive.media.media_reader import (
     set_media_cache_for,
     stream_pooled_media,
 )
+from tgdrive.media.port import StoredDocument
 from tgdrive.telegram.client_pool import ClientPool
 from tgdrive.telegram.clients import TelegramMessage
 from tgdrive.web.media_streaming import stream_telegram_file
@@ -289,6 +290,46 @@ async def test_cooling_premium_metadata_uses_idle_bot():
                 assert chosen is bot
 
         await asyncio.wait_for(acquire(), 0.5)
+    finally:
+        await pool.stop()
+
+
+@pytest.mark.parametrize("connected", ["other", "first", "none"])
+async def test_first_block_avoids_an_account_that_must_connect_first(connected):
+    payload = b"x" * MIB
+    first, other = accounts = [account(name, payload) for name in ("one", "two")]
+    first.native.reads_directly = lambda dc_id: connected == "first"
+    other.native.reads_directly = lambda dc_id: connected == "other"
+    pool = ClientPool(accounts)
+    await pool.start()
+    try:
+        stored = StoredDocument(-1000000000123, 77, 1, len(payload))
+        blocks = stream_pooled_media(
+            pool, None, stored, channel=stored.chat_id, limit=1, offset=0
+        )
+        assert [block async for block in blocks] == [payload]
+        lookups = [cast(AsyncMock, bot.get_messages).await_count for bot in accounts]
+        # Only a wrong first guess costs a second lookup.
+        assert lookups == ([1, 0] if connected == "first" else [1, 1])
+        assert bool(first.native.requests) is (connected == "first")
+    finally:
+        await pool.stop()
+
+
+async def test_connected_accounts_are_used_first_and_the_others_when_they_are_full():
+    payload = b"x" * MIB
+    far, near = accounts = [account(name, payload) for name in ("far", "near")]
+    far.native.reads_directly = lambda dc_id: False
+    pool = ClientPool(accounts, media_per_bot=2)
+    await pool.start()
+    known = await near.get_messages(-1000000000123, message_ids=77)
+    try:
+        async with (
+            pool.lease(download=True, download_message=known) as one,
+            pool.lease(download=True, download_message=known) as two,
+            pool.lease(download=True, download_message=known) as three,
+        ):
+            assert [one, two, three] == [near, near, far]
     finally:
         await pool.stop()
 

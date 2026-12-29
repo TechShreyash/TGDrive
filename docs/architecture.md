@@ -571,6 +571,10 @@ TGDrive uses Telethon and MTProto, not the HTTP Bot API.
   block length are checked every time, and the checksum when a whole part is read, before the last block is sent.
 - A read that stalls closes its connection and gives its place back before another account tries. **An error after
   the headers ends the answer early:** the length is then too short.
+- **Telegram keeps a file in the data center of the account that sent it.** An account from another one first needs
+  a new connection, which takes two seconds or more and closes after a minute without reads. So reads go first to
+  accounts that are connected already, and to the others when those are full. A new connection opens to the end even
+  if its first read gives up.
 - The catalog has message, size and document ID of every part, so cached bytes need no Telegram, even while all
   accounts wait. An account uses a message again for five minutes. A document that was deleted in Telegram can
   therefore play until its blocks leave the cache. Files from old versions without a document ID ask Telegram each
