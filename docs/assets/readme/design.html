@@ -1,0 +1,89 @@
+<!doctype html>
+<!-- The source of the README pictures. docs/assets/README.md says how to render it. -->
+<meta charset="utf-8">
+<title>README pictures</title>
+<style>
+@font-face { font-family: Fraunces; src: url(../../../website/public/static/fonts/fraunces.woff2); font-weight: 100 900; }
+@font-face { font-family: Instrument; src: url(../../../website/public/static/fonts/instrument.woff2); font-weight: 400 700; }
+* { box-sizing: border-box; margin: 0; }
+body { background: transparent; color: #f4f7fc; font-family: Instrument, sans-serif; padding: 20px; }
+[data-out] { position: relative; overflow: hidden; margin-bottom: 30px; }
+h2 { font: 640 45px/1.12 Fraunces, serif; letter-spacing: -.015em; }
+.panel { background: radial-gradient(120% 95% at 85% 0%, var(--glow, #2446c8) 0%, transparent 62%), linear-gradient(160deg, #15203a, #0c121d 70%); border-radius: 34px; box-shadow: inset 0 0 0 2px #ffffff1c; }
+.shot { background-size: 100% auto; background-repeat: no-repeat; border-radius: 18px; box-shadow: 0 0 0 1.5px #ffffff2b, 0 30px 70px #0009; position: absolute; }
+
+/* Lead picture */
+#hero { width: 1840px; height: 1010px; --glow: #3157ff; }
+#hero .desk { left: 90px; top: 84px; width: 1470px; height: 776px; background-image: url(my-files-dark.jpg); border-radius: 24px; }
+#hero .phone { right: 84px; bottom: 58px; width: 351px; height: 668px; border-radius: 42px; background: url(phone.jpg) -44px -51px / 1230px auto; box-shadow: 0 0 0 7px #060a12, 0 0 0 9px #ffffff38, 0 40px 90px #000c; }
+
+/* Feature cards */
+.card { width: 1000px; height: 770px; padding: 50px 54px; }
+.card p { font-size: 28px; line-height: 1.38; color: #c3cee2; margin-top: 12px; max-width: 850px; text-wrap: balance; }
+.card .shot { left: 54px; right: 54px; top: 236px; bottom: 0; border-radius: 20px 20px 0 0; }
+.mobile { position: absolute; top: 236px; width: 284px; height: 542px; border-radius: 34px; background: url(phone.jpg) var(--x) -42px / 996px auto; box-shadow: 0 0 0 5px #060a12, 0 0 0 7px #ffffff38; }
+
+/* How it works */
+#flow { width: 1840px; height: 640px; }
+#flow .box { position: absolute; border-radius: 26px; background: #ffffff10; box-shadow: inset 0 0 0 2px #ffffff26; padding: 34px 36px; }
+#flow b { display: block; font: 640 38px/1.15 Fraunces, serif; }
+#flow span { display: block; font-size: 28px; line-height: 1.35; color: #c3cee2; margin-top: 12px; }
+#flow .main { background: linear-gradient(160deg, #3157ff, #2340c4); }
+#flow .main span { color: #dfe6ff; }
+#flow svg { position: absolute; inset: 0; }
+
+/* Buttons */
+.button { zoom: 1.5; display: inline-flex; align-items: center; justify-content: center; height: 66px; padding: 0 36px; margin-right: 20px; border-radius: 17px; font-size: 27px; font-weight: 650; background: #1d2a44; box-shadow: inset 0 0 0 2px #5a6f9c; }
+.button.main { background: #3157ff; box-shadow: none; }
+</style>
+
+<div data-out="hero" id="hero" class="panel"><div class="shot desk"></div><div class="shot phone"></div></div>
+
+<div data-out="card-add" class="panel card" style="--glow: #1f6f9e">
+  <h2>Add files from anywhere</h2>
+  <p>From your device, a web link, a torrent, or by forwarding them to your Telegram bot.</p>
+  <div class="shot" style="background-image: url(../new-menu.jpg); background-size: 1900px auto; background-position: -10px -132px"></div>
+</div>
+<div data-out="card-watch" class="panel card">
+  <h2>Watch without downloading</h2>
+  <p>Jump to any moment. Go on where you stopped, also on another device.</p>
+  <div class="shot" style="background-image: url(video.jpg); background-size: 1010px auto; background-position: 50% 100%"></div>
+</div>
+<div data-out="card-read" class="panel card" style="--glow: #7a4fd0">
+  <h2>Read PDFs in the browser</h2>
+  <p>Search the text, go to a chapter, and come back to the page where you stopped.</p>
+  <div class="shot" style="background-image: url(pdf.jpg)"></div>
+</div>
+<div data-out="card-archive" class="panel card" style="--glow: #1b7f79">
+  <h2>Look into archives</h2>
+  <p>See what is inside a ZIP, TAR, 7z or RAR before you extract it.</p>
+  <div class="shot" style="background-image: url(archive.jpg)"></div>
+</div>
+<div data-out="card-share" class="panel card" style="--glow: #a14a7c">
+  <h2>Share with a link</h2>
+  <p>Send one file or a whole folder. Add a password and an end date.</p>
+  <div class="shot" style="background-image: url(share.jpg); background-size: 1010px auto; background-position: 50% -46px"></div>
+</div>
+<div data-out="card-phone" class="panel card" style="--glow: #2f55d8">
+  <h2>Take it with you</h2>
+  <p>The same drive in the browser of your phone, with nothing to install.</p>
+  <div class="mobile" style="left: 54px; --x: -36px"></div>
+  <div class="mobile" style="left: 358px; --x: -356px"></div>
+  <div class="mobile" style="left: 662px; --x: -677px"></div>
+</div>
+
+<div data-out="flow" id="flow" class="panel">
+  <svg viewBox="0 0 1840 640" fill="none" stroke="#9db4ff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M508 320H652M536 292l-28 28 28 28M624 292l28 28-28 28"/>
+    <path d="M1188 236C1250 236 1250 176 1312 176M1284 148l28 28-28 28M1216 208l-28 28 28 28"/>
+    <path d="M1188 404C1250 404 1250 464 1312 464M1284 436l28 28-28 28M1216 376l-28 28 28 28"/>
+  </svg>
+  <div class="box" style="left: 70px; top: 210px; width: 410px; height: 220px"><b>You</b><span>Browser, phone, or rclone on your computer</span></div>
+  <div class="box main" style="left: 680px; top: 195px; width: 480px; height: 250px"><b>Your TGDrive server</b><span>Encrypts every file before it leaves, and decrypts it when you open it</span></div>
+  <div class="box" style="left: 1340px; top: 66px; width: 430px; height: 220px"><b>Telegram</b><span>Your private channel keeps the encrypted files</span></div>
+  <div class="box" style="left: 1340px; top: 354px; width: 430px; height: 220px"><b>MongoDB</b><span>Your database keeps names, folders and settings</span></div>
+</div>
+
+<span data-out="button-demo" class="button main">Try the live demo</span>
+<span data-out="button-install" class="button">Install TGDrive</span>
+<span data-out="button-docs" class="button">Read the docs</span>

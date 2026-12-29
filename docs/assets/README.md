@@ -62,19 +62,26 @@ gallery. No page was edited.
 
 ## README pictures
 
-The pictures in [readme/](readme/) were taken on 28 December 2026 in Chromium with the
+The WebP pictures in [readme/](readme/) are drawn from one page, [design.html](readme/design.html): the
+lead picture, the cards, the diagram and the buttons. Their texts are in that page, so a card and its
+`alt` text in the README must change together.
+
+To draw them again, open the page in Chromium from this folder, take a picture of each element with
+`data-out` with a transparent background, and save it as WebP under that name. With Playwright:
+`page.locator('[data-out="hero"]').screenshot(path="hero.png", omit_background=True)`.
+
+The screenshots inside them are the JPEGs next to it, and [new-menu](new-menu.jpg) from the gallery. They
+were taken on 28 December 2026 in Chromium with the
 [sample server](../development.md#preview-with-sample-content). The app and the web page are
-real; Telegram and MongoDB are stand-ins. The **Local demo** note was turned off, except for
-the speed check. Replace the light and the dark lead picture together.
+real; Telegram and MongoDB are stand-ins. The **Local demo** note was turned off.
 
 | Picture | Window | What it shows |
 | --- | --- | --- |
-| [my-files-light](readme/my-files-light.jpg), [my-files-dark](readme/my-files-dark.jpg) | 1440 × 760 | The same made-up drive in both appearances. GitHub shows the one that fits the reader's theme |
+| [my-files-dark](readme/my-files-dark.jpg) | 1440 × 760 | A made-up drive |
 | [video](readme/video.jpg) | 1000 × 625 | The real player and TGDrive's own seek pictures. The film was cut from a NASA film; its chapters and its sound were added |
 | [pdf](readme/pdf.jpg), [archive](readme/archive.jpg) | 1000 × 625 | The real viewers with sample files |
 | [share](readme/share.jpg) | 1000 × 625 | The dialog was filled in and not submitted |
 | [phone](readme/phone.jpg) | 390 × 760 each | Three emulated phone windows. The frames and the background were added afterwards |
-| [speed-check](readme/speed-check.jpg) | 1120 × 700 | Made-up readings, as in the [gallery](#fixture-states). Nothing was measured |
 
 The space photos, the PDF, the recipe and the map are samples of the public demo. The song and its
 cover were generated. Credits: film from the
