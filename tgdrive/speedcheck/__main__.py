@@ -20,11 +20,12 @@ from tgdrive.speedcheck.report import to_markdown, to_text
 
 LOCAL_PATH = "/api/v1/speedcheck/local"
 POLL_SECONDS = 1.0
-# The app ends a check after about two minutes; this only ends a dead wait.
-LONGEST_SECONDS = 300.0
+# The app ends a check much earlier, also with many accounts; this ends a dead wait.
+LONGEST_SECONDS = 1800.0
 NOTICE = (
-    "This takes up to two minutes. It sends up to 24 MiB of random data to Telegram, "
-    "reads it back and removes it. TGDrive stays usable, but transfers can be slower "
+    "This takes {takes}. It tests the connection of each Telegram account alone, for "
+    "about {seconds:g} seconds, with random data that it removes again. In total it "
+    "moves at most {most} each way. TGDrive stays usable, but transfers can be slower "
     "during the check."
 )
 
@@ -71,6 +72,9 @@ class LocalApp:
 
 def follow(app: LocalApp, *, telegram: bool, small: bool) -> dict[str, Any]:
     """Start a check, name each step, and return the finished report."""
+    if telegram:
+        limits = app.ask("GET")["limits"]["small" if small else "normal"]
+        print(NOTICE.format(**limits), file=sys.stderr)
     state = app.ask("POST", {"action": "start", "telegram": telegram, "small": small})
     shown, ends = "", time.monotonic() + LONGEST_SECONDS
     try:
@@ -105,7 +109,7 @@ def parse(arguments: list[str] | None = None) -> argparse.Namespace:
         help="leave out the test uploads and downloads",
     )
     parser.add_argument(
-        "--small", action="store_true", help="use smaller test files (less exact)"
+        "--small", action="store_true", help="measure for a shorter time (less exact)"
     )
     parser.add_argument(
         "--format",
@@ -127,8 +131,6 @@ def parse(arguments: list[str] | None = None) -> argparse.Namespace:
 
 def main(arguments: list[str] | None = None) -> int:
     options = parse(arguments)
-    if not options.no_telegram:
-        print(NOTICE, file=sys.stderr)
     try:
         with local_token(options.data_dir) as token:
             report = follow(

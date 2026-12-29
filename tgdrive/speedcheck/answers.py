@@ -14,10 +14,14 @@ LARGE_FILE_BYTES = 1024**3
 # What a stream needs, with some room for scenes with more movement.
 QUALITIES = (("4K", 25), ("Full HD", 8), ("HD", 4))
 FULL_HD_MBPS = dict(QUALITIES)["Full HD"]
-# A whole file is slower than the few MiB of the test: checksums, encryption and the
-# last step at Telegram take time too. With 11 bots the test reached 637 Mbps, and a
-# file of 1 GiB took 22.5 seconds, which is 382 Mbps.
-WHOLE_FILE_SHARE = 0.6
+# A long transfer is slower than a test of some seconds, because Telegram then asks a
+# fast account for pauses. One bot sent 1 GiB in 64 s and read it in 61 s, although it
+# reached 158 and 169 Mbps in the test. Four bots sent it in 19 to 20 s: checksums and
+# the last step at Telegram took the rest of the time.
+LONG_TRANSFER_MBPS = 140
+UPLOAD_EXTRA_SECONDS = 5
+
+TELEGRAM = ("telegram_upload", "telegram_download")
 
 type Answer = dict[str, str]
 
@@ -48,25 +52,19 @@ def file_seconds(size: int, mbps: float) -> float:
     return size * 8 / 1e6 / mbps
 
 
-def large_file_mbps(stage: Mapping[str, Any]) -> float:
-    """The speed from the server to Telegram for one large file.
-
-    TGDrive divides such a file between a few accounts and not all of them. They
-    reach their own speeds together, but never more than all accounts did.
-    """
-    return WHOLE_FILE_SHARE * _test_mbps(stage)
+def _file_mbps(stage: Mapping[str, Any]) -> float:
+    """What a real file of 1 GB gets, measured with all accounts that share it."""
+    file = stage["file"]
+    return min(file["value"], LONG_TRANSFER_MBPS * file["accounts"])
 
 
-def _test_mbps(stage: Mapping[str, Any]) -> float:
-    speeds = {speed["accounts"]: speed["value"] for speed in stage.get("speeds") or ()}
-    parts = stage["readings"].get("large_file_accounts") or 1
-    alone = speeds.pop(1, None)
-    if not speeds:
-        return stage["value"]
-    ((accounts, together),) = speeds.items()
-    if alone is None:
-        return together * min(1, parts / accounts)
-    return max(alone, min(together, parts * alone))
+def _helpers(stage: Mapping[str, Any]) -> str:
+    used, connected = stage["file"]["accounts"], stage["file"]["connected"]
+    if connected == 1:
+        return ""
+    if used == connected:
+        return f" with all {used} accounts"
+    return f" with {used} of your {connected} accounts"
 
 
 def _number(value: float) -> str:
@@ -84,7 +82,12 @@ def _viewers(mbps: float) -> str:
 
 
 def answers(stages: Iterable[Mapping[str, Any]]) -> list[Answer]:
-    found = {stage["id"]: stage for stage in stages if stage["value"]}
+    # Reports of older versions have no such file.
+    found = {
+        stage["id"]: stage
+        for stage in stages
+        if stage["value"] and (stage["id"] not in TELEGRAM or stage.get("file"))
+    }
     results: list[Answer] = []
 
     def add(identity: str, label: str, result: str, reason: str) -> None:
@@ -94,26 +97,30 @@ def answers(stages: Iterable[Mapping[str, Any]]) -> list[Answer]:
 
     if {"browser_upload", "telegram_upload"} <= found.keys():
         first = file_seconds(LARGE_FILE_BYTES, found["browser_upload"]["value"])
-        then = file_seconds(LARGE_FILE_BYTES, large_file_mbps(found["telegram_upload"]))
+        then = UPLOAD_EXTRA_SECONDS + file_seconds(
+            LARGE_FILE_BYTES, _file_mbps(found["telegram_upload"])
+        )
         add(
             "upload",
             "Upload a 1 GB file",
             about_time(first + then),
             f"{_short(about_time(first))} to the server, "
-            f"{_short(about_time(then))} to Telegram",
+            f"{_short(about_time(then))} to Telegram"
+            + _helpers(found["telegram_upload"]),
         )
     if {"browser_download", "telegram_download"} <= found.keys():
         # Both ways work at the same time, so the slower one decides.
-        slower = min(
-            (found["telegram_download"], found["browser_download"]),
-            key=lambda stage: stage["value"],
-        )
-        speed = slower["value"]
+        telegram, browser = found["telegram_download"], found["browser_download"]
+        speed = _file_mbps(telegram)
+        reason = f"Telegram to server: {_number(speed)} Mbps{_helpers(telegram)}"
+        if browser["value"] < speed:
+            speed = browser["value"]
+            reason = f"{browser['label']}: {_number(speed)} Mbps"
         add(
             "download",
             "Download a 1 GB file",
             about_time(file_seconds(LARGE_FILE_BYTES, speed)),
-            f"{slower['label']}: {_number(speed)} Mbps",
+            reason,
         )
         quality, needs = next(
             ((name, needs) for name, needs in QUALITIES if speed >= needs),
@@ -130,16 +137,16 @@ def answers(stages: Iterable[Mapping[str, Any]]) -> list[Answer]:
         add(
             "viewers",
             "Full HD videos at once",
-            _viewers(found["telegram_download"]["value"]),
+            _viewers(_file_mbps(found["telegram_download"])),
             "If the server's upload line allows it",
         )
     if {"telegram_first_block", "browser_answer"} <= found.keys():
-        telegram = found["telegram_first_block"]["value"]
-        browser = found["browser_answer"]["value"]
+        first = found["telegram_first_block"]["value"]
+        answer = found["browser_answer"]["value"]
         add(
             "start",
             "Start without cache",
-            about_time((telegram + browser) / 1000),
-            f"{telegram:,.0f} ms from Telegram, {browser:,.0f} ms to you",
+            about_time((first + answer) / 1000),
+            f"{first:,.0f} ms from Telegram, {answer:,.0f} ms to you",
         )
     return results

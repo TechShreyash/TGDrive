@@ -2156,16 +2156,12 @@ def test_speed_check_starts_shows_progress_and_names_the_slowest_part(
             {
                 **stage,
                 "id": "telegram_upload",
-                "label": "Server to Telegram",
-                "result": "312 Mbps",
+                "label": "Server to Telegram, average per account",
+                "result": "88 Mbps",
                 "verdict": "good",
                 "target": "40 Mbps or more",
-                "detail": "",
+                "detail": "The average of 11 accounts, each tested alone.",
                 "advice": "",
-                "speeds": [
-                    {"label": "One account", "value": 43.8, "result": "43.8 Mbps"},
-                    {"label": "All 11 accounts", "value": 312, "result": "312 Mbps"},
-                ],
                 "accounts": [
                     {"label": f"Account {number} (bot)", "result": "28 Mbps"}
                     for number in range(1, 12)
@@ -2226,11 +2222,7 @@ def test_speed_check_starts_shows_progress_and_names_the_slowest_part(
     expect(means).to_contain_text("Needs 25 Mbps, you have 94 Mbps")
     expect(means).to_be_in_viewport()
     sent = parts.filter(has_text="Server to Telegram")
-    expect(sent).to_contain_text("One account43.8 Mbps")
-    expect(sent).to_contain_text("All 11 accounts312 Mbps")
-    # All bars have one scale.
-    widths = [bar.bounding_box()["width"] for bar in sent.locator("dd > span").all()]
-    assert widths[0] / widths[1] == pytest.approx(43.8 / 312, abs=0.02)
+    expect(sent).to_contain_text("The average of 11 accounts, each tested alone.")
     account = sent.get_by_text("Account 11 (bot)", exact=True)
     expect(account).to_be_hidden()
     sent.get_by_text("Each account").click()

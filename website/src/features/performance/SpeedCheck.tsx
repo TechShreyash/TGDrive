@@ -36,6 +36,7 @@ import {
     measureBrowser,
     speedCheckApi,
     type BrowserReadings,
+    type SpeedCheckLimits,
     type SpeedCheckState,
     type SpeedReport,
     type SpeedStage,
@@ -101,28 +102,6 @@ export function reachedShare({ value, target }: SpeedStage): number | null {
     return value > 0 ? Math.min(1, good / value) : 1;
 }
 
-/** The speeds of one account and of all, as bars that can be compared. */
-function Speeds({ stage, fastest }: { stage: SpeedStage; fastest: number }) {
-    return (
-        <dl className="pf-speeds">
-            {stage.speeds?.map(({ label, value, result }) => (
-                <div key={label}>
-                    <dt>{label}</dt>
-                    <dd>{result}</dd>
-                    <dd className="pf-speeds-bar" aria-hidden="true">
-                        <span
-                            style={{
-                                width:
-                                    Math.max(1, (value / fastest) * 100) + "%",
-                            }}
-                        />
-                    </dd>
-                </div>
-            ))}
-        </dl>
-    );
-}
-
 function Accounts({ stage }: { stage: SpeedStage }) {
     return (
         <details className="pf-each-account">
@@ -132,11 +111,11 @@ function Accounts({ stage }: { stage: SpeedStage }) {
                 <span className="sr-only">: {stage.label}</span>
             </summary>
             <ul>
-                {stage.accounts?.map(({ label, result, problem }) => (
+                {stage.accounts?.map(({ label, result, problem, note }) => (
                     <li key={label}>
                         <span>{label}</span>
                         <strong>{result}</strong>
-                        {problem && <small>{problem}</small>}
+                        {(problem || note) && <small>{problem || note}</small>}
                     </li>
                 ))}
             </ul>
@@ -144,11 +123,9 @@ function Accounts({ stage }: { stage: SpeedStage }) {
     );
 }
 
-function Part({ stage, fastest }: { stage: SpeedStage; fastest: number }) {
+function Part({ stage }: { stage: SpeedStage }) {
     const { word, Icon } = VERDICTS[stage.verdict];
-    // A single speed is already the result.
-    const compared = (stage.speeds?.length ?? 0) > 1;
-    const share = compared ? null : reachedShare(stage);
+    const share = reachedShare(stage);
     const { previous } = stage;
     const Arrow = previous?.better ? ArrowUp : ArrowDown;
     const change = previous && (
@@ -173,12 +150,10 @@ function Part({ stage, fastest }: { stage: SpeedStage; fastest: number }) {
                     <span style={{ width: Math.max(2, share * 100) + "%" }} />
                 </span>
             )}
-            {compared && change}
             {stage.verdict !== "skipped" && (
                 <small>{"Good: " + stage.target}</small>
             )}
-            {!compared && change}
-            {compared && <Speeds stage={stage} fastest={fastest} />}
+            {change}
             {(stage.verdict === "skipped" ||
                 stage.id.startsWith("telegram_")) &&
                 stage.detail && <p className="pf-note">{stage.detail}</p>}
@@ -238,13 +213,6 @@ export function SpeedCheckReport({
           ? "slow"
           : "good";
     const { Icon } = VERDICTS[worst];
-    // Both ways to Telegram share one scale.
-    const fastest = Math.max(
-        1,
-        ...report.stages.flatMap(({ speeds = [] }) =>
-            speeds.map(({ value }) => value),
-        ),
-    );
     return (
         <div className="pf-stack">
             <div className="pf-card pf-speed-result" data-verdict={worst}>
@@ -326,11 +294,7 @@ export function SpeedCheckReport({
                     <Card key={title} title={title} icon={icon}>
                         <ul aria-label={title}>
                             {stages.map((stage) => (
-                                <Part
-                                    key={stage.id}
-                                    stage={stage}
-                                    fastest={fastest}
-                                />
+                                <Part key={stage.id} stage={stage} />
                             ))}
                         </ul>
                     </Card>
@@ -358,6 +322,26 @@ export function SpeedCheckReport({
             </div>
         </div>
     );
+}
+
+/** What a check needs on this drive; the server knows how many accounts it has. */
+export function CheckLimits({ limits }: { limits: SpeedCheckLimits }) {
+    return (
+        <p className="pf-note">
+            It takes {limits.takes}. Each Telegram account is tested alone for
+            about {limits.seconds} seconds. The whole check moves at most{" "}
+            {limits.most} each way.
+        </p>
+    );
+}
+
+/** The first tenth belongs to the way between this browser and the server. */
+export function checkProgress(
+    state: Pick<SpeedCheckState, "progress" | "steps" | "steps_done"> | null,
+): number {
+    if (!state) return 0;
+    const server = state.progress ?? state.steps_done / (state.steps || 1);
+    return 0.1 + 0.9 * server;
 }
 
 /**
@@ -461,10 +445,10 @@ export default function SpeedCheckTab({
     const problem = unfinished
         ? state.detail ||
           "The speed check did not finish." +
-              (demoMode ? " Try again in a few minutes." : "")
+              (demoMode ? " Try again later." : "")
         : "";
-    const steps = (state?.steps || 1) + 1;
-    const done = preparing ? 0 : (state?.steps_done ?? 0) + 1;
+    const limits = state?.limits?.normal;
+    const progress = checkProgress(preparing ? null : state);
     const report = busy ? null : state?.report;
     const includeTelegram = !demoMode && (
         <div className="pf-speed-telegram">
@@ -475,9 +459,14 @@ export default function SpeedCheckTab({
             />
             <SettingHelp label="Include Telegram">
                 <p>
-                    Sends up to 24 MiB of random data to Telegram, reads it back
-                    and deletes it. If Telegram asks an account to wait, the
-                    check reports it.
+                    Every account is tested alone: it sends random data to
+                    Telegram and reads a test file back. The result is the
+                    average. TGDrive deletes the test file.
+                </p>
+                <p>
+                    One more test works like a file of 1 GB, with several
+                    accounts at once. It is only used to say how long such a
+                    file takes.
                 </p>
             </SettingHelp>
         </div>
@@ -493,16 +482,18 @@ export default function SpeedCheckTab({
                         <h3>Find what slows your TGDrive down</h3>
                         <p className="pf-note">
                             One check measures every part and shows which one to
-                            improve. It takes up to two minutes, and you can
-                            keep using TGDrive.
+                            improve. You can keep using TGDrive.
                         </p>
+                        {limits && (demoMode || telegram) && (
+                            <CheckLimits limits={limits} />
+                        )}
                         {busy ? (
                             <div className="pf-speed-progress">
                                 <p role="status">{step}…</p>
                                 <progress
                                     aria-label="Speed check progress"
-                                    max={steps}
-                                    value={done}
+                                    max={1}
+                                    value={progress}
                                 />
                                 {!demoMode && (
                                     <Button

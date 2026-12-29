@@ -334,7 +334,7 @@ The [speed check](performance-tuning.md#run-a-speed-check) has its own routes.
 
 | Method and route | Purpose | Notes and errors |
 | --- | --- | --- |
-| `GET /api/v1/speedcheck` | `phase` (`idle`, `running`, `finished`, `failed`, `cancelled`), the current `step`, `steps_done`, `steps`, `detail`, the last `report` and its `report_age_seconds` | After a restart, the report comes from a file and has no browser readings |
+| `GET /api/v1/speedcheck` | `phase` (`idle`, `running`, `finished`, `failed`, `cancelled`), the current `step`, `steps_done`, `steps`, `progress` (0 to 1, only while it runs), `limits` of a `normal` and a `small` check on this drive (`seconds` for each account, `most` data each way in total, and how long it `takes`, as text), `detail`, the last `report` and its `report_age_seconds` | After a restart, the report comes from a file and has no browser readings |
 | `POST /api/v1/speedcheck` | Start a check. Optional: `{"telegram": true, "small": false, "browser": {"answer_ms", "download_mbps", "upload_mbps"}}` | `202`; `409` with `SPEED_CHECK_RUNNING` or `SPEED_CHECK_PAUSED` (a restore, recovery or restart) |
 | `POST /api/v1/speedcheck/cancel` | Stop the check and remove its test files | Answers when they are removed |
 | `GET /api/v1/speedcheck/report` | The last report as a file; `format=markdown` or `format=json` | `404` before the first result |
@@ -345,9 +345,11 @@ A `report` has a `summary`, the `slowest` part, `notes`, and:
 
 - `stages`: one entry for each part, with `value`, `unit`, `result` (the value as text),
   `verdict` (`good`, `slow`, `problem`, `skipped`), `target`, `detail`, `advice` and `link`.
-  - `speeds`, only for `telegram_upload` and `telegram_download`: `label`, `accounts` (how
-    many), `value` and `result` for one account and for all together.
-  - `accounts`, for the same parts: `label`, `value`, `result` and `problem` of each account.
+  - `file`, only for `telegram_upload` and `telegram_download`: the `value` in Mbps of a test
+    that works like a file of 1 GB, how many `accounts` shared it, and how many are
+    `connected`. The `value` of the part itself is the average of single accounts.
+  - `accounts`, for the same parts: `label`, `value`, `result`, `problem` and `note` (much
+    slower than the others, or slowed down by Telegram) of each account.
   - `previous`, only after a clear change since the last check of the same size: `value`,
     `result` and `better`.
 - `answers`: what the readings mean, each with `id` (`upload`, `download`, `video`,
@@ -356,7 +358,7 @@ A `report` has a `summary`, the `slowest` part, `notes`, and:
 
 Visitors of a public demo share one check of the server:
 
-- `POST /api/v1/speedcheck` always answers `202`. It joins a running check, returns the last one for five minutes, and
+- `POST /api/v1/speedcheck` always answers `202`. It joins a running check, returns the last one for 15 minutes, and
   starts a new one only after that, always the small one with Telegram.
 - Their own connection, sent as `browser` in that request or as `answer_ms`, `download_mbps` and `upload_mbps` to
   `GET /api/v1/speedcheck` and `/report`, appears only in that answer. It is not stored.

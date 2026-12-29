@@ -55,7 +55,7 @@ gallery. No page was edited.
 | `shared-links`, `download-link` | Real links of the fixture. Their dates and the number of opens were set. |
 | `performance-overview`, `performance-server`, `performance-telegram`, `preloads` | The readings are made up: a server with 4 cores and 4 GiB, 11 bots, traffic, and cached files. TGDrive's own rules chose the limits for that server. |
 | `cache-settings`, `transfer-settings` | The real pages and the limits for the same made-up server. Nothing was saved. |
-| `speed-check`, `speed-check-parts` | The readings are made up and nothing was measured. TGDrive's own rules judged them and wrote the text. |
+| `speed-check` | The readings are made up and nothing was measured. TGDrive's own rules judged them and wrote the text. |
 | `backups`, `storage-recovery` | The status was set in the fixture. No backup was sent and nothing was restored. |
 
 <a id="readme-banner"></a>

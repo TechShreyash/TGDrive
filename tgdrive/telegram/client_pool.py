@@ -1096,6 +1096,16 @@ class ClientPool:
             for slot in self._slots
         )
 
+    @property
+    def account_count(self) -> int:
+        """All accounts, connected or not."""
+        return len(self._slots)
+
+    def other_transfers(self, request_id: str) -> int:
+        """Uploads and downloads of others that have a place or wait for one."""
+        rows = (*self._origin.active.values(), *self._origin.waiters)
+        return sum(row["request_id"] != request_id for row in rows)
+
     def performance_snapshot(self) -> dict[str, Any]:
         """Event-loop-local, bounded observations; queue ETAs are estimates."""
         now = time.monotonic()

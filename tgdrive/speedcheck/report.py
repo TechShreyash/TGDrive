@@ -175,19 +175,19 @@ RULES: dict[str, Rule] = {
         _SERVER,
     ),
     "telegram_upload": Rule(
-        "Server to Telegram",
+        "Server to Telegram, average per account",
         "Mbps",
         40,
         10,
-        "Compare one account with all accounts, then check the server's connection.",
+        "Look at each account. If all are slow, check the server's connection.",
         _TELEGRAM,
     ),
     "telegram_download": Rule(
-        "Telegram to server",
+        "Telegram to server, average per account",
         "Mbps",
         40,
         10,
-        "Compare one account with all accounts, then check the server's connection.",
+        "Look at each account. If all are slow, check the server's connection.",
         _TELEGRAM,
     ),
     "telegram_first_block": Rule(
@@ -245,14 +245,13 @@ def measured(
     *,
     advice: str | None = None,
     verdict: Verdict | None = None,
-    speeds: list[Report] | None = None,
     accounts: list[Report] | None = None,
     **readings: Any,
 ) -> Report:
     """One finished part.
 
-    ``speeds`` compares one account with several, ``accounts`` has the speed of each.
-    ``readings`` are further numbers for the exported file.
+    ``accounts`` has the speed of each Telegram account, and ``readings`` are further
+    numbers for the exported file.
     """
     rule = RULES[part]
     found = verdict or rule.verdict(value)
@@ -268,7 +267,6 @@ def measured(
         "advice": "" if found == "good" else advice or rule.advice,
         "link": DOCS + rule.link,
         "readings": readings,
-        **({"speeds": speeds} if speeds else {}),
         **({"accounts": accounts} if accounts else {}),
     }
 
@@ -376,11 +374,11 @@ PUBLIC_STAGE = frozenset(
         "detail",
         "advice",
         "link",
-        "speeds",
         "accounts",
+        "file",
     }
 )
-PUBLIC_ACCOUNT = frozenset({"label", "value", "result"})
+PUBLIC_ACCOUNT = frozenset({"label", "value", "result", "note"})
 BROWSER_PARTS = ("browser_answer", "browser_download", "browser_upload")
 NOT_SAVED = "Your own connection is not saved. Check again to measure it."
 
@@ -473,16 +471,8 @@ def _result(stage: Mapping[str, Any]) -> str:
     return stage["result"] + (f" (was {before['result']})" if before else "")
 
 
-def _details(stage: Mapping[str, Any]) -> list[str]:
-    """Everything about a part that is not its value, in short sentences."""
-    speeds = [
-        f"{speed['label']}: {speed['result']}." for speed in stage.get("speeds") or ()
-    ]
-    return [*speeds, *filter(None, (stage["detail"],))]
-
-
 def _account(row: Mapping[str, Any]) -> str:
-    problem = row.get("problem")
+    problem = row.get("problem") or row.get("note")
     return f"{row['label']}: {row['result']}" + (f" ({problem})" if problem else "")
 
 
@@ -513,11 +503,11 @@ def to_markdown(report: Mapping[str, Any]) -> str:
         f"{VERDICT_WORDS[stage['verdict']]} | {_cell(stage['target'])} |"
         for stage in report["stages"]
     ]
-    details = [stage for stage in report["stages"] if _details(stage)]
+    details = [stage for stage in report["stages"] if stage["detail"]]
     if details:
         lines += ["", "## Details", ""]
         for stage in details:
-            text = f"- **{stage['label']}:** {' '.join(_details(stage))}"
+            text = f"- **{stage['label']}:** {stage['detail']}"
             if stage["advice"]:
                 text += f" {stage['advice']} [How to improve it]({stage['link']})"
             lines.append(text)
@@ -551,10 +541,6 @@ def to_text(report: Mapping[str, Any]) -> str:
             f"{stage['label']:<{label}}  {_result(stage):>{result}}  "
             f"{VERDICT_WORDS[stage['verdict']]:<12}  good: {stage['target']}"
         )
-        lines += [
-            f"{'  ' + speed['label']:<{label}}  {speed['result']:>{result}}"
-            for speed in stage.get("speeds") or ()
-        ]
     weak = [stage for stage in stages if stage["verdict"] in {"slow", "problem"}]
     if weak:
         lines += ["", "What to do:"]

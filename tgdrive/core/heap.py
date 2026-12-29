@@ -52,6 +52,12 @@ def private_bytes() -> int:
     return 0
 
 
+def trim() -> bool:
+    """Return freed memory now. Run this in a worker thread."""
+    release = getattr(ctypes.CDLL(None), "malloc_trim", None)
+    return release is not None and release(0) == 1
+
+
 class HeapTrimmer:
     """Return freed memory when the process has grown since the last time."""
 

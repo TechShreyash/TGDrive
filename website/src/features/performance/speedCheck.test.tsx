@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+    CheckLimits,
+    checkProgress,
     groupStages,
     measuredAgo,
     reachedShare,
@@ -229,27 +231,29 @@ describe("speed check requests and result", () => {
         expect(visitor).toContain("Server measured 2 minutes ago");
         expect(visitor).toContain('report?format=json&amp;answer_ms=12"');
     });
-    it("compares one account with all and explains what the speeds mean", () => {
+    it("shows the average, each account and what the speeds mean", () => {
         const stage = {
             id: "telegram_upload",
-            label: "Server to Telegram",
-            value: 300,
-            result: "300 Mbps",
-            verdict: "good" as const,
+            label: "Server to Telegram, average per account",
+            value: 20,
+            result: "20 Mbps",
+            verdict: "slow" as const,
             target: "40 Mbps or more",
-            detail: "",
+            detail: "The average of 2 of 3 accounts, each tested alone.",
             advice: "",
             link: "",
-            speeds: [
-                { label: "One account", value: 60, result: "60 Mbps" },
-                { label: "All 11 accounts", value: 300, result: "300 Mbps" },
-            ],
             accounts: [
                 { label: "Account 1 (bot)", result: "61 Mbps", problem: "" },
                 {
                     label: "Account 2 (bot)",
                     result: "No result",
                     problem: "x1",
+                },
+                {
+                    label: "Account 3 (bot)",
+                    result: "4 Mbps",
+                    problem: "",
+                    note: "much slower than the others",
                 },
             ],
             previous: { result: "120 Mbps", better: true },
@@ -272,37 +276,41 @@ describe("speed check requests and result", () => {
                 {
                     ...stage,
                     id: "telegram_download",
-                    speeds: [
-                        { label: "One account", value: 60, result: "60 Mbps" },
-                        {
-                            label: "Both accounts",
-                            value: 600,
-                            result: "600 Mbps",
-                        },
-                    ],
                     accounts: [],
                     previous: { result: "900 Mbps", better: false },
                 },
             ],
         };
         const html = renderToStaticMarkup(<SpeedCheckReport report={report} />);
-        // Both ways share one scale: 60, 300 and 600 of 600 Mbps.
-        expect(
-            [...html.matchAll(/pf-speeds-bar.*?width:([\d.]+)%/g)].map(
-                ([, width]) => Number(width),
-            ),
-        ).toEqual([10, 50, 10, 100]);
-        // The bars replace the one that compares with a good value.
-        expect(html).not.toContain("pf-reached");
-        expect(html).toContain("All 11 accounts");
+        // Half of a good speed is half of the bar.
+        expect(html).toMatch(/pf-reached.*?width:50%/);
+        expect(html).toContain("The average of 2 of 3 accounts");
         expect(html).toMatch(/Better: <\/span>was 120 Mbps/);
         expect(html).toMatch(/Worse: <\/span>was 900 Mbps/);
         expect(html.match(/Each account/g)).toHaveLength(1);
         expect(html).toContain("<small>x1</small>");
+        expect(html).toContain("<small>much slower than the others</small>");
         const means = html.indexOf("What this means for you");
         expect(means).toBeGreaterThan(html.indexOf("Every measured part"));
         expect(means).toBeLessThan(html.indexOf("Speed check results"));
         expect(html).toContain("Needs 25 Mbps, you have 94 Mbps");
+    });
+    it("says before the start what it moves, and moves its bar", () => {
+        const limits = { seconds: 4, most: "1.6 GB", takes: "about a minute" };
+        expect(
+            renderToStaticMarkup(<CheckLimits limits={limits} />).replaceAll(
+                "<!-- -->",
+                "",
+            ),
+        ).toContain(
+            "It takes about a minute. Each Telegram account is tested alone for about 4 seconds. The whole check moves at most 1.6 GB each way.",
+        );
+        expect(checkProgress(null)).toBe(0);
+        const state = { steps: 10, steps_done: 5 };
+        expect(checkProgress({ ...state, progress: 0 })).toBe(0.1);
+        expect(checkProgress({ ...state, progress: 1 })).toBe(1);
+        // A server that does not know it yet.
+        expect(checkProgress(state)).toBeCloseTo(0.55);
     });
     it("shows the usual bar and no list for a single account", () => {
         const report: SpeedReport = {
@@ -321,16 +329,12 @@ describe("speed check requests and result", () => {
                     detail: "",
                     advice: "Add a second bot",
                     link: "",
-                    speeds: [
-                        { label: "One account", value: 20, result: "20 Mbps" },
-                    ],
                     accounts: [{ label: "Account 1 (bot)", result: "20 Mbps" }],
                 },
             ],
         };
         const html = renderToStaticMarkup(<SpeedCheckReport report={report} />);
         expect(html).toMatch(/pf-reached.*?width:50%/);
-        expect(html).not.toContain("pf-speeds");
         expect(html).not.toContain("Each account");
         expect(html).not.toContain("What this means for you");
     });

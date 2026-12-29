@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -20,11 +22,12 @@ from tgdrive.speedcheck import last_result, server_parts, service, telegram_part
 from tgdrive.speedcheck.api import register_speed_check_routes
 from tgdrive.speedcheck.cleanup_record import RECORD_FILE, CleanupRecord
 from tgdrive.speedcheck.last_result import LAST_FILE
-from tgdrive.speedcheck.service import Options, Sizes, SpeedCheck
+from tgdrive.speedcheck.service import Options, SpeedCheck
+from tgdrive.speedcheck.sizes import SOURCE_BYTES, Sizes, limits
 from tgdrive.telegram.client_pool import ClientPool
 
 # Read before the tests below replace the sizes with smaller ones.
-LIMITS = (service.NORMAL.telegram, service.SMALL.telegram, service.NORMAL.largest)
+LIMITS = (service.NORMAL, service.SMALL)
 
 
 @pytest.fixture(autouse=True)
@@ -33,8 +36,10 @@ def quick(monkeypatch):
     monkeypatch.setattr(server_parts, "CACHE_READ_SECONDS", 0.002)
     monkeypatch.setattr(service, "REACTION_INTERVAL", 0.002)
     monkeypatch.setattr(service, "RETRY_PAUSES", (0.01, 0.01))
-    monkeypatch.setattr(service, "NORMAL", Sizes(2 * MIB, 2 * MIB, 2 * MIB))
-    monkeypatch.setattr(service, "SMALL", Sizes(MIB, MIB, MIB))
+    monkeypatch.setattr(
+        service, "NORMAL", Sizes(2 * MIB, 2 * MIB, 5, 2 * MIB, 5, 32 * MIB)
+    )
+    monkeypatch.setattr(service, "SMALL", Sizes(MIB, MIB, 5, MIB, 5, 16 * MIB))
 
 
 class Drive:
@@ -65,6 +70,11 @@ class Drive:
         await self.check.start(options or Options())
         await self.finished()
         return self.check.snapshot()
+
+    def lose_answers(self) -> None:
+        for slot in self.pool._slots:
+            assert isinstance(slot.client, FakeAccount)
+            slot.client.lose_answer = True
 
     async def finished(self) -> None:
         assert self.check._task is not None
@@ -181,15 +191,17 @@ async def test_a_nearly_full_disk_shrinks_the_check(drive, monkeypatch):
 
     def limited(manager, identity, size):
         claimed.append(size)
-        if size > MIB:
+        if size > SOURCE_BYTES:
             raise service.StorageUnavailable("synthetic")
         return claim(manager, identity, size)
 
     monkeypatch.setattr(service, "pending_staging_claim", limited)
+    larger = replace(service.NORMAL, disk=SOURCE_BYTES + 1)
+    monkeypatch.setattr(service, "NORMAL", larger)
     report = (await drive.run())["report"]
-    assert claimed == [2 * MIB, MIB]
+    assert claimed == [SOURCE_BYTES + 1, SOURCE_BYTES]
     assert report["small"]
-    assert "A small check ran" in report["notes"][0]
+    assert any("A small check ran" in note for note in report["notes"])
 
 
 async def test_a_full_disk_is_the_result_and_nothing_is_written(tmp_path):
@@ -278,7 +290,7 @@ async def test_a_visitor_gets_a_recent_result_and_later_a_new_check(drive, monke
     monkeypatch.setattr(service, "time", clock)
     visitor = Options(small=True, visitor=True)
     report = (await drive.run(visitor))["report"]
-    assert "A visitor started this small check" in report["notes"][0]
+    assert any("A visitor started this small" in note for note in report["notes"])
     now += service.VISITOR_PAUSE_SECONDS - 1
     again = await drive.check.start(visitor)
     assert again["phase"] == "finished"
@@ -356,6 +368,66 @@ async def test_a_busy_drive_is_not_compared(drive, monkeypatch):
     assert report["busy"] and "previous" not in answer_of(report)
 
 
+async def test_transfers_during_the_telegram_parts_are_named(drive, monkeypatch):
+    monkeypatch.setattr(telegram_parts, "WAIT_LOOK_SECONDS", 0.001)
+    client = drive.pool._slots[0].client
+    assert isinstance(client, FakeAccount)
+    client.seconds_per_mib = 0.05
+    started = asyncio.Event()
+
+    async def visitor_plays() -> None:
+        # The check began on a quiet drive.
+        while "Sending" not in drive.check.snapshot()["step"]:  # noqa: ASYNC110
+            await asyncio.sleep(0.001)
+        async with drive.pool.lease(download=True, client_name="other"):
+            started.set()
+            await drive.finished()
+
+    await drive.check.start(Options())
+    playing = asyncio.create_task(visitor_plays())
+    await asyncio.wait_for(started.wait(), 10)
+    await playing
+    report = drive.check.snapshot()["report"]
+    assert report["busy"]
+    assert any("lower because of that" in note for note in report["notes"])
+    upload = next(row for row in report["stages"] if row["id"] == "telegram_upload")
+    assert "Other transfers of this drive ran at the same time" in upload["detail"]
+
+
+async def test_the_progress_moves_while_telegram_is_measured(drive, monkeypatch):
+    sizes = Sizes(MIB, MIB, 0.3, 2**40, 0.3, 2**40)
+    monkeypatch.setattr(service, "NORMAL", sizes)
+    await drive.check.start(Options())
+    seen = []
+    while drive.check.running:
+        state = drive.check.snapshot()
+        seen.append((state["step"], state["progress"]))
+        await asyncio.sleep(0.02)
+    shares = [share for _, share in seen]
+    assert shares == sorted(shares) and 0 <= shares[0] < shares[-1] <= 1
+    for step in (
+        "Sending like one large file",
+        "Reading like one large file",
+        "Testing account 1 of 2",
+        "Testing account 2 of 2",
+    ):
+        found = {share for name, share in seen if name == step}
+        assert len(found) > 3, step
+    assert drive.check.snapshot()["progress"] is None
+
+
+async def test_the_report_says_how_much_was_moved(drive):
+    notes = (await drive.run())["report"]["notes"]
+    assert any(
+        note.startswith("The check sent ") and note.endswith(" MiB back.")
+        for note in notes
+    )
+    assert not any(
+        "The check sent" in note
+        for note in (await drive.run(Options(telegram=False)))["report"]["notes"]
+    )
+
+
 async def test_a_result_that_cannot_be_saved_is_still_a_result(drive, monkeypatch):
     def full(*_arguments):
         raise OSError("/private/path")
@@ -366,10 +438,9 @@ async def test_a_result_that_cannot_be_saved_is_still_a_result(drive, monkeypatc
 
 
 async def test_a_stopped_check_saves_nothing(drive):
-    account = drive.pool._slots[0].client
-    account.lose_answer = True
+    drive.lose_answers()
     await drive.check.start(Options())
-    await asyncio.wait_for(account.published.wait(), 10)
+    await asyncio.wait_for(drive.telegram.published.wait(), 10)
     await drive.check.cancel()
     assert not (drive.settings.resolved_data_dir / LAST_FILE).exists()
 
@@ -421,10 +492,9 @@ async def test_parts_after_the_time_limit_are_skipped(drive, monkeypatch):
 
 
 async def test_cancelling_removes_files_and_messages(drive):
-    account = drive.pool._slots[0].client
-    account.lose_answer = True
+    drive.lose_answers()
     await drive.check.start(Options())
-    await asyncio.wait_for(account.published.wait(), 10)
+    await asyncio.wait_for(drive.telegram.published.wait(), 10)
     state = await drive.check.cancel()
     assert state["phase"] == "cancelled"
     assert not drive.telegram.messages
@@ -509,11 +579,10 @@ async def test_old_test_messages_block_new_ones(drive, monkeypatch):
 
 
 async def test_shutdown_stops_the_check_and_starts_no_new_cleanup(drive):
-    account = drive.pool._slots[0].client
-    account.lose_answer = True
+    drive.lose_answers()
     drive.telegram.deletions_fail = True
     await drive.check.start(Options())
-    await asyncio.wait_for(account.published.wait(), 10)
+    await asyncio.wait_for(drive.telegram.published.wait(), 10)
     await drive.check.close()
     assert not drive.check.running
     assert drive.check._leftovers is None
@@ -553,7 +622,37 @@ async def test_other_work_and_speed_limits_are_mentioned(drive, monkeypatch):
     assert "ran at the same time" in " ".join(report["notes"])
 
 
-def test_the_largest_check_fits_the_documented_limits():
-    assert LIMITS == (8 * MIB, 2 * MIB, 32 * MIB)
-    assert telegram_parts.TOTAL_BYTES == 24 * MIB
-    assert service.TOTAL_SECONDS < 120
+def test_a_check_grows_with_the_number_of_accounts():
+    normal, small = LIMITS
+    for accounts, most, less in (
+        (1, 108, 68),  # Its own turn is also the large file.
+        (4, 920, 568),
+        (11, 1620, 988),
+        (30, 3520, 2128),
+    ):
+        assert normal.telegram(accounts) == most * MIB, accounts
+        assert small.telegram(accounts) == less * MIB, accounts
+    assert normal.largest == 32 * MIB
+    assert (normal.turn_seconds, small.turn_seconds) == (4, 3)
+    # Two minutes with 11 accounts, and five with 30.
+    assert normal.telegram_seconds(11) < 120 and normal.telegram_seconds(30) < 290
+    assert normal.longest(30) > 1.4 * normal.telegram_seconds(30)
+
+
+def test_people_read_the_limits_of_their_own_drive():
+    assert limits(1)["normal"] == {
+        "seconds": 4,
+        "most": "108 MB",
+        "takes": "about a minute",
+    }
+    assert limits(11)["normal"]["most"] == "1.6 GB"
+    assert limits(30)["normal"]["most"] == "3.5 GB"
+    assert limits(30)["normal"]["takes"] == "about 5 minutes"
+    # Never less than what the check may move.
+    assert limits(4)["small"]["most"] == "568 MB"
+    demo = limits(3, demo=True)
+    assert demo["normal"] == demo["small"]
+    guide = Path(__file__).parents[2] / "docs/performance-tuning.md"
+    text = guide.read_text("utf-8")
+    for words in ("4 seconds", "1.6 GB each way", "3.5 GB with 30", "32 MiB"):
+        assert words in text, words

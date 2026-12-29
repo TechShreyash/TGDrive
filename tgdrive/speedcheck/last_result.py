@@ -28,6 +28,9 @@ from tgdrive.speedcheck.report import (
 
 LAST_FILE = "speedcheck-last.json"
 MAX_BYTES = 256 * 1024
+# What the values of Telegram are. In a file without it they are the speed of all
+# accounts together, and comparing the two would show a change that never happened.
+TELEGRAM_MEANS = "average of single accounts"
 # Two checks of the same server easily differ by less than this.
 CLEAR_CHANGE = 1.25
 # A few more milliseconds are no change that anybody notices, as long as they are
@@ -92,11 +95,13 @@ def load(data_dir: Path) -> LastResult | None:
         measured_at = float(saved["measured_at"])
         if not math.isfinite(measured_at):
             return None
-        return LastResult(
-            _checked(saved["report"]),
-            measured_at,
-            _values(saved.get("values")),
-        )
+        report = _checked(saved["report"])
+        values = _values(saved.get("values"))
+        if saved.get("telegram") != TELEGRAM_MEANS:
+            for found in values.values():
+                found.pop("telegram_upload", None)
+                found.pop("telegram_download", None)
+        return LastResult(report, measured_at, values)
     except (
         OSError,
         ValueError,
@@ -120,7 +125,12 @@ def save(data_dir: Path, report: Report, before: LastResult | None) -> None:
             stage["id"]: stage["value"] for stage in report["stages"] if stage["value"]
         }
     content = json.dumps(
-        {"report": report, "measured_at": time.time(), "values": values}
+        {
+            "report": report,
+            "measured_at": time.time(),
+            "values": values,
+            "telegram": TELEGRAM_MEANS,
+        }
     )
     path = data_dir / LAST_FILE
     temporary = path.with_suffix(".tmp")

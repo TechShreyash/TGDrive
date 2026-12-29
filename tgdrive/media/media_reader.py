@@ -914,6 +914,8 @@ async def stream_pooled_media(
     nonce: str | None = None,
     checksum: Checksum | None = None,
     pace: DeliveryPace | None = None,
+    repeat: int = 1,
+    progress: Callable[[int], object] | None = None,
 ) -> AsyncGenerator[bytes]:
     """Compatibility entry point forwarding media_reader monkeypatch targets."""
     iterator = _stream_pooled_media(
@@ -932,6 +934,8 @@ async def stream_pooled_media(
         nonce=nonce,
         checksum=checksum,
         pace=pace,
+        repeat=repeat,
+        progress=progress,
         _read_ahead_cls=_AdaptiveReadAhead,
         _cache_resolver=media_cache_for,
     )

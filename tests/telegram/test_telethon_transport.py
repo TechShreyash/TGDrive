@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
@@ -251,7 +252,8 @@ async def test_an_unpublished_upload_sends_encrypted_parts_and_no_message(
     client._media_scheduler = MediaScheduler()
     client.configure_transport(upload_pipeline=2, request_limit=8, parts_per_second=48)
     staged = tmp_path / "file.bin"
-    staged.write_bytes(b"a" * (2 * MIB))
+    # Shorter than the upload, so it is read again from its start.
+    staged.write_bytes(b"a" * MIB + b"b" * 7)
     done = []
     nonce = encryption.new_nonce()
     size = 3 * MIB // 2
@@ -265,7 +267,8 @@ async def test_an_unpublished_upload_sends_encrypted_parts_and_no_message(
     sent = b"".join(
         request.bytes for request in sorted(requests, key=lambda item: item.file_part)
     )
-    assert sent == encryption.crypt(nonce, 0, b"a" * size)
+    repeated = b"a" * MIB + b"b" * 7 + b"a" * (MIB // 2 - 7)
+    assert sent == encryption.crypt(nonce, 0, repeated)
     assert done[-1] == size
 
 
@@ -520,6 +523,52 @@ async def test_stream_refresh_resumes_after_partial_buffer_without_duplication(
     assert calls[1].args[0] is refreshed
     native.get_messages.assert_awaited_once_with(CHANNEL, ids=77)
     assert first.closed and second.closed
+
+
+@pytest.mark.asyncio
+async def test_a_stream_can_read_the_same_blocks_again_and_count_the_parts() -> None:
+    native = SimpleNamespace(
+        iter_download=Mock(
+            side_effect=lambda *_, offset, **__: DownloadIterator(
+                [bytes([offset // MIB]) * (MIB // 2) for _ in range(2)]
+            )
+        )
+    )
+    parts: list[int] = []
+    chunks = [
+        part[0]
+        async for part in transport_client(native).stream_media(
+            native_message(), limit=2, offset=1, repeat=3, progress=parts.append
+        )
+    ]
+    assert chunks == [1, 2, 1, 2, 1, 2]
+    assert parts == [MIB // 2] * 12
+
+
+@pytest.mark.asyncio
+async def test_read_parts_leave_memory_at_once() -> None:
+    """Without waiting until Python looks for objects that refer to themselves."""
+
+    def read(*_arguments: Any, **_options: Any) -> DownloadIterator:
+        return DownloadIterator([bytes(MIB // 2), bytes(MIB // 2)])
+
+    def finished() -> set[asyncio.Task[Any]]:
+        found = (item for item in gc.get_objects() if isinstance(item, asyncio.Task))
+        return {item for item in found if item.done()}
+
+    client = transport_client(SimpleNamespace(iter_download=read))
+    gc.collect()
+    gc.disable()
+    earlier = finished()  # Of other tests.
+    try:
+        async for _ in client.stream_media(
+            native_message(), limit=30, offset=0, use_cache=False
+        ):
+            pass
+        await asyncio.sleep(0)
+        assert len(finished() - earlier) < 5
+    finally:
+        gc.enable()
 
 
 @pytest.mark.asyncio

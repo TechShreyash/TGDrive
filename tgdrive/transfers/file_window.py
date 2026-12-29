@@ -80,3 +80,32 @@ class FileWindow(io.RawIOBase):
         if not self.closed:
             self._source.close()
         super().close()
+
+
+class RepeatedFile:
+    """A file without an end: after its last byte it begins again."""
+
+    def __init__(self, path: Path) -> None:
+        self._source = path.open("rb")
+        # A stored file is checked while it is sent, so this takes as long.
+        self._digest = hashlib.sha256()
+
+    def __enter__(self) -> RepeatedFile:
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        self._source.close()
+
+    def read(self, size: int, /) -> bytes:
+        data = bytearray(self._source.read(size))
+        while len(data) < size:
+            self._source.seek(0)
+            more = self._source.read(size - len(data))
+            if not more:
+                raise ValueError("The file to repeat is empty")
+            data += more
+        self._digest.update(data)
+        return bytes(data)
+
+    def verify(self, _expected: str | None, /) -> None:
+        """Test bytes have no checksum."""

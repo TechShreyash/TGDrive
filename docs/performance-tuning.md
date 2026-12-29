@@ -31,7 +31,7 @@ to the fix. These are the usual causes:
 
 ## Run a speed check
 
-It takes up to two minutes. You can use TGDrive meanwhile.
+It takes about two minutes with 11 bots, and five with 30. You can use TGDrive meanwhile.
 
 - **On the page:** choose **Performance → Speed check → Start check**. This also measures
   the way between your browser and the server.
@@ -45,7 +45,7 @@ check again.
 | Option of the command | What it does |
 | --- | --- |
 | `--no-telegram` | Leaves out the test uploads and downloads |
-| `--small` | Uses smaller test files. The speeds are less exact |
+| `--small` | Measures for a shorter time. The speeds are less exact |
 | `--format markdown` or `--format json` | Prints a report to save, compare or attach to a bug report |
 | `--port`, `--data-dir` | For an installation without Docker: the port of the app and its data directory |
 
@@ -59,13 +59,20 @@ It contains no names, IDs, tokens or addresses.
 
 ### What the check sends and removes
 
-- At most **24 MiB** of random data to Telegram, and the same amount back. One part of it
-  becomes a message in your storage channel, named “TGDrive speed check”. It never appears in
-  your drive, and TGDrive deletes it. After a crash, it deletes it at the next start.
+- Random data to Telegram, and a test file back. **Every account is tested alone**, for about
+  **4 seconds** each way or up to 100 MiB, whichever comes first. With `--small` it is 3
+  seconds or 60 MiB.
+- One more test works like a file of 1 GB, with several accounts at once: up to 8 seconds or
+  512 MiB. It is only used to say how long such a file takes.
+- In total, at most 1.6 GB each way with 11 accounts, or 3.5 GB with 30. The page and the
+  command name the limit for your drive before the start. A slow line stays far below it.
+- One file of up to 8 MiB becomes a message in your storage channel, named “TGDrive speed
+  check”. It never appears in your drive, and TGDrive deletes it. After a crash, it deletes it
+  at the next start.
 - Temporary files of up to 32 MiB on the server. On a nearly full disk it uses less.
 
 The check does not start during a restore or while another check runs. If Telegram asks an
-account to wait, the check goes on without it.
+account to wait for more than three seconds, the check goes on without it.
 
 TGDrive keeps the last result in a small file in `DATA_DIR`, without the numbers of your own
 connection. Backups do not contain it.
@@ -75,10 +82,9 @@ connection. Backups do not contain it.
 Each visitor of a [public demo](configuration.md#public-demo-mode) measures their own
 connection, and only they see these numbers. The server is measured once for everybody:
 
-- A visitor who starts during a check joins it. For five minutes after a check, visitors get
+- A visitor who starts during a check joins it. For 15 minutes after a check, visitors get
   its result, and the page shows how old it is.
-- The check is a small one: up to 2 MiB for each Telegram account, at most 24 MiB for all, and
-  8 MiB on the disk.
+- The check is always a small one, with 8 MiB on the disk.
 - Visitors see the speed of each account, but no names, and not what changed.
 - Only the demo administrator can stop a check.
 
@@ -89,15 +95,24 @@ is left out if a speed for it is missing:
 
 | Answer | Where it comes from |
 | --- | --- |
-| Upload a 1 GB file | The way to the server, then the way to Telegram. Up to [four accounts](#bots-and-request-concurrency) share one large file. Whole files reach about 60 % of the speed of the short test, which is taken into account |
-| Download a 1 GB file | The slower way: Telegram to server, or server to you |
+| Upload a 1 GB file | The way to the server, then the way to Telegram. TGDrive divides such a file between up to [four accounts](#bots-and-request-concurrency), and the check tests exactly that. A long transfer is slower than a short test, which is taken into account |
+| Download a 1 GB file | The slower way: Telegram to server, or server to you. A download reads with all accounts |
 | Video without waiting | The same slower way. 4K needs about 25 Mbps, Full HD 8 and HD 4 |
-| Full HD videos at once | What all accounts read from Telegram together. The same video counts once for all its viewers. The upload line of your server must carry the videos too, and the check cannot measure that line |
+| Full HD videos at once | What one download gets from Telegram. The same video counts once for all its viewers. The upload line of your server must carry the videos too, and the check cannot measure that line |
 | Start without cache | For a file that nobody opened lately: the first MiB from Telegram, and one answer to your browser |
 
-**Server to Telegram** and **Telegram to server** show two speeds: one account, and all
-accounts at the same time. Each account moves the same amount both times, so you can compare
-them. “8 of 11 accounts” means that three did not take part; the line below says why.
+**Server to Telegram** and **Telegram to server** show the connection of one account: the
+average of all accounts, each tested alone. More bots do not raise this number.
+
+**Each account** lists them, the slowest first. An account that could not be tested is at the
+top and not in the average. The list also says if:
+
+- an account reached less than half of what the others usually reach. Repeat the check: only
+  an account that stays slow has a problem. It then also slows down large files.
+- Telegram asked an account for a short pause. This is normal for a fast account.
+
+If uploads, downloads or playback run at the same time, the speeds are lower, and the result
+says so.
 
 **“was 39 MiB/s”** shows the last check, if a part changed by more than about 25 %. Small
 checks are compared only with small ones, and a check on a busy drive with none.
@@ -116,8 +131,8 @@ checks are compared only with small ones, and a check on a busy drive with none.
 | Searching | 300 ms or less | more than 1500 ms |
 | Reading the drive status | 100 ms or less | more than 500 ms |
 | Reaction time of the server | 20 ms or less | more than 100 ms |
-| Server to Telegram | 40 Mbps or more | less than 10 Mbps |
-| Telegram to server | 40 Mbps or more | less than 10 Mbps |
+| Server to Telegram, average per account | 40 Mbps or more | less than 10 Mbps |
+| Telegram to server, average per account | 40 Mbps or more | less than 10 Mbps |
 | Start of a file from Telegram | 1000 ms or less | more than 3000 ms |
 | Your browser to the server and back | 100 ms or less | more than 300 ms |
 | Server to your browser | 25 Mbps or more | less than 8 Mbps |
@@ -275,8 +290,8 @@ Telegram limits each account, so more bots can move more data at once. They help
 256 MiB or more, which TGDrive divides between up to four bots, and when many files wait. They
 do not help with a single small file, with files from the cache, or with a slow server line.
 
-The [speed check](#run-a-speed-check) compares **One account** with **All accounts**. If both
-are about equal, more bots do not help. [Add a bot](setup.md#additional-bots-and-premium-accounts)
+The [speed check](#run-a-speed-check) says how many of your accounts share one large file.
+[Add a bot](setup.md#additional-bots-and-premium-accounts)
 
 If Telegram asks an account to wait, TGDrive waits and slows down by itself. Changing bots to
 avoid the wait does not work. [Measured with 1 to 11 bots](speed.md#more-bots)

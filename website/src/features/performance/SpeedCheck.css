@@ -200,38 +200,6 @@
 }
 
 /* One account and all accounts, on one scale */
-.pf-speeds {
-    display: grid;
-    grid-column: 2 / -1;
-    gap: 6px;
-    margin: 2px 0 0;
-}
-.pf-speeds > div {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: baseline;
-    gap: 3px 10px;
-    font-size: 12.5px;
-}
-.pf-speeds dt {
-    color: var(--muted);
-}
-.pf-speeds dd {
-    margin: 0;
-}
-.pf-speeds-bar {
-    grid-column: 1 / -1;
-    height: 6px;
-    border-radius: 3px;
-    background: var(--pf-track);
-    overflow: hidden;
-}
-.pf-speeds-bar > span {
-    display: block;
-    height: 100%;
-    border-radius: 3px;
-    background: var(--action);
-}
 .pf-each-account {
     grid-column: 2 / -1;
     font-size: 12.5px;

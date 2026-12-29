@@ -164,6 +164,7 @@ def test_the_app_does_not_import_the_measuring_code():
         "tgdrive.speedcheck",
         "tgdrive.speedcheck.api",
         "tgdrive.speedcheck.local_access",
+        "tgdrive.speedcheck.sizes",
         "tgdrive.speedcheck.visitor_traffic",
     ]
 
@@ -229,13 +230,6 @@ OWNER_REPORT = build_report(
         measured(
             "telegram_upload",
             90,
-            speeds=[
-                {"label": label, "accounts": count, "value": value, "result": ""}
-                for label, count, value in (
-                    ("One account", 1, 45.0),
-                    ("Both accounts", 2, 90.0),
-                )
-            ],
             accounts=[
                 {
                     "label": "Account 1 (bot)",
@@ -244,9 +238,12 @@ OWNER_REPORT = build_report(
                     "problem": "a problem of this account",
                 }
             ],
-            large_file_accounts=2,
+            accounts_connected=2,
         )
-        | {"previous": {"value": 11, "result": "11 Mbps", "better": True}},
+        | {
+            "previous": {"value": 11, "result": "11 Mbps", "better": True},
+            "file": {"value": 90, "accounts": 2, "connected": 2},
+        },
     ],
     version="2.3.0",
     finished_at="2026-12-27 10:00 UTC",
@@ -317,7 +314,7 @@ def test_a_visitor_sees_no_private_reading_and_only_the_own_connection(tmp_path)
                 "New",
                 "a problem of this account",
                 "11 Mbps",
-                "large_file_accounts",
+                "accounts_connected",
                 "31.25",
             ):
                 assert private not in answer.text
@@ -325,9 +322,9 @@ def test_a_visitor_sees_no_private_reading_and_only_the_own_connection(tmp_path)
         assert shared["slowest"] == "database_answer"
         assert shared["environment"] == {"Files": 4}
         assert len(shared["stages"]) == 2
-        # Chosen on purpose: what one account and all accounts reach, as numbers.
+        # Chosen on purpose: what an account and a large file reach, as numbers.
         [upload] = [row for row in shared["stages"] if row["id"] == "telegram_upload"]
-        assert [row["value"] for row in upload["speeds"]] == [45, 90]
+        assert upload["file"] == {"value": 90, "accounts": 2, "connected": 2}
         assert upload["accounts"] == [
             {"label": "Account 1 (bot)", "value": 46.0, "result": "46 Mbps"}
         ]
@@ -343,7 +340,7 @@ def test_a_visitor_sees_no_private_reading_and_only_the_own_connection(tmp_path)
         # An answer from the shared speed and the own one is only for this visitor.
         own_upload = client.get(f"{route}?upload_mbps=90").json()["report"]
         assert [found["id"] for found in own_upload["answers"]] == ["upload"]
-        assert "3 min to Telegram" in own_upload["answers"][0]["reason"]
+        assert "2 min to Telegram" in own_upload["answers"][0]["reason"]
         exported = client.get(f"{route}/report?format=markdown&{own}").text
         assert "| Server to your browser | 3 Mbps |" in exported
         started = client.post(route, json={"browser": {"download_mbps": 3}})
@@ -368,7 +365,10 @@ def test_a_failure_tells_a_visitor_no_setting_of_the_server(tmp_path, monkeypatc
         assert own["slowest"] == "browser_download"
         assert own["notes"] == ["Only your own connection was measured."]
         assert sign_in(client, ADMIN).status_code == 200
-        assert client.get("/api/v1/speedcheck").json() == state
+        found = client.get("/api/v1/speedcheck").json()
+        # Every check in a public demo is a small one.
+        assert found.pop("limits")["normal"]["seconds"] == 3
+        assert found == state
 
 
 def test_a_visitor_gets_the_saved_result_with_the_own_connection(tmp_path):

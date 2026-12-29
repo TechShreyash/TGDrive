@@ -181,10 +181,7 @@ part to improve. [Run a speed check](performance-tuning.md#run-a-speed-check)
 
 ![A speed check that names the MongoDB answer as the slowest part, with the times for a 1 GB file and what to improve](assets/speed-check.jpg)
 
-Further down, it compares one Telegram account with all of them, so you see what more bots
-bring.
-
-![The parts of the speed check: one account sends 43.8 Mbps to Telegram, all 11 accounts send 312 Mbps](assets/speed-check-parts.jpg)
+Further down, it lists what each of your Telegram accounts reached alone, the slowest first.
 
 | Server | Telegram |
 | --- | --- |

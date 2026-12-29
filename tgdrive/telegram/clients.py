@@ -83,7 +83,7 @@ from tgdrive.transfers.bandwidth import (
     provider_seconds,
     provider_timeout,
 )
-from tgdrive.transfers.file_window import FileWindow
+from tgdrive.transfers.file_window import FileWindow, RepeatedFile
 
 log = logging.getLogger(__name__)
 
@@ -989,11 +989,12 @@ class Client:
         nonce: str,
         progress: ProgressCallback | None = None,
     ) -> None:
-        """Upload the start of a file like ``send_staged``, but make no message of it.
+        """Upload a file like ``send_staged``, but make no message of it.
 
         Telegram forgets parts that no message uses, so nothing has to be removed.
+        A file shorter than ``size`` is sent again and again.
         """
-        with FileWindow(path, 0, size, name="unpublished.bin") as window:
+        with RepeatedFile(path) as window:
             await self._upload_parts(
                 window,
                 length=size,
@@ -1513,7 +1514,7 @@ class Client:
                 expires = arrived
                 deadline.reschedule(loop.time() + expires - now)
             if now + interval < expires:
-                timer = loop.call_later(interval, check_progress)
+                timer = loop.call_later(interval, check_progress)  # noqa: F821 - deleted last
 
         try:
             async with deadline:
@@ -1532,6 +1533,9 @@ class Client:
         finally:
             if timer is not None:
                 timer.cancel()
+            # It refers to itself and to the task that gets the part. Without this,
+            # hundreds of finished parts stay in memory until Python looks for them.
+            del check_progress
         if part is not None:
             now = self._download_part_arrived_at = time.monotonic()
             elapsed = now - started
@@ -1549,9 +1553,20 @@ class Client:
         return part
 
     async def stream_media(
-        self, message: object, *, limit: int, offset: int, use_cache: bool = True
+        self,
+        message: object,
+        *,
+        limit: int,
+        offset: int,
+        use_cache: bool = True,
+        repeat: int = 1,
+        progress: Callable[[int], object] | None = None,
     ) -> AsyncGenerator[bytes]:
-        """Yield ordered MiB blocks with at most four windows of read-ahead."""
+        """Yield ordered MiB blocks with at most four windows of read-ahead.
+
+        ``repeat`` reads the same blocks several times without a pause in between.
+        ``progress`` gets the size of each part when it arrives, in any order.
+        """
         if limit <= 0:
             return
         if offset < 0:
@@ -1628,6 +1643,8 @@ class Client:
                         if scheduler is not None:
                             scheduler.record_bytes(len(part))
                         await self._admit_payload(len(part))
+                        if progress is not None:
+                            progress(len(part))
                         data.extend(part[: size - len(data)])
                     return bytes(data)
                 except (FloodWaitError, FloodPremiumWaitError) as error:
@@ -1681,16 +1698,18 @@ class Client:
         pending: deque[asyncio.Task[bytes]] = deque()
         tasks: set[asyncio.Task[bytes]] = set()
         next_index = offset
-        end = offset + limit
+        end = offset + limit * repeat
 
         def schedule() -> None:
             nonlocal next_index
-            task = asyncio.create_task(read_block(next_index))
+            task = asyncio.create_task(
+                read_block(offset + (next_index - offset) % limit)
+            )
             pending.append(task)
             tasks.add(task)
             next_index += 1
 
-        for _ in range(min(_DOWNLOAD_PREFETCH, limit)):
+        for _ in range(min(_DOWNLOAD_PREFETCH, limit * repeat)):
             schedule()
         try:
             while pending:

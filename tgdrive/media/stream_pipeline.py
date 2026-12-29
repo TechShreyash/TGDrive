@@ -453,6 +453,8 @@ async def stream_pooled_media(
     nonce: str | None = None,
     checksum: Checksum | None = None,
     pace: DeliveryPace | None = None,
+    repeat: int = 1,
+    progress: Callable[[int], object] | None = None,
     _read_ahead_cls: type[_AdaptiveReadAhead] | None = None,
     _cache_resolver: Callable[[TelegramMediaPort], MediaReadCache] | None = None,
 ) -> AsyncGenerator[bytes]:
@@ -466,7 +468,9 @@ async def stream_pooled_media(
 
     ``nonce`` is the one the catalog stores for an encrypted document. ``checksum``
     gets every yielded block in order, before the last access check. ``pace`` is
-    shared by the parts of one file, read one after the other.
+    shared by the parts of one file, read one after the other. Only for an ``intake``,
+    ``repeat`` reads the same blocks several times like one longer file, and
+    ``progress`` gets the size of each block that arrived, also out of order.
     """
     if limit <= 0:
         return
@@ -651,6 +655,7 @@ async def stream_pooled_media(
         return "demand"
 
     async def read(index: int) -> bytes:
+        index = offset + (index - offset) % limit
         block = block_identity_for(pool, message, index)
         if block is None:
             raise OSError("Telegram block lies outside the validated media")
@@ -661,6 +666,8 @@ async def stream_pooled_media(
                 data = await fetch_remote(index)
             finally:
                 media_priority.reset(token)
+            if progress is not None:
+                progress(len(data))
             return await decrypted(nonce, index * BLOCK, data)
         key, expected = block
         return cast(
@@ -677,7 +684,7 @@ async def stream_pooled_media(
             ),
         )
 
-    end = offset + limit
+    end = offset + limit * repeat
     scratch = active_cache.scratch
     maximum = (
         active_cache.policy.background_blocks
@@ -693,7 +700,7 @@ async def stream_pooled_media(
         min(
             maximum,
             max(4, await pool.download_capacity() * 4),
-            limit,
+            limit * repeat,
         )
     )
     controller.bulk = transfer in {"download", "intake"} and not background

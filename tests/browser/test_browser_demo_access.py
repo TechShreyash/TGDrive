@@ -192,19 +192,11 @@ def test_visitors_share_a_speed_check_and_keep_their_own_connection(
                 ),
                 (
                     "telegram_upload",
-                    "Server to Telegram",
+                    "Server to Telegram, average per account",
                     88,
                     {
                         "result": "88 Mbps",
                         "target": "40 Mbps or more",
-                        "speeds": [
-                            {"label": "One account", "value": 45, "result": "45 Mbps"},
-                            {
-                                "label": "Both accounts",
-                                "value": 88,
-                                "result": "88 Mbps",
-                            },
-                        ],
                         "accounts": [
                             {"label": "Account 1 (bot)", "result": "46 Mbps"},
                             {"label": "Account 2 (bot)", "result": "42 Mbps"},
@@ -299,9 +291,11 @@ def test_visitors_share_a_speed_check_and_keep_their_own_connection(
             expect(region).to_contain_text("Server measured 2 minutes ago")
             results = region.get_by_role("group", name="Speed check results")
             expect(
-                results.get_by_text("Server to Telegram", exact=True)
+                results.get_by_text(
+                    "Server to Telegram, average per account", exact=True
+                )
             ).to_be_visible()
-            expect(results).to_contain_text("Both accounts88 Mbps")
+            expect(results).to_contain_text("88 Mbps")
             expect(results.get_by_role("list", name="Your connection")).to_have_count(
                 connections
             )

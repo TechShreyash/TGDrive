@@ -32,6 +32,7 @@ from tgdrive.speedcheck.cleanup_record import (
     remove_folder,
 )
 from tgdrive.speedcheck.report import Report, build_report, measured, unmeasured
+from tgdrive.speedcheck.sizes import NORMAL, SMALL, Sizes
 from tgdrive.speedcheck.telegram_parts import TelegramCheck, remove_messages
 from tgdrive.storage.capacity import measure_capacity, usable_headroom
 from tgdrive.transfers.staging import StorageUnavailable, pending_staging_claim
@@ -39,35 +40,17 @@ from tgdrive.transfers.staging import StorageUnavailable, pending_staging_claim
 logger = logging.getLogger(__name__)
 
 MIB = 1024 * 1024
-# Parts that have not started by then are left out. Removing the test files and
-# the longest part still fit into about two minutes.
-TOTAL_SECONDS = 100.0
-PART_SECONDS = 35.0
+# Parts that have not started by then are left out. The part with Telegram is the last
+# one, and its own limit grows with the number of accounts.
+TOTAL_SECONDS = 90.0
+PART_SECONDS = 45.0
 REACTION_INTERVAL = 0.05
 # Test messages of an earlier check, looked for again after these pauses.
 RETRY_PAUSES = (30.0, 60.0, 300.0, 1800.0)
 CLOSE_SECONDS = 8.0
 # Visitors of a public demo share one small server. Until this long after a check,
 # they get its result instead of a new check.
-VISITOR_PAUSE_SECONDS = 300.0
-
-
-@dataclass(frozen=True, slots=True)
-class Sizes:
-    disk: int
-    cache: int
-    # The most that one Telegram account moves at a time.
-    telegram: int
-
-    @property
-    def largest(self) -> int:
-        return max(self.disk, self.telegram)
-
-
-# With eleven accounts or more, both checks send the same amount to Telegram: less
-# than this for each account would mostly measure how a transfer starts.
-NORMAL = Sizes(disk=32 * MIB, cache=16 * MIB, telegram=8 * MIB)
-SMALL = Sizes(disk=8 * MIB, cache=4 * MIB, telegram=2 * MIB)
+VISITOR_PAUSE_SECONDS = 900.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +67,15 @@ class _Paused(Exception):
     """The drive stopped accepting work while the check ran."""
 
 
-type Part = tuple[str, tuple[str, ...], Callable[[], Awaitable[list[Report]]]]
+@dataclass(frozen=True, slots=True)
+class Part:
+    step: str
+    names: tuple[str, ...]
+    work: Callable[[], Awaitable[list[Report]]]
+    # About how long it takes, for the progress that people see.
+    seconds: float = 1.0
+    # The time limit, if it is not the usual one.
+    longest: float | None = None
 
 
 class SpeedCheck:
@@ -96,10 +87,15 @@ class SpeedCheck:
         self._phase = "idle"
         self._step = self._detail = ""
         self._done = self._steps = 0
+        # Expected seconds: of the finished parts, of the current one, and of all.
+        self._finished_seconds = self._part_seconds = 0.0
+        self._all_seconds = 1.0
+        self._part_started = 0.0
         self._started = 0.0
         self._ended: float | None = None
         self._measured = 0.0
         self._delays: list[float] = []
+        self._telegram: TelegramCheck | None = None
         self._closing = self._cleaning = False
         # An earlier cleanup and a new check use the same record and folders.
         self._leftovers_lock = asyncio.Lock()
@@ -123,6 +119,7 @@ class SpeedCheck:
             "detail": self._detail,
             "steps_done": self._done,
             "steps": self._steps,
+            "progress": round(self._progress(), 3) if self.running else None,
             "elapsed_seconds": (
                 round(time.monotonic() - self._started, 1) if self.running else None
             ),
@@ -133,6 +130,13 @@ class SpeedCheck:
                 else None
             ),
         }
+
+    def _progress(self) -> float:
+        """How much of the expected time is over, from 0 to 1."""
+        elapsed = time.monotonic() - self._part_started
+        # A part that takes longer than expected waits just before its end.
+        current = min(elapsed, 0.95 * self._part_seconds)
+        return min(1.0, (self._finished_seconds + current) / self._all_seconds)
 
     @property
     def _shared(self) -> bool:
@@ -163,6 +167,7 @@ class SpeedCheck:
         self._phase, self._step, self._detail = "running", "Preparing", ""
         self._cleaning = False
         self._done, self._steps = 0, 1
+        self._finished_seconds = self._part_seconds = 0.0
         self._started = time.monotonic()
         self._task = asyncio.create_task(self._run(options), name="speed-check")
         return self.snapshot()
@@ -264,6 +269,7 @@ class SpeedCheck:
         blocks = await asyncio.to_thread(prepare_folder, data_dir)
         small = options.small or bool(getattr(settings, "demo_mode", False))
         busy = self._busy()
+        self._telegram = None
         notes: list[str] = []
         stages = [measured(part, value) for part, value in options.browser]
         if leftovers:
@@ -282,6 +288,13 @@ class SpeedCheck:
             )
             stages += await self._measure_parts(parts)
         stages += self._reaction()
+        if (telegram := self._telegram) is not None:
+            busy = busy or telegram.disturbed
+            if telegram.sent_bytes:
+                notes.append(
+                    f"The check sent {telegram.sent_bytes / MIB:,.0f} MiB to Telegram "
+                    f"and read {telegram.received_bytes / MIB:,.0f} MiB back."
+                )
         if self._last is not None and not busy:
             kind = "small" if small else "full"
             last_result.compare(stages, self._last.values.get(kind, {}))
@@ -290,8 +303,8 @@ class SpeedCheck:
             notes.append(f"{who or 'A small check ran'}. Its speeds are less exact.")
         if busy:
             notes.append(
-                "Uploads, downloads or playback ran at the same time. The results "
-                "show the speed that was left."
+                "Uploads, downloads or playback ran at the same time. The speeds are "
+                "lower because of that."
             )
         return build_report(
             stages,
@@ -321,18 +334,18 @@ class SpeedCheck:
     ) -> list[Part]:
         runtime = self._runtime
         parts: list[Part] = [
-            (
+            Part(
                 "Asking MongoDB",
                 ("database_answer", "database_change"),
                 lambda: self._thread(server_parts.measure_database, runtime.mongo),
             ),
-            (
+            Part(
                 "Measuring the processor",
                 ("processor",),
                 lambda: self._thread(server_parts.measure_processor),
             ),
-            ("Reading the memory limits", ("memory",), self._memory),
-            (
+            Part("Reading the memory limits", ("memory",), self._memory),
+            Part(
                 "Opening pages",
                 ("page_folder", "page_search", "page_status"),
                 lambda: self._thread(
@@ -353,46 +366,57 @@ class SpeedCheck:
                     )
                 ]
 
-            return [*parts, ("Checking the free space", ("disk_write",), full)]
+            return [*parts, Part("Checking the free space", ("disk_write",), full)]
         parts += [
-            (
+            Part(
                 "Writing to the disk",
                 ("disk_write", "disk_read", "disk_sync"),
                 lambda: self._thread(server_parts.measure_disk, files, sizes.disk),
             ),
-            (
+            Part(
                 "Reading from the cache",
                 ("cache_read",),
                 lambda: self._cache(blocks, sizes.cache),
             ),
         ]
         if telegram:
-            check = TelegramCheck(
+            check = self._telegram = TelegramCheck(
                 runtime.pool,
                 self._settings.storage_channel,
                 self._record,
                 files,
-                largest=sizes.telegram,
-                available_memory=memory_snapshot()["available_bytes"],
+                sizes=sizes,
+                free_memory=_free_memory,
                 limits=self._speed_limits(),
                 split_mib=getattr(self._settings, "upload_split_mib", 0),
+                tell=self._tell,
             )
-            parts += [
-                ("Sending to Telegram", ("telegram_upload",), check.upload),
-                (
-                    "Reading from Telegram",
-                    ("telegram_download", "telegram_first_block"),
-                    check.download,
-                ),
-            ]
+            accounts = runtime.pool.account_count
+            parts.append(
+                Part(
+                    "Preparing the test with Telegram",
+                    ("telegram_upload", "telegram_download", "telegram_first_block"),
+                    check.measure,
+                    sizes.telegram_seconds(accounts),
+                    # The last account may still finish, and its answers may be late.
+                    longest=sizes.longest(accounts) + 30,
+                )
+            )
         return parts
+
+    def _tell(self, step: str) -> None:
+        self._step = step
 
     async def _measure_parts(self, parts: list[Part]) -> list[Report]:
         self._steps = len(parts) + 1  # The last step removes the test files.
+        self._all_seconds = sum(part.seconds for part in parts) + 1
         stages: list[Report] = []
-        for step, names, work in parts:
+        for part in parts:
+            names = part.names
             left = TOTAL_SECONDS - (time.monotonic() - self._started)
-            self._step = step
+            self._step = part.step
+            self._part_started = time.monotonic()
+            self._part_seconds = part.seconds
             if left <= 0:
                 stages += [
                     unmeasured(name, "The time limit was reached before this part.")
@@ -403,8 +427,8 @@ class SpeedCheck:
             try:
                 if await asyncio.to_thread(self._paused):
                     raise _Paused
-                async with asyncio.timeout(min(left, PART_SECONDS)):
-                    found = await work()
+                async with asyncio.timeout(part.longest or min(left, PART_SECONDS)):
+                    found = await part.work()
             except _Paused:
                 found = [
                     unmeasured(name, "A restore or recovery started.") for name in names
@@ -425,6 +449,8 @@ class SpeedCheck:
                 ]
             stages += [item for item in found if item["id"] not in _ids(stages)]
             self._done += 1
+            self._finished_seconds += part.seconds
+            self._part_seconds = 0.0
         return stages
 
     async def _thread(
@@ -582,6 +608,11 @@ class SpeedCheck:
                         return
 
         self._leftovers = asyncio.create_task(retry(), name="speed-check-cleanup")
+
+
+def _free_memory() -> int | None:
+    """Pages of files count as free, because the kernel can drop them."""
+    return memory_snapshot(stream_headroom=True)["stream_available_bytes"]
 
 
 def _ids(stages: list[Report]) -> set[str]:

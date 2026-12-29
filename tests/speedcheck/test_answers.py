@@ -9,19 +9,14 @@ from tgdrive.speedcheck.answers import (
     about_time,
     answers,
     file_seconds,
-    large_file_mbps,
 )
 from tgdrive.speedcheck.report import measured
 
 
-def telegram(part, one=None, several=None, *, accounts=11, parts=4):
-    speeds = [
-        {"label": "", "accounts": count, "value": value, "result": ""}
-        for count, value in ((1, one), (accounts, several))
-        if value is not None
-    ]
-    value = max(value for value in (one, several) if value is not None)
-    return measured(part, value, speeds=speeds, large_file_accounts=parts)
+def telegram(part, file, *, accounts=11, connected=11):
+    """A part whose own value says nothing about a file."""
+    found = {"value": file, "accounts": accounts, "connected": connected}
+    return measured(part, 1) | {"file": found}
 
 
 def by_id(*stages):
@@ -55,31 +50,43 @@ def test_times_are_rounded(seconds, text):
     assert about_time(seconds) == text
 
 
-@pytest.mark.parametrize(
-    ("one", "several", "accounts", "parts", "expected"),
-    [
-        (40, 300, 11, 4, 160),  # Four accounts work on the file, not eleven.
-        (40, 100, 11, 4, 100),  # The line of the server is the limit.
-        (40, 75, 2, 2, 75),
-        (40, None, 11, 1, 40),
-        (40, 30, 11, 4, 40),
-        (None, 110, 11, 4, 40),
-        (None, 110, 2, 4, 110),
-    ],
-)
-def test_a_large_file_gets_a_few_accounts(one, several, accounts, parts, expected):
-    stage = telegram("telegram_upload", one, several, accounts=accounts, parts=parts)
-    # A whole file is slower than the short test.
-    assert large_file_mbps(stage) == pytest.approx(0.6 * expected)
-
-
 def test_an_upload_goes_to_the_server_and_then_to_telegram():
     found = by_id(
-        measured("browser_upload", 50), telegram("telegram_upload", 43.8, 312)
+        measured("browser_upload", 50), telegram("telegram_upload", 300, accounts=4)
     )
-    # 172 s and, with 60 % of 4 x 43.8 Mbps, 82 s.
-    assert found["upload"]["result"] == "about 4 minutes"
-    assert found["upload"]["reason"] == "3 min to the server, 1 min to Telegram"
+    # 172 s, and 34 s with the last step at Telegram.
+    assert found["upload"]["result"] == "about 3 minutes"
+    assert found["upload"]["reason"] == (
+        "3 min to the server, 35 s to Telegram with 4 of your 11 accounts"
+    )
+
+
+@pytest.mark.parametrize(
+    ("file", "accounts", "seconds"),
+    [
+        # As measured with 1 GiB: 64 s with one bot, and 19 to 20 s with four.
+        (158, 1, "1 min"),
+        (660, 4, "20 s"),
+        # A slow line never gets a pause from Telegram.
+        (50, 4, "3 min"),
+    ],
+)
+def test_a_long_transfer_is_slower_than_a_short_test(file, accounts, seconds):
+    found = by_id(
+        measured("browser_upload", 1e6),
+        telegram("telegram_upload", file, accounts=accounts, connected=accounts),
+    )
+    assert f"{seconds} to Telegram" in found["upload"]["reason"]
+
+
+def test_no_speed_of_single_accounts_is_an_answer_about_a_file():
+    # As in a report of an older version, or when no file could be measured.
+    assert not by_id(
+        measured("browser_upload", 50),
+        measured("browser_download", 50),
+        measured("telegram_upload", 500),
+        measured("telegram_download", 500),
+    )
 
 
 @pytest.mark.parametrize(
@@ -95,16 +102,14 @@ def test_an_upload_goes_to_the_server_and_then_to_telegram():
 )
 def test_the_slower_way_decides_about_video(browser, quality, reason):
     found = by_id(
-        measured("browser_download", browser), telegram("telegram_download", 40, 300)
+        measured("browser_download", browser), telegram("telegram_download", 300)
     )
     assert found["video"]["result"] == quality
     assert found["video"]["reason"] == reason
 
 
 def test_a_download_names_the_slower_way():
-    found = by_id(
-        measured("browser_download", 86), telegram("telegram_download", 40, 300)
-    )
+    found = by_id(measured("browser_download", 86), telegram("telegram_download", 300))
     assert found["download"]["result"] == "about 2 minutes"
     assert found["download"]["reason"] == ("Server to your browser: 86 Mbps")
 
@@ -114,7 +119,7 @@ def test_a_download_names_the_slower_way():
     [(6, "none"), (40, "about 5"), (312, "about 35"), (2000, "about 250")],
 )
 def test_viewers_share_the_speed_of_all_accounts(mbps, count):
-    found = by_id(telegram("telegram_download", 5, mbps))
+    found = by_id(telegram("telegram_download", mbps, accounts=30, connected=30))
     assert found["viewers"]["result"] == count
     assert "upload line" in found["viewers"]["reason"]
 
@@ -129,8 +134,9 @@ def test_a_start_needs_telegram_and_the_way_to_the_browser():
     ("mbps", "text"), [(9000, "1 s"), (143, "1 min"), (2.4, "1 h"), (1, "2.4 h")]
 )
 def test_the_reason_has_short_times(mbps, text):
-    found = by_id(measured("browser_upload", mbps), telegram("telegram_upload", 9000))
-    assert found["upload"]["reason"] == f"{text} to the server, 2 s to Telegram"
+    stage = telegram("telegram_upload", 9000, accounts=99, connected=99)
+    found = by_id(measured("browser_upload", mbps), stage)
+    assert found["upload"]["reason"].startswith(f"{text} to the server, 6 s to ")
 
 
 def test_an_answer_without_its_readings_is_left_out():

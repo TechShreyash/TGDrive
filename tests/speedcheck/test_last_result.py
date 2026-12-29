@@ -51,6 +51,21 @@ def test_small_checks_do_not_replace_the_values_of_a_full_one(tmp_path):
     assert found.values == {"full": {"disk_write": 200}, "small": {"disk_write": 90}}
 
 
+def test_telegram_speeds_of_the_older_short_test_are_not_compared(tmp_path):
+    save(
+        tmp_path,
+        report_of(measured("disk_write", 9), measured("telegram_upload", 9)),
+        None,
+    )
+    path = tmp_path / LAST_FILE
+    older = json.loads(path.read_text())
+    del older["telegram"]
+    path.write_text(json.dumps(older))
+    found = load(tmp_path)
+    assert found is not None and len(found.report["stages"]) == 2
+    assert found.values == {"full": {"disk_write": 9}}
+
+
 def test_a_part_that_was_left_out_and_a_busy_check_keep_the_older_values(tmp_path):
     both = report_of(measured("disk_write", 200), measured("telegram_upload", 90))
     save(tmp_path, both, None)

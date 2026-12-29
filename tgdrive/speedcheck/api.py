@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from tgdrive import __version__
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.speedcheck.local_access import is_direct, is_loopback, token_matches
+from tgdrive.speedcheck.sizes import limits
 from tgdrive.speedcheck.visitor_traffic import VisitorTraffic
 from tgdrive.web.demo_access import is_demo_restricted
 from tgdrive.web.routing import add_router
@@ -36,6 +37,7 @@ IDLE: dict[str, Any] = {
     "detail": "",
     "steps_done": 0,
     "steps": 0,
+    "progress": None,
     "elapsed_seconds": None,
     "report": None,
     "report_age_seconds": None,
@@ -133,7 +135,14 @@ async def _start(
 
 
 async def _with_last(app: FastAPI, state: dict[str, Any]) -> dict[str, Any]:
-    """After a restart or a check that did not finish: the saved result."""
+    """Add the limits of a check, and the saved result if there is no newer one.
+
+    There is none after a restart or a check that did not finish.
+    """
+    pool = getattr(getattr(app.state, "runtime", None), "pool", None)
+    accounts = getattr(pool, "account_count", 0)
+    demo = bool(getattr(getattr(app.state, "settings", None), "demo_mode", False))
+    state = state | {"limits": limits(accounts, demo=demo)}
     if state["report"] is not None or state["phase"] == "running":
         return state
     from tgdrive.speedcheck import last_result

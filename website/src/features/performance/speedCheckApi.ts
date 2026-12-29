@@ -3,12 +3,6 @@ import { request, sessionExpiryHandler, type Fetcher } from "../../shared/api";
 export type SpeedVerdict = "good" | "slow" | "problem" | "skipped";
 
 /** What one account, or several together, reached. */
-export interface AccountSpeed {
-    label: string;
-    value: number;
-    result: string;
-}
-
 /** What a reading means for the owner, and the readings it follows from. */
 export interface SpeedAnswer {
     id: string;
@@ -28,9 +22,14 @@ export interface SpeedStage {
     detail: string;
     advice: string;
     link: string;
-    /** Telegram only: one account, then several together. */
-    speeds?: AccountSpeed[];
-    accounts?: { label: string; result: string; problem?: string }[];
+    /** Telegram only: what each account reached alone. */
+    accounts?: {
+        label: string;
+        result: string;
+        problem?: string;
+        /** Set when the account was much slower than the others. */
+        note?: string;
+    }[];
     /** The last comparable check, when this part changed clearly. */
     previous?: { result: string; better: boolean };
 }
@@ -44,12 +43,25 @@ export interface SpeedReport {
     notes: string[];
 }
 
+export interface SpeedCheckLimits {
+    /** How long each Telegram account is tested. */
+    seconds: number;
+    /** The most data that the whole check moves each way, such as "1.6 GB". */
+    most: string;
+    /** How long the check takes, such as "about a minute". */
+    takes: string;
+}
+
 export interface SpeedCheckState {
     phase: "idle" | "running" | "finished" | "failed" | "cancelled";
     step: string;
     detail: string;
     steps_done: number;
     steps: number;
+    /** How much of the expected time is over, from 0 to 1. */
+    progress?: number | null;
+    /** What the next check may use on this drive, in words. */
+    limits?: { normal: SpeedCheckLimits };
     report: SpeedReport | null;
     /** How long ago the server finished measuring the report. */
     report_age_seconds?: number | null;
