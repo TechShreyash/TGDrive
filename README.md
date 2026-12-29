@@ -29,7 +29,7 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 
 ## Features
 
-<p align="center"><a href="docs/speed.md"><img src="docs/assets/readme/speed.webp" alt="Fast, also with many people at once. 502 Mbps download from Telegram, 469 Mbps upload to Telegram, 5.2 Gbps from the server's cache, 300 people watch the same HD video at the same time, 24 ms for a click while 100 people use the drive, 1 million files in one drive. Measured with 4 CPU cores, 8 GB of memory and 11 bots." width="100%"></a></p>
+<p align="center"><a href="docs/speed.md"><img src="docs/assets/readme/speed.webp" alt="Fast, also with many people at once. 502 Mbps from Telegram to you. 469 Mbps from your server to Telegram, with several bots. 5.2 Gbps from the server's cache, if your line can carry it. 300 people can stream one cached video, with a line of 3 Gbps. 24 ms or less for 95 % of clicks while 100 people browse. 1 million files listed in a test drive. Measured with 4 CPU cores, 8 GB of memory and 11 bots; the people were simulated on the same server." width="100%"></a></p>
 
 <p align="center">
   <a href="docs/faq.md#are-there-storage-or-upload-limits"><img src="docs/assets/readme/card-storage.webp" alt="No storage limit: TGDrive sets none. A large file is split for Telegram and comes back as one" width="410"></a>
