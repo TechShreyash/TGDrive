@@ -55,7 +55,7 @@ def test_the_command_writes_the_tables_between_the_markers(tmp_path):
     assert page.read_text() == before
 
 
-def test_repeated_runs_show_the_median_and_every_error(tmp_path):
+def test_repeated_runs_show_the_average_and_every_error(tmp_path):
     runs = [
         save(
             tmp_path,
@@ -71,7 +71,7 @@ def test_repeated_runs_show_the_median_and_every_error(tmp_path):
         for line in report.tables(report.load(runs)).splitlines()
         if line.startswith("| small server | 25 people")
     ]
-    assert row.startswith("| small server | 25 people | 3 | 400 | 12 | 20 | - |")
+    assert row.startswith("| small server | 25 people | 3 | 400 | 12 | 40 | - |")
     assert "2 x HTTP 503" in row
 
 

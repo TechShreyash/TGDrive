@@ -7,7 +7,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
-from statistics import median_low
+from statistics import mean
 from typing import Any
 
 FORMAT = "tgdrive-benchmark/1"
@@ -33,7 +33,7 @@ SERVER = [
 ]
 FILES = [("Lost", "lost"), ("Twice", "twice"), ("Wrong checksums", "wrong_checksums")]
 TELEGRAM = ("Telegram waits", "telegram_waits")
-#: What went wrong in any of the repeated runs, never only in the median one.
+#: What went wrong in any of the repeated runs, never an average.
 BROKEN = ("Broken", "broken_downloads")
 ADDED = {
     *("errors", "lost", "twice", "wrong_checksums", "broken_downloads"),
@@ -144,22 +144,30 @@ def load(paths: Iterable[Path]) -> list[Result]:
     return runs
 
 
+def _average(values: Iterable[float]) -> float:
+    known = list(values)
+    if len(set(known)) == 1:
+        return known[0]
+    whole = all(isinstance(value, int) for value in known)
+    return round(mean(known)) if whole else round(mean(known), 1)
+
+
 def _together(values: list[Any], key: str) -> Any:
-    """One value for repeated runs: the median, but every problem counts."""
+    """One value for repeated runs: the average, but every problem counts."""
     known = [value for value in values if value is not None]
     if not known:
         return None
     if isinstance(known[0], dict):
         return dict(sum((Counter(value) for value in known), Counter()))
     if isinstance(known[0], list):
-        return [median_low(step) for step in zip(*known, strict=False)]
+        return [_average(step) for step in zip(*known, strict=False)]
     if isinstance(known[0], str):
         return next((value for value in known if value != "equal"), known[0])
-    return sum(known) if key in ADDED else median_low(known)
+    return sum(known) if key in ADDED else _average(known)
 
 
-def medians(runs: list[Result]) -> list[Result]:
-    """Runs with the same label become one, with the median of each number."""
+def averages(runs: list[Result]) -> list[Result]:
+    """Runs with the same label become one, with the average of each number."""
     groups: dict[str, list[Result]] = {}
     for run in runs:
         groups.setdefault(run["label"], []).append(run)
@@ -221,7 +229,7 @@ def tables(runs: list[Result]) -> str:
     """One table about the runs, then one for each scenario that was measured."""
     if not runs:
         return "**No official run is published yet.**"
-    runs = medians(runs)
+    runs = averages(runs)
     lines = table(
         [
             "Run",

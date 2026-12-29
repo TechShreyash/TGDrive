@@ -10,11 +10,11 @@ its release (revision `7e88039b`, December 2026).
 
 | What | Measured |
 | --- | --- |
-| 100 people click around in a small drive. 95 % of the answers come within | 24 ms |
+| 100 people click around in a small drive. 95 % of the answers come within | 28 ms |
 | People who watch the same popular video at 6 Mbps, almost without a stop | 300 |
-| From Telegram, one file of 1 GiB | 502 Mbps |
-| From the server to Telegram, one file of 1 GiB | 469 Mbps |
-| Jump to a part of a video that is still in Telegram | 118 ms |
+| From Telegram, one file of 1 GiB | 495 Mbps |
+| From the server to Telegram, one file of 1 GiB | 472 Mbps |
+| Jump to a part of a video that is still in Telegram | 119 ms |
 | Open a folder with 200,000 of the 1,000,000 items in a drive | 160 ms |
 
 <!-- headline:end -->
@@ -45,11 +45,11 @@ Three things that surprise most people:
 
 | I want… | Do this | Measured |
 | --- | --- | --- |
-| One large file to go up faster | [Four bots](#more-bots) instead of one | 134 → 427 Mbps (3.2 times) |
-| Files to come down faster the first time | [Four bots](#more-bots) instead of one | 144 → 494 Mbps (3.4 times) |
+| One large file to go up faster | [Four bots](#more-bots) instead of one | 135 → 425 Mbps (3.2 times) |
+| Files to come down faster the first time | [Four bots](#more-bots) instead of one | 144 → 461 Mbps (3.2 times) |
 | Many small files to go up faster | [Eight bots](#more-bots) instead of one | 19 → 125 files a minute (6.6 times) |
-| Clicks that react faster | [MongoDB on the same server](#a-close-database) instead of 40 ms away | 110 → 9.6 ms (11.5 times) |
-| A video that jumps at once | [Preload it](#the-cache) into the cache | 118 → 2.3 ms (52 times) |
+| Clicks that react faster | [MongoDB on the same server](#a-close-database) instead of 40 ms away | 105 → 10.7 ms (9.8 times) |
+| A video that jumps at once | [Preload it](#the-cache) into the cache | 119 → 2.4 ms (50 times) |
 | More viewers of one popular video | [Two CPU cores](#a-better-server) instead of one | 120 → 200 viewers (1.7 times) |
 | More viewers of videos that nobody opened before | [Four bots](#more-bots) instead of one | 10 → 40 viewers (4 times) |
 | Quick clicks while others download | [Limit the transfers](#the-servers-connection) to 80 % of the line | 906 → 75 ms (12.1 times) |
@@ -65,17 +65,17 @@ Not sure what slows down your drive? The
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/server-dark.svg">
-  <img src="benchmarks/charts/server-light.svg" width="600" alt="Viewers of one popular video (6 Mbps each, at most 1 stop for 100 people, more is better). 1 CPU, 512 MB: 120; 1 CPU, 1 GB: 120; 2 CPU, 4 GB: 200; 4 CPU, 8 GB: 300; 8 CPU, 12 GB: 300; 12 CPU, 16 GB: 300. Downloading a cached file of 1 GiB (Mbps, more is better). 1 CPU, 512 MB: 590; 1 CPU, 1 GB: 979; 2 CPU, 4 GB: 1,329; 4 CPU, 8 GB: 5,243; 8 CPU, 12 GB: 5,203; 12 CPU, 16 GB: 5,089. Pages for 600 people who browse at once (pages each second, more is better). 1 CPU, 512 MB: 470; 1 CPU, 1 GB: 461; 2 CPU, 4 GB: 371; 4 CPU, 8 GB: 419; 8 CPU, 12 GB: 432; 12 CPU, 16 GB: 440.">
+  <img src="benchmarks/charts/server-light.svg" width="600" alt="Viewers of one popular video (6 Mbps each, at most 1 stop for 100 people, more is better). 1 CPU, 512 MB: 120; 1 CPU, 1 GB: 120; 2 CPU, 4 GB: 200; 4 CPU, 8 GB: 300; 8 CPU, 12 GB: 300; 12 CPU, 16 GB: 300. Downloading a cached file of 1 GiB (Mbps, more is better). 1 CPU, 512 MB: 585; 1 CPU, 1 GB: 1,006; 2 CPU, 4 GB: 1,537; 4 CPU, 8 GB: 5,223; 8 CPU, 12 GB: 5,229; 12 CPU, 16 GB: 5,109. Pages for 600 people who browse at once (pages each second, more is better). 1 CPU, 512 MB: 457; 1 CPU, 1 GB: 476; 2 CPU, 4 GB: 432; 4 CPU, 8 GB: 420; 8 CPU, 12 GB: 421; 12 CPU, 16 GB: 425.">
 </picture>
 
 | TGDrive may use | Viewers, cached video | Cached download Mbps | Download from Telegram Mbps | Upload to Telegram Mbps | 100 people browse ms | Most pages each second |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 CPU, 512 MB | 120 | 590 | 352 | 432 | 31 | 470 |
-| 1 CPU, 1 GB | 120 | 979 | 393 | 427 | 26 | 461 |
-| 2 CPU, 4 GB | 200 | 1,329 | 359 | 434 | 31 | 371 |
-| 4 CPU, 8 GB | 300 | 5,243 | 502 | 469 | 24 | 419 |
-| 8 CPU, 12 GB | 300 | 5,203 | 423 | 427 | 17.6 | 432 |
-| 12 CPU, 16 GB | 300 | 5,089 | 490 | 434 | 19.8 | 440 |
+| 1 CPU, 512 MB | 120 | 585 | 368 | 438 | 34 | 457 |
+| 1 CPU, 1 GB | 120 | 1,006 | 394 | 434 | 27 | 476 |
+| 2 CPU, 4 GB | 200 | 1,537 | 306 | 447 | 27 | 432 |
+| 4 CPU, 8 GB | 300 | 5,223 | 495 | 472 | 28 | 420 |
+| 8 CPU, 12 GB | 300 | 5,229 | 427 | 438 | 23 | 421 |
+| 12 CPU, 16 GB | 300 | 5,109 | 477 | 436 | 24 | 425 |
 
 <!-- server:end -->
 
@@ -88,8 +88,11 @@ The big step at 8 GB comes from memory: from there on, TGDrive's memory cache ho
 file. Below that, the file comes from the disk.
 
 **Where it stops:** at 4 CPU. TGDrive is one program, and one core does most of the work for web
-pages. That core was full at 370 to 470 pages a second on every size. The differences between the
-sizes there are chance: they changed as much from one run to the next.
+pages. That core was full at 420 to 480 pages a second on every size.
+
+**A larger server is never slower.** In the columns about Telegram, clicks and pages, some larger sizes
+have a worse number than a smaller one. That is chance: one size differed as much from one run to the
+next. With 8 CPU, the three downloads from Telegram ran at 479, 423 and 380 Mbps.
 
 **What to do:** for one person or a family, the smallest server is enough. Take 4 CPU and 8 GB for
 hundreds of viewers. These sizes are for TGDrive alone: MongoDB had its own 2 GB.
@@ -100,16 +103,16 @@ hundreds of viewers. These sizes are for TGDrive alone: MongoDB had its own 2 GB
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/bots-dark.svg">
-  <img src="benchmarks/charts/bots-light.svg" width="600" alt="One file of 1 GiB (Mbps, more is better). 1 bot: Upload to Telegram 134, Download from Telegram 144; 2 bots: Upload to Telegram 247, Download from Telegram 265; 4 bots: Upload to Telegram 427, Download from Telegram 494; 8 bots: Upload to Telegram 434, Download from Telegram 503; 11 bots: Upload to Telegram 469, Download from Telegram 502. 8 files of 128 MiB at once (Mbps for all together, more is better). 1 bot: Upload to Telegram 131, Download from Telegram 139; 2 bots: Upload to Telegram 211, Download from Telegram 280; 4 bots: Upload to Telegram 292, Download from Telegram 366; 8 bots: Upload to Telegram 246, Download from Telegram 329; 11 bots: Upload to Telegram 350, Download from Telegram 340.">
+  <img src="benchmarks/charts/bots-light.svg" width="600" alt="One file of 1 GiB (Mbps, more is better). 1 bot: Upload to Telegram 135, Download from Telegram 144; 2 bots: Upload to Telegram 248, Download from Telegram 268; 4 bots: Upload to Telegram 425, Download from Telegram 461; 8 bots: Upload to Telegram 441, Download from Telegram 480; 11 bots: Upload to Telegram 472, Download from Telegram 495. 8 files of 128 MiB at once (Mbps for all together, more is better). 1 bot: Upload to Telegram 131, Download from Telegram 139; 2 bots: Upload to Telegram 216, Download from Telegram 283; 4 bots: Upload to Telegram 300, Download from Telegram 372; 8 bots: Upload to Telegram 245, Download from Telegram 328; 11 bots: Upload to Telegram 321, Download from Telegram 346.">
 </picture>
 
 | Bots | 1 GiB up Mbps | 1 GiB down Mbps | 8 files up Mbps | 8 files down Mbps | Viewers, nothing cached | Jump in a video ms | Small files each minute |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 bot | 134 | 144 | 131 | 139 | 10 | 127 | 19 |
-| 2 bots | 247 | 265 | 211 | 280 | 20 | 115 | 37 |
-| 4 bots | 427 | 494 | 292 | 366 | 40 | 112 | 61 |
-| 8 bots | 434 | 503 | 246 | 329 | 40 | 115 | 125 |
-| 11 bots | 469 | 502 | 350 | 340 | 40 | 118 | 124 |
+| 1 bot | 135 | 144 | 131 | 139 | 10 | 127 | 19 |
+| 2 bots | 248 | 268 | 216 | 283 | 20 | 118 | 37 |
+| 4 bots | 425 | 461 | 300 | 372 | 40 | 112 | 61 |
+| 8 bots | 441 | 480 | 245 | 328 | 40 | 115 | 125 |
+| 11 bots | 472 | 495 | 321 | 346 | 40 | 119 | 124 |
 
 <!-- bots:end -->
 
@@ -136,14 +139,14 @@ if you upload thousands of small files.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/transfers-dark.svg">
-  <img src="benchmarks/charts/transfers-light.svg" width="600" alt="8 files of 128 MiB at once, 11 bots (Mbps to Telegram for all together, more is better). 4 (automatic): 350; 8: 211; 16: 215.">
+  <img src="benchmarks/charts/transfers-light.svg" width="600" alt="8 files of 128 MiB at once, 11 bots (Mbps to Telegram for all together, more is better). 4 (automatic): 321; 8: 212; 16: 218.">
 </picture>
 
 | Concurrent transfers | 8 files up Mbps | Small files each minute |
 | --- | --- | --- |
-| 4 (automatic) | 350 | 124 |
-| 8 | 211 | 142 |
-| 16 | 215 | 142 |
+| 4 (automatic) | 321 | 124 |
+| 8 | 212 | 142 |
+| 16 | 218 | 142 |
 
 <!-- transfers:end -->
 
@@ -156,15 +159,15 @@ little faster. Leave the setting on automatic.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/database-dark.svg">
-  <img src="benchmarks/charts/database-light.svg" width="600" alt="Open a folder (ms, 95 % are at least this fast, less is better). Same server: First time 9.6, Opened before 1.9; 10 ms away: First time 37, Opened before 2.3; 40 ms away: First time 110, Opened before 2; 100 ms away: First time 258, Opened before 2.5. Rename a folder (ms, 95 % are at least this fast, less is better). Same server: 11.1; 10 ms away: 67; 40 ms away: 218; 100 ms away: 518.">
+  <img src="benchmarks/charts/database-light.svg" width="600" alt="Open a folder (ms, 95 % are at least this fast, less is better). Same server: First time 10.7, Opened before 2; 10 ms away: First time 37, Opened before 2.4; 40 ms away: First time 105, Opened before 2; 100 ms away: First time 260, Opened before 2.5. Rename a folder (ms, 95 % are at least this fast, less is better). Same server: 11.3; 10 ms away: 67; 40 ms away: 218; 100 ms away: 518.">
 </picture>
 
 | MongoDB | Open a folder, first time ms | Open it again ms | Search ms | Rename ms | To the Trash ms | 100 people browse ms |
 | --- | --- | --- | --- | --- | --- | --- |
-| Same server | 9.6 | 1.9 | 5.5 | 11.1 | 12.9 | 26 |
-| 10 ms away | 37 | 2.3 | 21 | 67 | 78 | 34 |
-| 40 ms away | 110 | 2 | 62 | 218 | 260 | 54 |
-| 100 ms away | 258 | 2.5 | 144 | 518 | 620 | 125 |
+| Same server | 10.7 | 2 | 5.8 | 11.3 | 12.6 | 27 |
+| 10 ms away | 37 | 2.4 | 21 | 67 | 79 | 32 |
+| 40 ms away | 105 | 2 | 57 | 218 | 260 | 54 |
+| 100 ms away | 260 | 2.5 | 144 | 518 | 620 | 124 |
 
 <!-- database:end -->
 
@@ -184,18 +187,18 @@ Atlas region nearest to it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/cache-dark.svg">
-  <img src="benchmarks/charts/cache-light.svg" width="600" alt="Download a file of 1 GiB (Mbps, more is better). From Telegram: 502; From the cache: 5,243. Jump to another place in a video (ms until the first byte, half are at least this fast). From Telegram: 118; From the cache: 2.3.">
+  <img src="benchmarks/charts/cache-light.svg" width="600" alt="Download a file of 1 GiB (Mbps, more is better). From Telegram: 495; From the cache: 5,223. Jump to another place in a video (ms until the first byte, half are at least this fast). From Telegram: 119; From the cache: 2.4.">
 </picture>
 
 | The file comes | Download Mbps | Jump ms | Viewers at 6 Mbps |
 | --- | --- | --- | --- |
-| From Telegram | 502 | 118 | 40 |
-| From the cache | 5,243 | 2.3 | 300 |
+| From Telegram | 495 | 119 | 40 |
+| From the cache | 5,223 | 2.4 | 300 |
 
 <!-- cache:end -->
 
 TGDrive keeps files that somebody opened on the server. The first viewer waits for Telegram, the next
-ones do not. A speed of 5,243 Mbps is what the server can do inside itself: your connection will be
+ones do not. A speed of 5,223 Mbps is what the server can do inside itself: your connection will be
 the limit long before.
 
 **What to do:** [preload](guides/transfers.md#preload-a-file-for-smoother-playback-and-downloads) a
@@ -233,14 +236,14 @@ a single download runs at 70 instead of 95 Mbps. A line of 500 Mbps did not need
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="benchmarks/charts/drive-dark.svg">
-  <img src="benchmarks/charts/drive-light.svg" width="600" alt="Open the largest folder, first time (ms, 95 % are at least this fast, less is better). 1,000 items: 15.4; 100,000 items: 35; 1,000,000 items: 160. Search for a common word (ms, 95 % are at least this fast, less is better). 1,000 items: 10.9; 100,000 items: 103; 1,000,000 items: 165. 100 people browse at once (ms, 95 % are at least this fast, less is better). 1,000 items: 10.2; 100,000 items: 336; 1,000,000 items: 1,106.">
+  <img src="benchmarks/charts/drive-light.svg" width="600" alt="Open the largest folder, first time (ms, 95 % are at least this fast, less is better). 1,000 items: 15.1; 100,000 items: 36; 1,000,000 items: 160. Search for a common word (ms, 95 % are at least this fast, less is better). 1,000 items: 11; 100,000 items: 103; 1,000,000 items: 166. 100 people browse at once (ms, 95 % are at least this fast, less is better). 1,000 items: 10.7; 100,000 items: 335; 1,000,000 items: 1,046.">
 </picture>
 
 | Drive | Open the largest folder, first time ms | Open it again ms | Search, common word ms | Search, no match ms | Rename ms | 100 people browse ms | Memory of TGDrive MiB |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1,000 items | 15.4 | 2.5 | 10.9 | 3.8 | 15.6 | 10.2 | 115 |
-| 100,000 items | 35 | 2.9 | 103 | 4.6 | 14 | 336 | 156 |
-| 1,000,000 items | 160 | 2.5 | 165 | 4.2 | 15.4 | 1,106 | 429 |
+| 1,000 items | 15.1 | 2.6 | 11 | 3.6 | 15.3 | 10.7 | 114 |
+| 100,000 items | 36 | 2.9 | 103 | 4.7 | 13.8 | 335 | 142 |
+| 1,000,000 items | 160 | 2.5 | 166 | 4.7 | 15.7 | 1,046 | 330 |
 
 <!-- drive:end -->
 
@@ -258,12 +261,12 @@ items.
 
 ## What does not help
 
-- **More CPU for uploads and downloads from Telegram.** One core sent 432 Mbps, twelve sent 434.
+- **More CPU for uploads and downloads from Telegram.** One core sent 438 Mbps, twelve sent 436.
 - **More than four bots for one large file,** or for people who watch videos from Telegram.
 - **More concurrent transfers for large files.** It made them [slower](#many-files-at-once).
 - **More bots for files that are cached.** Telegram has nothing to do there.
 - **A stronger server for 1,000 people who all browse at the same moment.** The slowest 5 % of their
-  clicks took about 15 seconds on every size. With 100 people it was 31 ms or less.
+  clicks took about 15 seconds on every size. With 100 people it was 34 ms or less.
 - **More bots against a slow first byte.** With 8 or 11 bots, the first download of a large file sometimes
   started after almost 3 seconds instead of half a second. We do not know why yet.
 
@@ -303,7 +306,7 @@ Only v2.3 divides a large file between several bots.
   part about [the server's connection](#the-servers-connection) includes a slow line.
 - **MongoDB and the test program had four cores for themselves,** except with 12 CPU, where all shared.
 - **All tables except [A larger drive](#a-larger-drive)** come from a small drive with about 100 items.
-- **Small differences mean nothing.** Most numbers are the middle of three runs, and Telegram's speed
+- **Small differences mean nothing.** Most numbers are the average of three runs, and Telegram's speed
   changes from hour to hour. [How each run was made](benchmarks/README.md#how-the-published-runs-were-made)
 - **Nothing got lost.** The server was stopped twice while 100 uploads were running: each file arrived
   exactly once.

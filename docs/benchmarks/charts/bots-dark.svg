@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 734" width="520" height="734" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
 <title>One file of 1 GiB and 8 files of 128 MiB at once</title>
-<desc>One file of 1 GiB (Mbps, more is better). 1 bot: Upload to Telegram 134, Download from Telegram 144; 2 bots: Upload to Telegram 247, Download from Telegram 265; 4 bots: Upload to Telegram 427, Download from Telegram 494; 8 bots: Upload to Telegram 434, Download from Telegram 503; 11 bots: Upload to Telegram 469, Download from Telegram 502. 8 files of 128 MiB at once (Mbps for all together, more is better). 1 bot: Upload to Telegram 131, Download from Telegram 139; 2 bots: Upload to Telegram 211, Download from Telegram 280; 4 bots: Upload to Telegram 292, Download from Telegram 366; 8 bots: Upload to Telegram 246, Download from Telegram 329; 11 bots: Upload to Telegram 350, Download from Telegram 340.</desc>
+<desc>One file of 1 GiB (Mbps, more is better). 1 bot: Upload to Telegram 135, Download from Telegram 144; 2 bots: Upload to Telegram 248, Download from Telegram 268; 4 bots: Upload to Telegram 425, Download from Telegram 461; 8 bots: Upload to Telegram 441, Download from Telegram 480; 11 bots: Upload to Telegram 472, Download from Telegram 495. 8 files of 128 MiB at once (Mbps for all together, more is better). 1 bot: Upload to Telegram 131, Download from Telegram 139; 2 bots: Upload to Telegram 216, Download from Telegram 283; 4 bots: Upload to Telegram 300, Download from Telegram 372; 8 bots: Upload to Telegram 245, Download from Telegram 328; 11 bots: Upload to Telegram 321, Download from Telegram 346.</desc>
 <rect x="0.5" y="0.5" width="519" height="733" rx="10" fill="#11161e" stroke="#354151"/>
 <text x="16.0" y="31.0" fill="#edf2fa" font-size="15" font-weight="600">One file of 1 GiB</text>
 <text x="16.0" y="50.0" fill="#acb8c9" font-size="13">Mbps, more is better</text>
@@ -10,35 +10,35 @@
 <text x="205.7" y="74.0" fill="#edf2fa" font-size="13">Download from Telegram</text>
 <path d="M86.9 89.0V339.0" stroke="#2c3543"/>
 <text x="86.9" y="356.0" fill="#acb8c9" font-size="13" text-anchor="middle">0</text>
-<path d="M238.5 89.0V339.0" stroke="#2c3543"/>
-<text x="238.5" y="356.0" fill="#acb8c9" font-size="13" text-anchor="middle">200</text>
-<path d="M390.0 89.0V339.0" stroke="#2c3543"/>
-<text x="390.0" y="356.0" fill="#acb8c9" font-size="13" text-anchor="middle">400</text>
+<path d="M240.9 89.0V339.0" stroke="#2c3543"/>
+<text x="240.9" y="356.0" fill="#acb8c9" font-size="13" text-anchor="middle">200</text>
+<path d="M394.8 89.0V339.0" stroke="#2c3543"/>
+<text x="394.8" y="356.0" fill="#acb8c9" font-size="13" text-anchor="middle">400</text>
 <text x="16.0" y="119.0" fill="#edf2fa" font-size="15">1 bot</text>
-<path fill="#5b9bff" d="M86.9 95h97.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-97.7z"/>
-<text x="194.6" y="109.0" fill="#edf2fa" font-size="15" font-weight="600">134</text>
-<path fill="#c96f35" d="M86.9 115h104.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-104.8z"/>
-<text x="201.7" y="129.0" fill="#edf2fa" font-size="15" font-weight="600">144</text>
+<path fill="#5b9bff" d="M86.9 95h99.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-99.7z"/>
+<text x="196.6" y="109.0" fill="#edf2fa" font-size="15" font-weight="600">135</text>
+<path fill="#c96f35" d="M86.9 115h106.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-106.6z"/>
+<text x="203.5" y="129.0" fill="#edf2fa" font-size="15" font-weight="600">144</text>
 <text x="16.0" y="169.0" fill="#edf2fa" font-size="15">2 bots</text>
-<path fill="#5b9bff" d="M86.9 145h183.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-183.0z"/>
-<text x="279.9" y="159.0" fill="#edf2fa" font-size="15" font-weight="600">247</text>
-<path fill="#c96f35" d="M86.9 165h196.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-196.5z"/>
-<text x="293.4" y="179.0" fill="#edf2fa" font-size="15" font-weight="600">265</text>
+<path fill="#5b9bff" d="M86.9 145h186.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-186.6z"/>
+<text x="283.5" y="159.0" fill="#edf2fa" font-size="15" font-weight="600">248</text>
+<path fill="#c96f35" d="M86.9 165h202.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-202.3z"/>
+<text x="299.2" y="179.0" fill="#edf2fa" font-size="15" font-weight="600">268</text>
 <text x="16.0" y="219.0" fill="#edf2fa" font-size="15">4 bots</text>
-<path fill="#5b9bff" d="M86.9 195h319.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-319.8z"/>
-<text x="416.7" y="209.0" fill="#edf2fa" font-size="15" font-weight="600">427</text>
-<path fill="#c96f35" d="M86.9 215h370.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-370.6z"/>
-<text x="467.5" y="229.0" fill="#edf2fa" font-size="15" font-weight="600">494</text>
+<path fill="#5b9bff" d="M86.9 195h323.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-323.4z"/>
+<text x="420.3" y="209.0" fill="#edf2fa" font-size="15" font-weight="600">425</text>
+<path fill="#c96f35" d="M86.9 215h350.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-350.7z"/>
+<text x="447.6" y="229.0" fill="#edf2fa" font-size="15" font-weight="600">461</text>
 <text x="16.0" y="269.0" fill="#edf2fa" font-size="15">8 bots</text>
-<path fill="#5b9bff" d="M86.9 245h324.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-324.7z"/>
-<text x="421.6" y="259.0" fill="#edf2fa" font-size="15" font-weight="600">434</text>
-<path fill="#c96f35" d="M86.9 265h377.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-377.0z"/>
-<text x="473.9" y="279.0" fill="#edf2fa" font-size="15" font-weight="600">503</text>
+<path fill="#5b9bff" d="M86.9 245h335.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-335.1z"/>
+<text x="432.0" y="259.0" fill="#edf2fa" font-size="15" font-weight="600">441</text>
+<path fill="#c96f35" d="M86.9 265h365.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-365.2z"/>
+<text x="462.1" y="279.0" fill="#edf2fa" font-size="15" font-weight="600">480</text>
 <text x="16.0" y="319.0" fill="#edf2fa" font-size="15">11 bots</text>
-<path fill="#5b9bff" d="M86.9 295h351.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-351.7z"/>
-<text x="448.6" y="309.0" fill="#edf2fa" font-size="15" font-weight="600">469</text>
-<path fill="#c96f35" d="M86.9 315h376.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-376.1z"/>
-<text x="473.0" y="329.0" fill="#edf2fa" font-size="15" font-weight="600">502</text>
+<path fill="#5b9bff" d="M86.9 295h359.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-359.4z"/>
+<text x="456.3" y="309.0" fill="#edf2fa" font-size="15" font-weight="600">472</text>
+<path fill="#c96f35" d="M86.9 315h377.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-377.0z"/>
+<text x="473.9" y="329.0" fill="#edf2fa" font-size="15" font-weight="600">495</text>
 <text x="16.0" y="393.0" fill="#edf2fa" font-size="15" font-weight="600">8 files of 128 MiB at once</text>
 <text x="16.0" y="412.0" fill="#acb8c9" font-size="13">Mbps for all together, more is better</text>
 <rect x="16.0" y="425.0" width="12" height="12" rx="3" fill="#5b9bff"/>
@@ -47,31 +47,33 @@
 <text x="205.7" y="436.0" fill="#edf2fa" font-size="13">Download from Telegram</text>
 <path d="M86.9 451.0V701.0" stroke="#2c3543"/>
 <text x="86.9" y="718.0" fill="#acb8c9" font-size="13" text-anchor="middle">0</text>
-<path d="M294.9 451.0V701.0" stroke="#2c3543"/>
-<text x="294.9" y="718.0" fill="#acb8c9" font-size="13" text-anchor="middle">200</text>
+<path d="M291.9 451.0V701.0" stroke="#2c3543"/>
+<text x="291.9" y="718.0" fill="#acb8c9" font-size="13" text-anchor="middle">200</text>
+<path d="M496.9 451.0V701.0" stroke="#2c3543"/>
+<text x="496.9" y="718.0" fill="#acb8c9" font-size="13" text-anchor="middle">400</text>
 <text x="16.0" y="481.0" fill="#edf2fa" font-size="15">1 bot</text>
-<path fill="#5b9bff" d="M86.9 457h132.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-132.6z"/>
-<text x="229.5" y="471.0" fill="#edf2fa" font-size="15" font-weight="600">131</text>
-<path fill="#c96f35" d="M86.9 477h140.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-140.3z"/>
-<text x="237.2" y="491.0" fill="#edf2fa" font-size="15" font-weight="600">139</text>
+<path fill="#5b9bff" d="M86.9 457h130.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-130.2z"/>
+<text x="227.1" y="471.0" fill="#edf2fa" font-size="15" font-weight="600">131</text>
+<path fill="#c96f35" d="M86.9 477h138.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-138.8z"/>
+<text x="235.7" y="491.0" fill="#edf2fa" font-size="15" font-weight="600">139</text>
 <text x="16.0" y="531.0" fill="#edf2fa" font-size="15">2 bots</text>
-<path fill="#5b9bff" d="M86.9 507h215.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-215.0z"/>
-<text x="311.9" y="521.0" fill="#edf2fa" font-size="15" font-weight="600">211</text>
-<path fill="#c96f35" d="M86.9 527h287.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-287.1z"/>
-<text x="384.0" y="541.0" fill="#edf2fa" font-size="15" font-weight="600">280</text>
+<path fill="#5b9bff" d="M86.9 507h217.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-217.7z"/>
+<text x="314.6" y="521.0" fill="#edf2fa" font-size="15" font-weight="600">216</text>
+<path fill="#c96f35" d="M86.9 527h286.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-286.2z"/>
+<text x="383.1" y="541.0" fill="#edf2fa" font-size="15" font-weight="600">283</text>
 <text x="16.0" y="581.0" fill="#edf2fa" font-size="15">4 bots</text>
-<path fill="#5b9bff" d="M86.9 557h299.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-299.5z"/>
-<text x="396.4" y="571.0" fill="#edf2fa" font-size="15" font-weight="600">292</text>
+<path fill="#5b9bff" d="M86.9 557h303.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-303.2z"/>
+<text x="400.1" y="571.0" fill="#edf2fa" font-size="15" font-weight="600">300</text>
 <path fill="#c96f35" d="M86.9 577h377.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-377.0z"/>
-<text x="473.9" y="591.0" fill="#edf2fa" font-size="15" font-weight="600">366</text>
+<text x="473.9" y="591.0" fill="#edf2fa" font-size="15" font-weight="600">372</text>
 <text x="16.0" y="631.0" fill="#edf2fa" font-size="15">8 bots</text>
-<path fill="#5b9bff" d="M86.9 607h252.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-252.3z"/>
-<text x="349.2" y="621.0" fill="#edf2fa" font-size="15" font-weight="600">246</text>
-<path fill="#c96f35" d="M86.9 627h338.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-338.4z"/>
-<text x="435.3" y="641.0" fill="#edf2fa" font-size="15" font-weight="600">329</text>
+<path fill="#5b9bff" d="M86.9 607h247.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-247.2z"/>
+<text x="344.1" y="621.0" fill="#edf2fa" font-size="15" font-weight="600">245</text>
+<path fill="#c96f35" d="M86.9 627h331.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-331.7z"/>
+<text x="428.6" y="641.0" fill="#edf2fa" font-size="15" font-weight="600">328</text>
 <text x="16.0" y="681.0" fill="#edf2fa" font-size="15">11 bots</text>
-<path fill="#5b9bff" d="M86.9 657h359.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-359.4z"/>
-<text x="456.3" y="671.0" fill="#edf2fa" font-size="15" font-weight="600">350</text>
-<path fill="#c96f35" d="M86.9 677h349.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-349.3z"/>
-<text x="446.2" y="691.0" fill="#edf2fa" font-size="15" font-weight="600">340</text>
+<path fill="#5b9bff" d="M86.9 657h325.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-325.3z"/>
+<text x="422.2" y="671.0" fill="#edf2fa" font-size="15" font-weight="600">321</text>
+<path fill="#c96f35" d="M86.9 677h350.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-350.3z"/>
+<text x="447.2" y="691.0" fill="#edf2fa" font-size="15" font-weight="600">346</text>
 </svg>

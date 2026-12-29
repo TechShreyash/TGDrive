@@ -10,7 +10,7 @@ from html import escape
 from pathlib import Path
 
 from scripts.benchmark.charts import THEMES, Panel, described, draw, shown
-from scripts.benchmark.report import Result, medians
+from scripts.benchmark.report import Result, averages
 from scripts.benchmark.report import table as markdown_table
 
 FULL = "4 CPU, 8 GB"
@@ -97,11 +97,11 @@ def people(count: int) -> Metric:
 
 
 class Numbers:
-    """The medians of all runs by label."""
+    """The averages of all runs by label."""
 
     def __init__(self, runs: list[Result]) -> None:
         self._raw = runs
-        self._runs = {run["label"]: run for run in medians(runs)}
+        self._runs = {run["label"]: run for run in averages(runs)}
 
     def row(self, label: str, metric: Metric) -> Result:
         if label not in self._runs:
