@@ -53,7 +53,6 @@ h2 { font: 640 45px/1.12 Fraunces, serif; letter-spacing: -.015em; }
 #speed b { display: block; font: 680 74px/1 Fraunces, serif; letter-spacing: -.02em; white-space: nowrap; }
 #speed i { color: #9db4ff; font: 650 36px/1 Instrument, sans-serif; letter-spacing: 0; }
 #speed span { display: block; margin-top: 18px; color: #c3cee2; font-size: 30px; line-height: 1.32; text-wrap: balance; }
-#speed p { margin-top: 34px; color: #a9b7d0; font-size: 26px; }
 
 /* How it works */
 #flow { width: 1840px; height: 640px; }
@@ -71,12 +70,11 @@ h2 { font: 640 45px/1.12 Fraunces, serif; letter-spacing: -.015em; }
 
 <div data-out="hero" id="hero" class="panel"><div class="shot desk"></div><div class="shot phone"></div></div>
 
-<!-- The numbers are those of docs/speed.md. Change them together. -->
+<!-- Cautious numbers that held in every run of docs/benchmarks/results, on every server size. -->
 <div data-out="speed" id="speed" class="panel">
-  <h2>Fast, also with many people at once</h2>
-  <p class="lead">What TGDrive itself can do on a good server. Your internet connection is usually slower, and then it sets the limit.</p>
-  <section><div><b>502<i> Mbps</i></b><span>download of a file that is still in Telegram</span></div><div><b>469<i> Mbps</i></b><span>upload from your server to Telegram</span></div><div><b>5.2<i> Gbps</i></b><span>download of a preloaded file, from the server's cache</span></div><div><b>300<i> people</i></b><span>can stream one preloaded HD video, if your line allows</span></div><div><b>24<i> ms</i></b><span>or less for 95 % of clicks while 100 people browse</span></div><div><b>1 million<i> files</i></b><span>listed in a test drive. A huge folder opens in 0.2 s</span></div></section>
-  <p>Measured inside one server with 4 CPU cores, 8 GB of memory and 11 bots. The people were simulated.</p>
+  <h2>Fast, also on a small server</h2>
+  <p class="lead">Measured with real Telegram. Your internet connection and your server decide how fast it is for you.</p>
+  <section><div><b>3 times<i> faster</i></b><span>to and from Telegram with four bots than with one</span></div><div><b>25<i> seconds</i></b><span>or less for 1 GB to or from Telegram, on a fast line</span></div><div><b>Full<i> speed</i></b><span>of your internet connection for preloaded files</span></div><div><b>0.1<i> seconds</i></b><span>or less for almost every click of 100 people in a small drive</span></div><div><b>512<i> MB</i></b><span>of memory are enough, with the database somewhere else</span></div><div><b>0<i> files lost</i></b><span>when we restarted TGDrive in the middle of 200 uploads</span></div></section>
 </div>
 
 <!-- Why people choose TGDrive comes first, what every drive needs comes after. -->

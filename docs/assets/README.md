@@ -71,8 +71,8 @@ To draw them again, open the page in Chromium from this folder, take a picture o
 `page.locator('[data-out="hero"]').screenshot(path="hero.png", omit_background=True)`.
 
 Three cards are drawings and no screenshots: the split file, the encrypted names and the terminal. The
-numbers on the speed banner and the bot card are those of [How fast is TGDrive](../speed.md); change
-them together.
+numbers on the speed banner and the bot card come from the [benchmark results](../benchmarks/README.md).
+The banner shows only what held in every run. Change them together.
 
 The screenshots inside the others are the JPEGs next to it, and [new-menu](new-menu.jpg) from the gallery. They
 were taken on 28 December 2026 in Chromium with the
