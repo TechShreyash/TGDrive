@@ -18,8 +18,12 @@ from tests.support.mongo_fixtures import (
     new_store,
     register_test_backend,
 )
+from tgdrive.core.errors import NotDirectoryError
 from tgdrive.storage.mongo import for_directory
+from tgdrive.transfers.staging import StorageUnavailable
+from tgdrive.transfers.tasks import TransferCapacityError
 from tgdrive.web.app import create_app
+from tgdrive.web.transfer_api import start_problem
 
 
 def test_app_client_shares_catalog_with_runtime_and_registered_backend(app_client):
@@ -742,6 +746,74 @@ def test_upload_request_reuses_record_and_cancel_tombstone_blocks_late_body(
     )
     assert blocked.status_code == 409
     assert len(runtime.transfers.registry._records) == 1
+
+
+@pytest.mark.parametrize("start", ["upload", "url", "torrent", "links"])
+def test_a_failed_start_never_tells_where_the_database_is(
+    app_client, monkeypatch, start
+):
+    from unittest.mock import AsyncMock, Mock
+
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    client, _, runtime, _ = app_client
+    login(client)
+    request_id = f"database-lost-{start}-0001"
+    lost = AsyncMock(
+        side_effect=ServerSelectionTimeoutError(
+            "db.internal:27017: [Errno 111] Connection refused, Topology Description"
+        )
+    )
+    method = {
+        "upload": "receive_browser_upload",
+        "url": "start_remote",
+        "torrent": "start_torrent",
+        "links": "start_links",
+    }[start]
+    monkeypatch.setattr(runtime.transfers, method, lost, raising=False)
+    monkeypatch.setattr(runtime.transfers, "check_link", Mock(), raising=False)
+    link = {"url": "https://example.com/file.bin", "client_request_id": request_id}
+    if start == "upload":
+        failed = client.post(
+            "/api/upload",
+            data={"path": "/", "client_request_id": request_id},
+            files={"file": ("hello.txt", b"abc")},
+        )
+    elif start == "links":
+        failed = client.post(
+            "/api/v1/transfers/links",
+            json={"kind": "url", "path": "/", "links": [link]},
+        )
+    else:
+        if start == "torrent":
+            link["url"] = "magnet:?xt=urn:btih:" + "a" * 40
+        failed = client.post(f"/api/v1/transfers/{start}", json=link | {"path": "/"})
+    lookup = client.post(
+        "/api/getTransferByRequest", json={"client_request_id": request_id}
+    )
+
+    lost.assert_awaited_once()
+    assert failed.status_code == 503
+    assert lookup.json()["data"]["status"] == "error"
+    assert lookup.json()["data"]["error"] == failed.json()["detail"]
+    assert "27017" not in failed.text + lookup.text
+
+
+@pytest.mark.parametrize(
+    "error,shown",
+    [
+        (NotDirectoryError("Upload destination must be a folder"), None),
+        (StorageUnavailable("The server has too little free space"), None),
+        (TransferCapacityError(), None),
+        (NotDirectoryError(), "The transfer could not start. Try again."),
+        (
+            PermissionError(13, "Permission denied", "/app/cache/uploads/a.upload"),
+            "The transfer could not start. Try again.",
+        ),
+    ],
+)
+def test_a_failed_start_shows_only_messages_written_for_people(error, shown):
+    assert start_problem(error) == (shown or str(error))
 
 
 def test_request_lookup_and_cancellation_are_authenticated(

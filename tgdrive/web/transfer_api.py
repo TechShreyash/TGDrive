@@ -8,11 +8,18 @@ from typing import Any, Protocol
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import ValidationError
+from pymongo.errors import PyMongoError
 
+from tgdrive.core.errors import DriveError
+from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.storage.demo_files import check_path, check_transfer, restricted_writes
+from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
+from tgdrive.telegram.connection_errors import TelegramConnectionError
 from tgdrive.transfers.link_imports import LinkKind
-from tgdrive.transfers.remote import UnsafeRemoteURL
+from tgdrive.transfers.manager import TransferError
+from tgdrive.transfers.remote import RemoteError, UnsafeRemoteURL
+from tgdrive.transfers.staging import StorageUnavailable
 from tgdrive.transfers.tasks import (
     TransferCapacityError,
     TransferRecord,
@@ -34,6 +41,17 @@ from tgdrive.web.schemas import (
     TorrentStartRequest,
     TransferCancelRequest,
     TransferLookupRequest,
+)
+
+_WRITTEN_FOR_PEOPLE = (
+    DriveError,
+    RecoveryConflict,
+    RemoteError,
+    StorageUnavailable,
+    TelegramConnectionError,
+    TorrentError,
+    TransferCapacityError,
+    TransferError,
 )
 
 
@@ -81,6 +99,17 @@ async def check_writable(check: Callable[..., None], *args: Any) -> None:
         await asyncio.to_thread(check, *args)
 
 
+def start_problem(error: Exception) -> str:
+    """What a later lookup may say about a transfer that could not start.
+
+    Other errors can name the database server or a folder of this server.
+    """
+    if isinstance(error, (DatabaseUnavailable, PyMongoError)):
+        return "MongoDB is unavailable. Check its connection and retry."
+    shown = str(error) if isinstance(error, _WRITTEN_FOR_PEOPLE) else ""
+    return shown or "The transfer could not start. Try again."
+
+
 def _fingerprint(payload: RemoteStartRequest | TorrentStartRequest) -> tuple[str, ...]:
     """Tell a repeated request from another import that uses the same ID."""
     if isinstance(payload, TorrentStartRequest):
@@ -117,7 +146,7 @@ async def _claim_and_start(
         record = await start()
     except Exception as exc:
         if entry:
-            starts.fail(entry, str(exc) or type(exc).__name__)
+            starts.fail(entry, start_problem(exc))
         raise
     if entry and starts.bind(entry, record):
         await manager.cancel_job(record.id)
@@ -246,7 +275,7 @@ async def start_link_transfers(
             )
         except Exception as exc:
             for entry, _ in new:
-                starts.fail(entry, str(exc) or type(exc).__name__)
+                starts.fail(entry, start_problem(exc))
             raise
         # Every job gets its request ID before anything else can wait.
         cancelled = [

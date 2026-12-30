@@ -51,6 +51,7 @@ from tgdrive.web.transfer_api import (
     cancel_transfer_operation,
     check_writable,
     lookup_transfer_by_request,
+    start_problem,
     start_remote_transfer,
     start_torrent_transfer,
 )
@@ -268,7 +269,7 @@ def build_legacy_router(
             return _json_error(str(exc), 409)
         except Exception as exc:
             if entry:
-                starts.fail(entry, str(exc) or type(exc).__name__)
+                starts.fail(entry, start_problem(exc))
             raise
         if entry and entry.record is None:
             await bind_created(record)
