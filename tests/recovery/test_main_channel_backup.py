@@ -250,7 +250,8 @@ async def test_backups_of_a_large_drive_use_a_small_part_of_the_processor(
 
     monkeypatch.setattr(mongo_backup, "timed", timed)
     assert await service.snapshot_now(store)
-    started = clock.value = float(int(time.time()) + 1)
+    # Saving can take seconds on a busy machine, and the pause starts at its date.
+    started = service.last_restore_point()
     for restarted in (False, True):
         clock.value = started
         if restarted:

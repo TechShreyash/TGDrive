@@ -11,20 +11,21 @@ import pytest
 
 
 @pytest.mark.parametrize(
-    ("changed_file", "required"),
+    ("changed_file", "required", "target"),
     [
-        ("Dockerfile", True),
-        ("uv.lock", True),
-        ("website/package-lock.json", True),
-        ("website/vendor/manifest.json", True),
-        ("compose.mongodb.yaml", True),
-        ("scripts/smoke-mongodb.sh", True),
-        ("README.md", False),
-        ("tgdrive/web/app.py", False),
+        ("Dockerfile", True, "dev"),
+        ("uv.lock", True, "dev"),
+        ("website/package-lock.json", True, "dev"),
+        ("website/vendor/manifest.json", True, "dev"),
+        ("compose.mongodb.yaml", True, "dev"),
+        ("scripts/smoke-mongodb.sh", True, "dev"),
+        ("README.md", False, "dev"),
+        ("tgdrive/web/app.py", False, "dev"),
+        ("tgdrive/web/app.py", True, "main"),
     ],
 )
 def test_container_detection_compares_the_whole_pr(
-    tmp_path: Path, changed_file: str, required: bool
+    tmp_path: Path, changed_file: str, required: bool, target: str
 ) -> None:
     workflow = (
         Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
@@ -69,12 +70,65 @@ def test_container_detection_compares_the_whole_pr(
     subprocess.run(  # noqa: S603 - trusted workflow script and synthetic repository
         ["bash", "-e", "-c", script],  # noqa: S607 - standard Bash executable
         cwd=tmp_path,
-        env={**os.environ, "GITHUB_OUTPUT": str(output)},
+        env={
+            **os.environ,
+            "GITHUB_BASE_REF": target,
+            "GITHUB_OUTPUT": str(output),
+        },
         check=True,
         capture_output=True,
     )
 
     assert output.read_text(encoding="utf-8") == f"required={str(required).lower()}\n"
+
+
+def _step_script(name: str) -> str:
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    step = workflow.split(f"name: {name}\n", 1)[1]
+    return dedent(re.split(r"\n {0,12}\S", step.split("run: |\n", 1)[1], maxsplit=1)[0])
+
+
+@pytest.mark.parametrize(
+    ("needed", "result", "allowed"),
+    [
+        ("true", "success", True),
+        ("false", "skipped", True),
+        ("true", "skipped", False),  # An earlier job failed.
+        ("true", "failure", False),
+        ("true", "cancelled", False),
+        ("", "skipped", False),  # The changes were never compared.
+    ],
+)
+def test_a_missing_image_check_blocks_the_merge(
+    needed: str, result: str, allowed: bool
+) -> None:
+    script = _step_script("Require a working image when this pull request needs one")
+    done = subprocess.run(  # noqa: S603 - trusted workflow script
+        ["bash", "-e", "-c", script],  # noqa: S607 - standard Bash executable
+        env={**os.environ, "REQUIRED": needed, "RESULT": result},
+        capture_output=True,
+    )
+    assert (done.returncode == 0) is allowed
+
+
+def test_every_backend_test_file_runs_in_exactly_one_part(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    script = _step_script("Run tests with coverage and isolated MongoDB")
+    choose = script.split("mapfile", 1)[0]
+    chosen: list[str] = []
+    for part in ("1", "2", "3", "4"):
+        subprocess.run(  # noqa: S603 - trusted workflow script
+            ["bash", "-e", "-o", "pipefail", "-c", choose],  # noqa: S607
+            cwd=root,
+            env={**os.environ, "PART": part, "RUNNER_TEMP": str(tmp_path)},
+            check=True,
+        )
+        files = (tmp_path / "test-files").read_text(encoding="utf-8").splitlines()
+        assert files
+        chosen += files
+    found = (root / "tests").rglob("test_*.py")
+    assert sorted(chosen) == sorted(path.relative_to(root).as_posix() for path in found)
 
 
 @pytest.mark.parametrize(

@@ -194,9 +194,9 @@ traces.
 
 | Trigger | What runs ([CI workflow](../.github/workflows/ci.yml)) |
 | --- | --- |
-| Push to `main` | Core checks: `Quality and security`, `Frontend behavior`, `Backend tests` with MongoDB and coverage, `Native media tests` |
+| Push to `main` | Core checks: `Quality and security`, `Frontend behavior`, `Backend tests` with MongoDB in four parts and their coverage together, `Native media tests` |
 | Push to `dev`, pull request | Core checks, the fast Chromium profile, and the Chromium tests of the changed files |
-| Pull request that changes the container | Also `Container build (amd64)`: builds and starts the image, and writes to the MongoDB of `compose.mongodb.yaml` |
+| Pull request to `main`, or one that changes the container | Also `Container build (amd64)`: builds and starts the image, and writes to the MongoDB of `compose.mongodb.yaml` |
 | Tag `v…` | Core checks, full Chromium, and a build and test of GitHub's source archive |
 | **Actions → CI → Run workflow** | Core checks and the suite that you choose |
 | Every Monday | The [weekly audit](#weekly-audit) |
@@ -208,8 +208,8 @@ traces.
 | `container` | AMD64 and ARM64 images with a start check |
 | `release`, `all` | Both, and the source archive |
 
-- **GitHub blocks no merge.** Branch protection is off, so maintainers must look: a pull request to
-  `main` needs the core checks and `Chromium end-to-end`.
+- **GitHub blocks a merge into `main`** until the core checks, `Chromium end-to-end` and `Container build`
+  passed. Rules name these jobs, so rename one only together with its rule. Nothing blocks `dev`.
 - After a change in shared frontend code, choose `browser`: the focused selection can miss a page.
 - `Native media tests` run in the `system` stage of the Dockerfile, with the FFmpeg that TGDrive ships.
 - GitHub keeps screenshots and traces for 14 days.
@@ -226,8 +226,8 @@ says so.
 
 The [weekly audit](../.github/workflows/weekly-audit.yml) checks the locked packages of `dev` and of the
 latest release, and missing Debian updates in the published images. It opens an issue, or comments on
-the open one. For a Debian update, build a new image. GitHub runs scheduled workflows from `main`, so a
-change to one works only after a release.
+the open one. For a Debian update, build a new image. GitHub runs scheduled workflows from
+the default branch, which is `dev`.
 
 ### Debian updates in the image
 
@@ -262,9 +262,9 @@ The image is not pinned: each build takes the newest Node 24, Python 3.14 and uv
 than this table. `tests/core/test_release_version.py` compares the Python and Node places.
 
 **Dependabot** opens pull requests to `dev` on Mondays, at most two for each of uv, npm, Docker and
-GitHub Actions. Small updates come as one group. Two traps: GitHub reads its settings from `main`, and
-[security updates](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#target-branch)
-also go to `main`, so carry a merged fix back to `dev`.
+GitHub Actions. Small updates come as one group. GitHub reads its settings from the default branch, which is
+`dev`, and [security updates](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#target-branch)
+go there too.
 
 ## Code conventions
 
