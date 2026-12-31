@@ -62,6 +62,8 @@ source = ["tgdrive"]
 
 [tool.coverage.report]
 fail_under = 80
+# A test compiles code under this name; there is no such file.
+omit = ["*/tgdrive/example.py"]
 show_missing = true
 skip_covered = true
 
