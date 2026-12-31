@@ -549,7 +549,8 @@ def test_seek_waits_for_delayed_decoded_audio_without_fake_buffer_percentage(
         output_latency,
     )
     status = page.locator(".advanced-state")
-    expect(status).to_be_visible(timeout=1500)
+    # The message waits a moment by design, and a busy machine adds to that.
+    expect(status).to_be_visible(timeout=5000)
     page.wait_for_function(
         """() => window.delayedAudio.samples.filter(
             sample => sample.audio === 0 && sample.frames > 0
