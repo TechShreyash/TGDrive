@@ -35,6 +35,8 @@ npm ci --prefix website
 npm run build --prefix website
 ```
 
+- **`No interpreter found for Python 3.14…`** means that your uv is older than the
+  [version used here](#version-baseline-and-dependency-policy). Update it with `uv self update`.
 - Outside Docker, torrents need `aria2c`, and PDF passwords need `qpdf` and `prlimit`. Previews need
   FFmpeg and Poppler. On Ubuntu: `aria2 qpdf util-linux ffmpeg poppler-utils`.
 - In VS Code, choose the interpreter `.venv/bin/python`. Pyright reads its settings from
@@ -234,7 +236,7 @@ cached layer until you pass a new value:
 
 ```bash
 docker compose -f compose.yaml -f compose.override.yaml -f compose.source.yaml \
-  build --build-arg APT_REFRESH="$(date +%s)" app
+  build --pull --build-arg APT_REFRESH="$(date +%s)" app
 ```
 
 The image leaves out Mesa's graphics drivers (190 MB), which FFmpeg needs only to open a window.
@@ -252,11 +254,12 @@ Everything else is in the lockfiles. Always install with `--frozen` or `npm ci`.
 
 | To change | Update together |
 | --- | --- |
-| Python | `.python-version`, the image tag and digest in `Dockerfile`, the ignored `python` versions in `.github/dependabot.yml`, the table above. Then `uv lock`. Keep the range in `requires-python`: Dependabot runs a newer 3.14 |
-| Node | `.nvmrc`, the image in `Dockerfile`, `node-version` in the workflows, the table above. For Node 25, also `engines` and `@types/node` in `website/package.json`, and the limits in `dependabot.yml` |
-| uv | `Dockerfile`, `UV_VERSION` in the workflows, the table above. Dependabot does not see it |
+| Python | `.python-version`, the ignored `python` versions in `.github/dependabot.yml`, the table above. Then `uv lock`. Keep the range in `requires-python`: Dependabot runs a newer 3.14. For Python 3.15, also the range, and the image tag and library path in `Dockerfile` |
+| Node | `.nvmrc`, `node-version` in the workflows, the table above. For Node 25, also the image tag in `Dockerfile`, `engines` and `@types/node` in `website/package.json`, and the limits in `dependabot.yml` |
+| uv | `UV_VERSION` in the workflows, the table above. Dependabot does not see it |
 
-`tests/core/test_release_version.py` compares the Python and Node places.
+The image is not pinned: each build takes the newest Node 24, Python 3.14 and uv, so it can be newer
+than this table. `tests/core/test_release_version.py` compares the Python and Node places.
 
 **Dependabot** opens pull requests to `dev` on Mondays, at most two for each of uv, npm, Docker and
 GitHub Actions. Small updates come as one group. Two traps: GitHub reads its settings from `main`, and

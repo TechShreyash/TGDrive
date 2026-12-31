@@ -15,6 +15,7 @@ services:
 
     mongodb:
         image: mongo:8.0
+        # On your own computer, .env sets this to "no", so that both stay off together.
         restart: ${TGDRIVE_RESTART_POLICY:-unless-stopped}
         stop_grace_period: 60s
         mem_limit: ${MONGODB_MEMORY_LIMIT:-0}

@@ -261,9 +261,27 @@ it also gets the certificate by itself.
    take some time: if the page does not open, wait and try again.
 
 **You use Caddy already for other websites?** Add the three lines with your name to your Caddyfile instead of
-replacing it. **You use nginx already?** Send `Host`, `X-Forwarded-For` and `X-Forwarded-Proto`, and set
-`client_max_body_size 0` and `proxy_request_buffering off`. Its default limit of 1 MB refuses
-uploads.
+replacing it.
+
+**You use nginx already?** Put this into the `server` block of your name, the one with `listen 443 ssl`. Without
+it, nginx refuses uploads over 1 MB, and TGDrive refuses the sign-in:
+
+~~~nginx
+client_max_body_size 0;
+
+location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+}
+~~~
+
+`sudo nginx -t` checks the file, and `sudo systemctl reload nginx` uses it.
 
 **Your proxy runs in a container?** Put it into a private Docker network with TGDrive, send requests
 to `app:8000`, and write the proxy's IP address into `.env` as `FORWARDED_ALLOW_IPS`. A proxy on the

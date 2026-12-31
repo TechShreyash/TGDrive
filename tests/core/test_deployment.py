@@ -752,6 +752,16 @@ def test_environment_template_contains_only_required_bootstrap_values():
     }
 
 
+def test_environment_template_starts_the_same_files_as_the_guides():
+    root = Path(__file__).resolve().parents[2]
+    template = (root / ".env.example").read_text().splitlines()
+    choices = [line[1:] for line in template if line.startswith("#COMPOSE_FILE=")]
+    for choice, guide in zip(choices, ("setup.md", "setup-server.md"), strict=True):
+        assert choice in (root / "docs" / guide).read_text()
+        for name in choice.partition("=")[2].split(","):
+            assert (root / name).is_file()
+
+
 def test_secrets_saved_by_tgdrive_2_2_keep_their_session_secret(tmp_path):
     saved = tmp_path / "deployment-secrets.json"
     secret = "s" * 48

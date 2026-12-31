@@ -16,6 +16,9 @@ output/
 .env
 .env.*
 !.env.example
+mongodb_uri.txt
+compose.custom.yaml
+compose.secret.yaml
 *.session
 *.session-journal
 *.session-shm
@@ -51,3 +54,4 @@ testfiles/
 /.spec/
 /session-*.md
 /docs/request-tracker.md
+/STUDY_GUIDE.md

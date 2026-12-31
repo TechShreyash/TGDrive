@@ -91,8 +91,11 @@ def test_runtime_versions_agree_across_the_project() -> None:
         path.read_text() for path in (root / ".github/workflows").glob("*.yml")
     )
 
-    assert set(re.findall(r"^FROM python:([\d.]+)-", dockerfile, re.M)) == {python}
-    assert re.findall(r"node:([\d.]+)-", dockerfile) == [node]
+    # The image follows new patch releases of the version line used here.
+    python_line = python.rpartition(".")[0]
+    assert re.findall(r"^FROM python:([\d.]+)-", dockerfile, re.M) == [python_line]
+    assert f"/usr/local/lib/python{python_line}\n" in dockerfile
+    assert re.findall(r"node:([\d.]+)-", dockerfile) == [node.partition(".")[0]]
     assert set(re.findall(r'node-version: "([\d.]+)"', workflows)) == {node}
     assert not re.search(r"--python \d", workflows), "Jobs read .python-version"
     assert f'versions: ["> {python}"]' in (root / ".github/dependabot.yml").read_text()

@@ -9,7 +9,7 @@ database and the demo are set in `.env`.
 **On this page:** [Settings in the app](#settings-in-the-app) ·
 [Cache settings](#cache-settings) · [Transfer limits](#transfer-limits) ·
 [Cap TGDrive with Docker limits](#cap-tgdrive-with-docker-limits) · [Timezone](#timezone) ·
-[Settings in .env](#settings-in-env) ·
+[Settings in .env](#settings-in-env) · [Add your own Compose file](#add-your-own-compose-file) ·
 [Telegram bot access](#telegram-bot-access) · [Public demo mode](#public-demo-mode)
 
 | I want to… | Where |
@@ -71,13 +71,7 @@ a fixed amount, set `TGDRIVE_MEMORY_LIMIT=2g` in `.env` and repeat your `up -d` 
 that amount. Below `1g`, very large archives and pictures can fail. `MONGODB_MEMORY_LIMIT`
 does the same for the MongoDB container.
 
-To limit the processor too, add this to your own Compose file:
-
-~~~yaml
-services:
-    app:
-        cpus: 2
-~~~
+To limit the processor too, [add your own Compose file](#add-your-own-compose-file).
 
 **In a virtual machine or WSL**, TGDrive sees the virtual disk, which can show more free space
 than the real one has. Watch the real disk, or
@@ -111,9 +105,16 @@ Unknown names are ignored without a message, so check the spelling.
 
 For a Docker secret, use `MONGODB_URI_FILE`:
 
-1. Leave the example `MONGODB_URI` line in `.env`. The extra file below replaces it.
-2. Save the address in `mongodb_uri.txt` next to `compose.yaml`. The user 10001 of the
-   container must be able to read it. Never commit it.
+1. Leave the line `MONGODB_URI` in `.env`, but with any other text instead of the address. It must
+   not be empty, and the extra file below replaces it.
+2. Save the address in `mongodb_uri.txt` next to `compose.yaml`. TGDrive runs as the user 10001 and
+   must be able to read it:
+
+   ~~~bash
+   sudo chown 10001 mongodb_uri.txt
+   sudo chmod 400 mongodb_uri.txt
+   ~~~
+
 3. Create `compose.secret.yaml`:
 
    ~~~yaml
@@ -130,7 +131,36 @@ For a Docker secret, use `MONGODB_URI_FILE`:
            file: ./mongodb_uri.txt
    ~~~
 
-4. Add `-f compose.secret.yaml` at the end of the files in every Compose command.
+4. Add `,compose.secret.yaml` to the end of the line `COMPOSE_FILE` in `.env`, as [for every Compose
+   file of your own](#add-your-own-compose-file), and type `docker compose up -d`.
+
+### Add your own Compose file
+
+Some changes are not possible in `.env`, such as a processor limit or one more open port. Do not
+edit the files of TGDrive for this, because an update replaces them. Make a small file of your own:
+
+1. Create `compose.custom.yaml` next to `compose.yaml`. For example, for at most two processor cores:
+
+   ~~~yaml
+   services:
+       app:
+           cpus: 2
+   ~~~
+
+2. In `.env`, add it to the end of the line `COMPOSE_FILE`, with a comma. On a server:
+
+   ~~~dotenv
+   COMPOSE_FILE=compose.yaml,compose.server.yaml,compose.mongodb.yaml,compose.custom.yaml
+   ~~~
+
+3. Repeat your `up -d` command.
+
+**Do not use `-f compose.custom.yaml` in a command.** Docker then ignores the line `COMPOSE_FILE` and
+starts without all the other files, or not at all.
+
+**At an update,** the [update commands](setup.md#apply-updates-to-an-existing-drive) copy only `.env`
+into the new folder. They stop with `no such file or directory`. Copy your own files from the old folder
+too (`sudo cp -p` for `mongodb_uri.txt`), and repeat your `up -d` command.
 
 ## Telegram bot access
 

@@ -569,7 +569,7 @@ same, add `--refresh-times` once: it only corrects their dates.
 A proxy is the program on your server that provides the `https://` address. WebDAV sends a file in one
 request, not in pieces of 8 MiB like the browser, so the proxy must allow large and long requests:
 
-- **nginx:** `client_max_body_size 0` and `proxy_request_buffering off`.
+- **nginx:** use [these lines](../setup-server.md#6-give-your-drive-an-https-address).
 - **Traefik,** also in Coolify, ends a request after 60 seconds.
   [Change one line](../setup-server.md#large-webdav-copies-on-coolify).
 - **Cloudflare:** the free plan refuses requests above 100 MB. Use an address without the

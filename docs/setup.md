@@ -142,6 +142,7 @@ TGDrive reads its settings from a small text file with the name `.env`.
    ~~~dotenv
    COMPOSE_PATH_SEPARATOR=,
    COMPOSE_FILE=compose.yaml,compose.override.yaml,compose.source.yaml,compose.mongodb.yaml
+   TGDRIVE_RESTART_POLICY=no
    MONGODB_URI=mongodb://set-by-compose.mongodb.yaml
 
    API_ID=
@@ -153,7 +154,7 @@ TGDrive reads its settings from a small text file with the name `.env`.
 
 3. Fill it in. Write each value directly after the `=`, without spaces or quotes.
 
-   - Leave the **first three lines** as they are. They say which parts Docker starts.
+   - Leave the **first four lines** as they are. They say which parts Docker starts, and when.
    - `API_ID`, `API_HASH`, `MAIN_BOT_TOKEN` and `STORAGE_CHANNEL` are the values from
      [step 2](#2-prepare-telegram). The channel ID keeps its minus sign.
    - `ADMIN_PASSWORD` is the password that opens your drive. Invent one with at least 12
@@ -311,8 +312,9 @@ stay in all cases.
 
 TGDrive stays off after a restart of the computer until you start it. To change that:
 
-1. In the folder `TGDrive-dev`, open `.env` as above, add the line `TGDRIVE_RESTART_POLICY=unless-stopped`, save it, and type
-   `docker compose up -d --build`.
+1. In the folder `TGDrive-dev`, open `.env` as above and change the line `TGDRIVE_RESTART_POLICY=no` to
+   `TGDRIVE_RESTART_POLICY=unless-stopped`. An older `.env` may not have this line: then add it. Save the
+   file, and type `docker compose up -d --build`.
 2. On Windows and macOS, open Docker Desktop, choose **Settings → General** and turn on **Start Docker
    Desktop when you sign in to your computer**.
 

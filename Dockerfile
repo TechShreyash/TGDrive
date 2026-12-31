@@ -1,7 +1,8 @@
-# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+# syntax=docker/dockerfile:1
 
-
-FROM --platform=$BUILDPLATFORM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS frontend
+# These tags follow new releases within one Node and Python version line. Docker
+# reuses a downloaded image, so build with --pull to get the newest one.
+FROM --platform=$BUILDPLATFORM node:24-slim AS frontend
 
 WORKDIR /frontend
 COPY website/package.json website/package-lock.json ./
@@ -10,18 +11,19 @@ COPY website/ ./
 # The app runs as another user, so its files must be readable by everyone.
 RUN npm run build && chmod -R a+rX dist
 
-FROM python:3.14.11-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS base
+FROM python:3.14-slim-trixie AS base
 
 FROM base AS builder
 
-COPY --from=ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 
 ENV UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never
 
 WORKDIR /app
 
-COPY pyproject.toml uv.lock .python-version ./
+# Without .python-version, which names one exact patch release, uv takes the Python above.
+COPY pyproject.toml uv.lock ./
 
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project \
@@ -45,7 +47,7 @@ RUN python -m compileall -qf -j 0 --invalidation-mode unchecked-hash \
 # https://github.com/astral-sh/uv/security/advisories/GHSA-hq85-5cpj-mr62
 ARG TARGETARCH
 # CI passes the current week, so Debian security updates are at most a week old.
-# For a local build, use: docker compose ... build --build-arg APT_REFRESH="$(date +%s)"
+# For a local build, use: docker compose ... build --pull --build-arg APT_REFRESH="$(date +%s)"
 ARG APT_REFRESH=default
 RUN --mount=type=cache,id=tgdrive-apt-downloads-${TARGETARCH},target=/var/cache/apt,sharing=locked \
     --mount=type=cache,id=tgdrive-apt-lists-${TARGETARCH},target=/var/lib/apt/lists,sharing=locked <<'SH'

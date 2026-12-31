@@ -219,7 +219,7 @@ other transfers already claimed. [Why does a transfer wait?](performance-tuning.
 | `REMOTE_CONNECT_TIMEOUT` | `20` | Seconds, more than 0 |
 | `REMOTE_READ_TIMEOUT` | `120` | Seconds without a new byte until the source counts as stalled and is tried again. An import has no overall time limit |
 | `REMOTE_MAX_REDIRECTS` | `5` | Each target is checked like the first address |
-| `TORRENT_PORT` | Empty: random, outgoing only | 1024–65535. Fixed port for peers and DHT. Publish it for TCP and UDP. Only one torrent at a time can use it |
+| `TORRENT_PORT` | Empty: random, outgoing only | 1024–65535. Fixed port for peers and DHT. Publish it for TCP and UDP in [your own Compose file](configuration.md#add-your-own-compose-file). Only one torrent at a time can use it |
 
 With the default policy, every address behind the name and every redirect must be public. Private,
 loopback, link-local, multicast and reserved ranges, `100.64.0.0/10`, IPv6 site-local, IPv4-mapped
@@ -257,7 +257,7 @@ way to scale.
 | `FORWARDED_ALLOW_IPS` | `auto`; `127.0.0.1` locally | Fixed list of trusted proxy addresses. **It replaces `TGDRIVE_PROXY_HOSTS`.** Trust only the proxy that TGDrive really sees, or visitors can fake their address |
 | `TGDRIVE_TRUST_CLOUDFLARE` | On | Takes the visitor's address from `CF-Connecting-IP`, only on connections from Cloudflare. `false` turns it off |
 | `TGDRIVE_AUTO_SECRETS` | `true` | Makes a missing `SESSION_SECRET` for an empty database. Never an `ENCRYPTION_KEY`. `false`: you must set the secret yourself |
-| `TGDRIVE_RESTART_POLICY` | `no` locally, `unless-stopped` on a server | Docker does not restart a container only because it is unhealthy |
+| `TGDRIVE_RESTART_POLICY` | `no` locally, `unless-stopped` on a server | Also for MongoDB from `compose.mongodb.yaml`, which without this line always uses `unless-stopped`. Docker does not restart a container only because it is unhealthy |
 | `TGDRIVE_MEMORY_LIMIT`, `MONGODB_MEMORY_LIMIT` | No limit | For example `2g`. Both programs adapt to it. [Choose a size](hosting.md#choose-a-server-size) |
 | `MONGODB_PASSWORD`, `MONGODB_ROOT_PASSWORD` | Required with `compose.mongodb.yaml` | MongoDB keeps the first values. **If you change them later, TGDrive can't connect.** [MongoDB on the same server](setup-server.md#mongodb-on-the-same-server) |
 | `DATA_BACKING_CAPACITY_DIR`, `CACHE_BACKING_CAPACITY_DIR` | Empty | For a virtual disk that shows more space than the real one has, see below |

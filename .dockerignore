@@ -38,6 +38,7 @@ website/coverage
 **/.vite
 
 # Credentials are excluded at every directory depth.
+**/mongodb_uri.txt
 **/.env
 **/.env.*
 **/*.session*
