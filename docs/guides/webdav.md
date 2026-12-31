@@ -571,7 +571,7 @@ request, not in pieces of 8 MiB like the browser, so the proxy must allow large 
 
 - **nginx:** use [these lines](../setup-server.md#6-give-your-drive-an-https-address).
 - **Traefik,** also in Coolify, ends a request after 60 seconds.
-  [Change one line](../setup-server.md#large-webdav-copies-on-coolify).
+  [Change one line](../setup-coolify.md#large-webdav-copies).
 - **Cloudflare:** the free plan refuses requests above 100 MB. Use an address without the
   Cloudflare proxy for larger files.
 

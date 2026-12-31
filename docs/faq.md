@@ -27,7 +27,7 @@ database that it starts next to it.
 
 ### Can I open my drive from my phone?
 
-Yes, in the browser, if TGDrive runs [on a server](setup-server.md) with a domain name. TGDrive on your own
+Yes, in the browser, if TGDrive runs [on a server](setup-coolify.md) with a domain name. TGDrive on your own
 computer opens only on that computer.
 
 ### Where are my files stored?

@@ -1,4 +1,5 @@
-# Coolify: choose Docker Compose and /compose.yaml. No host ports are published.
+# Coolify: use /compose.coolify.yaml for a new drive with its own MongoDB, and this file for a
+# database somewhere else (docs/setup-coolify.md). No host ports are published.
 # Local docker compose commands also load compose.override.yaml automatically.
 name: tgdrive
 

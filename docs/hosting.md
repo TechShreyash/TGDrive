@@ -2,7 +2,8 @@
 
 [Docs home](README.md) · [Good to know](good-to-know.md) · [Install TGDrive](setup.md)
 
-**A small server is enough:** 1 CPU, 1 GB of memory and a 20 GB SSD for one person. More
+**We recommend a server with 2 cores and 4 GB of memory, [with Coolify](setup-coolify.md).** TGDrive alone needs
+less: 1 core, 1 GB of memory and a 20 GB SSD are enough for one person, [without Coolify](setup-server.md). More
 important than a fast processor is that [the database is close](performance-tuning.md#database-distance).
 
 **On this page:** [Local computer or server](#local-computer-or-server) ·
@@ -16,7 +17,7 @@ important than a fast processor is that [the database is close](performance-tuni
 - **To try TGDrive, or to use it only on this computer:** [install it on your computer](setup.md). It
   costs nothing and needs no domain name.
 - **To open your drive from a phone or another place, or to share files:** [install it on a
-  server](setup-server.md), a computer that you rent and that runs all day. You also need a domain name
+  server with Coolify](setup-coolify.md), a computer that you rent and that runs all day. You also need a domain name
   such as `drive.example.com`.
 
 You can begin on your computer and [move to a server](operations.md#move-to-another-host) later, without
@@ -29,13 +30,14 @@ stop. Your files stay in Telegram.
 
 ## Choose a server size
 
-- **Small: 1 core, 1 GB of memory, 20 GB SSD.** Good for browsing, uploads and downloads, and one or two
+- **Small: 1 core, 1 GB of memory, 20 GB SSD.** Too small for Coolify, so [install without
+  it](setup-server.md). Good for browsing, uploads and downloads, and one or two
   videos at a time. Previews, archives and torrents run one at a time. Phone photos of 48 megapixels get
   a thumbnail, but [a few very large pictures](formats.md#very-large-pictures) do not. Very large archives
   can fail with a message. 512 MB is enough if the database runs
   [at MongoDB Atlas](setup-server.md#mongodb-atlas).
 - **Normal: 2 cores, 4 GB, 40 GB SSD.** Good for everything that one person or a family does, with the
-  database [on the same server](setup-server.md#mongodb-on-the-same-server). Dozens of new viewers at
+  database on the same server, and [Coolify](setup-coolify.md). Dozens of new viewers at
   once, or many archives, take longer.
 - **Large: 8 or more cores, 16 GB or more, 200 GB SSD or more.** Good for many viewers, long import
   queues and large torrents. Then Telegram's limits for each account count.

@@ -1,13 +1,13 @@
 # Install TGDrive on your computer
 
-[Docs home](README.md) · [Install on a server](setup-server.md) · [How TGDrive works](new-user-guide.md)
+[Docs home](README.md) · [Install on a server](setup-coolify.md) · [How TGDrive works](new-user-guide.md)
 
 Follow the six steps from top to bottom. At the end, your own drive runs on this computer and
 your first file is in it. You need a Telegram account and nothing else: no domain name, no
 database account, and no knowledge of Docker.
 
 **Do you want to open the drive from your phone, or send links to other people?** This way can't
-do that. You need a server and a domain name: [Install TGDrive on a server](setup-server.md).
+do that. You need a server and a domain name: [Install TGDrive on a server](setup-coolify.md).
 
 **On this page**
 
@@ -111,8 +111,8 @@ You collect four values here. Write them down, because step 3 asks for them.
 > edit them, do not clear the history, do not change pinned messages, and add no other bots
 > except those of this drive. A backup cannot bring back a deleted message.
 
-**You install on a server?** Go back to [step 4 of the server guide](setup-server.md#4-fill-in-the-settings)
-now. What follows is for your own computer.
+**You install on a server?** Go back to [step 4 with Coolify](setup-coolify.md#4-create-your-key-and-passwords), or
+[step 4 without Coolify](setup-server.md#4-fill-in-the-settings), now. What follows is for your own computer.
 
 <a id="3-configure-your-drive"></a>
 
@@ -276,7 +276,8 @@ back.
 3. Under **Backups and recovery**, choose **Download backup**. Save the file on another device
    or in another cloud, but not next to your key.
 
-**On a server?** Go back to [step 7 there](setup-server.md#7-open-and-protect-your-drive).
+**On a server?** Go back to [step 8 with Coolify](setup-coolify.md#8-open-and-protect-your-drive), or [step 7 without
+Coolify](setup-server.md#7-open-and-protect-your-drive).
 
 **Finished. Now read [things that surprise people](good-to-know.md).** It takes four minutes and
 can save your files.
@@ -293,7 +294,8 @@ What you can do next: [upload files and folders](guides/upload.md) ·
 
 ## Stop, start and update
 
-These commands are for your own computer. On a server, use [the ones
+These commands are for your own computer. On a server, use [the buttons of
+Coolify](setup-coolify.md#update-change-and-stop) or [the commands
 there](setup-server.md#stop-start-and-update-on-a-server). Type them in the folder `TGDrive-dev`. Your files
 stay in all cases.
 
@@ -437,7 +439,7 @@ Skip this if the steps above worked.
 <a id="other-hosting"></a>
 
 - **Your drive should be open from everywhere:**
-  [install it on a server](setup-server.md), with [HTTPS](setup-server.md#6-give-your-drive-an-https-address).
+  [install it on a server with Coolify](setup-coolify.md), or [without](setup-server.md).
 
 <a id="use-a-ready-made-image"></a>
 
@@ -456,8 +458,8 @@ Skip this if the steps above worked.
 <a id="large-webdav-copies-on-coolify"></a>
 <a id="coolify-with-the-docker-image-type"></a>
 
-- **You use Coolify:** [install with Coolify](setup-server.md#coolify), and [allow large copies with
-  rclone or WebDAV](setup-server.md#large-webdav-copies-on-coolify).
+- **You use Coolify:** [install with Coolify](setup-coolify.md), and [allow large copies with
+  rclone or WebDAV](setup-coolify.md#large-webdav-copies).
 
 <a id="build-from-the-repository-dev-or-local-edits"></a>
 <a id="deploy-your-custom-image-to-another-machine"></a>

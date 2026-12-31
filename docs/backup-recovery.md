@@ -104,8 +104,16 @@ commands in the folder `TGDrive-dev`.
 
 3. Type `docker compose up -d`. Then [restore the drive](#restore-the-drive).
 
+**In Coolify.** Choose **Stop** for the old application, and do not delete it.
+
+- **TGDrive runs its own MongoDB** (`/compose.coolify.yaml`): [add TGDrive a second
+  time](setup-coolify.md#5-add-tgdrive-to-coolify), with your old variables, above all the same `ENCRYPTION_KEY` and
+  `STORAGE_CHANNEL`. It gets a new, empty database. Move the domain to it, deploy, and [restore the
+  drive](#restore-the-drive).
+- **Atlas:** change the variable that fits in the list above, and choose **Redeploy**.
+
 **On a new computer or server.** Stop the old TGDrive if it still runs. Install TGDrive [on a
-server](setup-server.md) or [on your computer](setup.md). You need no new bot and no new channel. **In `.env`, use
+server](setup-coolify.md) or [on your computer](setup.md). You need no new bot and no new channel. **In `.env`, use
 your old values, above all the same `ENCRYPTION_KEY` and the same `STORAGE_CHANNEL`,** not new ones. No `.env`?
 [Collect the values again](operations.md#if-the-old-server-and-env-are-gone).
 

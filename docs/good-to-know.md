@@ -116,7 +116,7 @@ computer you need an `https://` address. The program that provides it (the proxy
 uploads: nginx refuses more than 1 MB at once until you
 [change it](setup-server.md#6-give-your-drive-an-https-address), and Coolify stops a copy from a program
 such as rclone after 60 seconds until you
-[change it](setup-server.md#large-webdav-copies-on-coolify).
+[change it](setup-coolify.md#large-webdav-copies).
 
 ### A bigger server rarely makes TGDrive faster
 

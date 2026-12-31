@@ -105,7 +105,7 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
 
 1. <a name="try-the-demo"></a><a name="try-the-public-demo"></a>**[Try the demo](https://tgdrive.nexgenbots.us/)**, without an account. Every visitor can open and delete what you upload, so use nothing private.
 2. **[Install it on your computer](docs/setup.md).** Six steps, on Windows, macOS or Linux. You need a Telegram account; the guide shows how to get everything else, for free.
-3. **[Install it on a server](docs/setup-server.md)** if you want to open your drive from your phone or send links to others. This needs a domain name. [A small server is enough](docs/hosting.md#choose-a-server-size).
+3. **[Install it on a server with Coolify](docs/setup-coolify.md)** if you want to open your drive from your phone or send links to others. This is the way we recommend: Coolify gets the HTTPS certificate and updates TGDrive with one click. You need a domain name and a server with 4 GB of memory. For a smaller server, there is [a way without Coolify](docs/setup-server.md).
 
 Did somebody else set up a drive and give you its address? You install nothing: [use it on your phone or computer](docs/README.md#use-your-drive).
 

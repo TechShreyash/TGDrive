@@ -524,6 +524,7 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     root = Path(__file__).resolve().parents[2]
     for name in (
         "compose.yaml",
+        "compose.coolify.yaml",
         "compose.mongodb.yaml",
         "compose.override.yaml",
         "compose.prebuilt.yaml",
@@ -640,6 +641,10 @@ def test_hosted_and_local_compose_resolve_without_real_credentials(tmp_path):
     assert app["depends_on"]["mongodb"]["condition"] == "service_healthy"
     mongodb = config(*bundled, service="mongodb")
     assert not mongodb.get("ports")
+    for service in ("app", "mongodb"):
+        assert config("compose.coolify.yaml", service=service) == config(
+            "compose.yaml", "compose.mongodb.yaml", service=service
+        )
     assert mongodb["restart"] == "unless-stopped"
     assert {volume["target"] for volume in mongodb["volumes"]} == {
         "/data/db",

@@ -1,9 +1,13 @@
-# Install TGDrive on a server
+# Install TGDrive on a server without Coolify
 
-[Docs home](README.md) · [Install on your own computer](setup.md) · [Which server do I need?](hosting.md)
+[Docs home](README.md) · [Server with Coolify (recommended)](setup-coolify.md) · [Install on your own computer](setup.md) · [Which server do I need?](hosting.md)
 
-With a server, your drive is open all day, from every device, and you can send links to other
-people. Follow the steps from top to bottom.
+> [!TIP]
+> **We recommend [the installation with Coolify](setup-coolify.md).** It is easier: a website in place of the
+> terminal, HTTPS by itself, and updates with one click.
+
+This page is for you if your server has less than 4 GB of memory, or if it runs its own proxy already, such as
+Caddy or nginx. You type all commands in a terminal. Follow the steps from top to bottom.
 
 **You need:** a Linux server that you can reach with a terminal (SSH), a domain name such as
 `drive.example.com`, and a Telegram account. 1 GB of memory is enough for one person.
@@ -20,7 +24,6 @@ people. Follow the steps from top to bottom.
 - [7. Open and protect your drive](#7-open-and-protect-your-drive)
 - [Stop, start and update on a server](#stop-start-and-update-on-a-server)
 - [If you cannot sign in](#if-you-cannot-sign-in)
-- [Only if you use Coolify](#only-if-you-use-coolify)
 - [Only if something is different](#only-if-something-is-different)
 
 ## 1. Choose where the database runs
@@ -332,89 +335,15 @@ Type these commands in the folder `TGDrive-dev`. TGDrive starts again by itself 
 - **The log says that TGDrive can't connect to the database.** With Atlas, check the password in the
   address, the IP address in **Network Access**, and whether the cluster runs.
 
-## Only if you use Coolify
-
-Coolify is a website on your own server that installs programs for you. If you don't have it, skip
-this part.
-
-### Coolify
-
-Prepare [the bot and the channel](setup.md#2-prepare-telegram) and [a database](#mongodb-atlas) first.
-For MongoDB on the same server, see [below](#mongodb-in-coolify).
-
-1. Create a public Git application from `https://github.com/TechShreyash/TGDrive` on the
-   branch **dev**. Under **General → Build pipeline**, choose **Docker Compose**, with
-   **Base Directory** `/` and **Docker Compose Location** `/compose.yaml`.
-2. In **Environment Variables**, enter these. Choose **Literal** for values with `$`:
-
-   ~~~dotenv
-   TGDRIVE_IMAGE=ghcr.io/techshreyash/tgdrive-deployment:dev
-   MONGODB_URI=
-   API_ID=
-   API_HASH=
-   MAIN_BOT_TOKEN=
-   STORAGE_CHANNEL=
-   ADMIN_PASSWORD=
-   ENCRYPTION_KEY=
-   ~~~
-
-   [What each value means](#4-fill-in-the-settings). **Save the `ENCRYPTION_KEY` outside the
-   server.**
-3. Under **Domains**, add an HTTPS address for **app** with the port 8000, such as
-   `https://drive.example.com:8000`. Point its DNS name at the server.
-4. Choose **Deploy**. When the container is healthy, [open your drive](#7-open-and-protect-your-drive).
-
-**Redeploy** installs the newest image. Your website is away for a short time, because two
-containers cannot use one drive: visitors see **TGDrive is starting** while the new
-container waits for the old one, up to 65 seconds. Turn off Git auto-deploy to choose the
-time yourself. When you switch an old installation to this Compose file, keep the same
-application, variables and volumes. `/compose.prebuilt.yaml` still works.
-
-### MongoDB in Coolify
-
-Create a separate **Docker Compose** resource on the same server. Paste the `mongodb` service and
-its two volumes from [`compose.mongodb.yaml`](../compose.mongodb.yaml), and set `MONGODB_PASSWORD`
-and `MONGODB_ROOT_PASSWORD` as variables. Turn on **Connect To Predefined Network** and deploy. Then
-use this address in TGDrive, with the container name that Coolify shows for the database:
-
-~~~dotenv
-MONGODB_URI=mongodb://tgdrive:<MONGODB_PASSWORD>@<container-name>:27017/tgdrive?directConnection=true
-~~~
-
-[What to know about this database](#mongodb-on-the-same-server)
-
-### Large WebDAV copies on Coolify
-
-Uploads in the browser need no change. But Coolify's proxy, Traefik, ends each request after 60
-seconds, and a program such as rclone uploads a whole file in one request. To allow long uploads:
-
-1. In Coolify, open **Servers**, choose your server and open **Proxy**. Under **Traefik
-   configuration**, find the list named `command`.
-2. Add this line to the list, with the same indentation as the others:
-
-   ~~~yaml
-   - '--entrypoints.https.transport.respondingTimeouts.readTimeout=0'
-   ~~~
-
-3. Save, then choose **Restart Proxy**. All websites on this server are away for a few seconds.
-
-### Coolify with the Docker Image type
-
-Prefer Docker Compose: `/compose.yaml` sets storage, limits and shutdown for you. With the
-type **Docker Image**, set these yourself. Finish all transfers before you add the volumes,
-because they start empty.
-
-| Coolify setting | Value | Without it |
-| --- | --- | --- |
-| **Persistent Storage** | A volume at `/app/data` and another at `/app/cache` | Each deployment deletes unfinished uploads and Telegram sessions |
-| **Consistent Container Names** | On | Two containers fight for the drive, and the deployment can fail |
-| **Stop grace period** | `90` seconds | The next start can wait up to a minute longer |
-| **Resource limits → Memory** | Empty, or a limit such as `2g` | Nothing: TGDrive adapts to the server or the limit |
-| **Custom Docker options** | `--init --pids-limit 2048 --oom-score-adj 500 --cap-drop ALL --security-opt no-new-privileges:true` | Less protection |
-| Variable | `TGDRIVE_PROXY_HOSTS=coolify-proxy` | All visitors share one login limit |
+<a id="only-if-you-use-coolify"></a>
+<a id="coolify"></a>
+<a id="mongodb-in-coolify"></a>
+<a id="large-webdav-copies-on-coolify"></a>
+<a id="coolify-with-the-docker-image-type"></a>
 
 ## Only if something is different
 
+- **You use Coolify.** Follow [its own guide](setup-coolify.md).
 - **You installed TGDrive earlier, with `-f` files in each command.** That still works. Use the same
   files in every `up` command; `docker compose ls` shows them. Or write them into `.env` once, as in
   [step 4](#4-fill-in-the-settings), and leave them out from then on.

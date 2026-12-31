@@ -1,0 +1,7 @@
+# TGDrive and its MongoDB as one application in Coolify, the recommended way to run a
+# drive on a server. Guide: docs/setup-coolify.md
+# For a database somewhere else, such as Atlas, choose /compose.yaml instead.
+include:
+    - path:
+          - compose.yaml
+          - compose.mongodb.yaml

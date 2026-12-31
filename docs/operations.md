@@ -206,7 +206,8 @@ connections and settings stay.
    Then stop v2.2.
 2. [Download v2.3](setup.md#1-install-docker-and-get-tgdrive) into a new folder and copy your old
    `.env` into it. Do not use the old Compose files. In Coolify, keep your application and change
-   [its branch and image](setup-server.md#coolify) instead of steps 2, 4 and 5.
+   [its branch](setup-coolify.md#5-add-tgdrive-to-coolify) to **dev**, its Compose file to `/compose.yaml` and its
+   [variables](setup-coolify.md#6-fill-in-the-settings) instead of steps 2, 4 and 5. Keep `MONGODB_URI`.
 3. Create the new `ENCRYPTION_KEY` with the [commands of the installation](setup.md#3-fill-in-your-settings),
    point 5. They add it to your `.env`. Save it [outside the server](setup.md#save-your-encryption-key). The two
    MongoDB passwords do no harm.
@@ -265,17 +266,17 @@ A host is the computer or server that runs TGDrive. You do not upload anything a
 opens the same drive, if it uses **the same `ENCRYPTION_KEY`** and the same channel. How you move
 depends on where the database is.
 
-**The database is on the old computer or server** (`compose.mongodb.yaml`). It does not come along,
+**The database is on the old computer or server** (`compose.mongodb.yaml` or `compose.coolify.yaml`). It does not come along,
 so you move it with a backup:
 
 1. Wait until **Transfers** shows no unfinished work. Unfinished uploads do not move.
 2. Choose **Backups → Back Up Now**. Wait for the new date under **Last Confirmed Telegram
    Backup**, then choose **Download backup** and keep the file.
-3. Stop the old TGDrive for good: `docker compose stop`.
-4. On the new host, follow the installation [on a server](setup-server.md) or [on a
+3. Stop the old TGDrive for good: `docker compose stop`, or **Stop** in Coolify.
+4. On the new host, follow the installation [on a server](setup-coolify.md) or [on a
    computer](setup.md). You already have a bot, a channel and settings, so in `.env` write **the
    values of your old `.env`**, above all the same `ENCRYPTION_KEY`, instead of new ones. The first
-   lines, up to `MONGODB_URI`, come from the guide.
+   lines, up to `MONGODB_URI`, come from the guide. In Coolify, write them into **Environment Variables**.
 5. Sign in. TGDrive finds the backup in your channel: choose **Restore drive**.
    [Details](backup-recovery.md#restore-after-losing-mongodb)
 
@@ -285,7 +286,8 @@ so you move it with a backup:
    `docker compose stop`.
 2. In Atlas, allow the new host's IP address under **Network Access**.
 3. Do step 4 from above. Here, `MONGODB_URI` keeps its old value too, and so does
-   `MONGODB_DATABASE` if you have it. Point your domain at the new host.
+   `MONGODB_DATABASE` if you have it. Point your domain at the new host. In Coolify, take
+   [`/compose.yaml`](setup-coolify.md#the-database-is-in-atlas-or-somewhere-else): the other file starts an empty database.
 4. Sign in and download one file as a test. You need no backup file for this.
 
 ### If the old server and `.env` are gone
@@ -401,7 +403,9 @@ the account that started it, so repair that account instead of removing it.
 
 ## HTTPS and private configuration
 
-A public drive needs an HTTPS address. [Set it up](setup-server.md#6-give-your-drive-an-https-address)
+A public drive needs an HTTPS address. Coolify [gets one by
+itself](setup-coolify.md#7-add-your-address-and-deploy). Without Coolify, [set it
+up](setup-server.md#6-give-your-drive-an-https-address).
 
 ### Can TGDrive run over HTTP?
 
@@ -418,6 +422,8 @@ You need a domain name for this, also at home. The address that Coolify makes fo
   factor.
 - Open your address in a private window. You should see the sign-in page. From outside,
   port 8000 of the server must not answer: `http://<IP address of the server>:8000` should not open.
+  With Coolify, this port shows the page of Coolify until you [close
+  it](setup-coolify.md#8-open-and-protect-your-drive).
 - If your proxy can do it, limit the number of sign-in requests there too. Caddy needs an extension for
   this. TGDrive itself blocks an address after five wrong passwords in five minutes.
 - Do not let a proxy or a CDN (a service such as Cloudflare in front of your website) store private

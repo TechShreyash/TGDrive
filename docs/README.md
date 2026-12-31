@@ -12,7 +12,8 @@
 
 1. **[Install TGDrive on your computer](setup.md)**, step by step. You need no knowledge of Docker or
    databases. To open your drive from your phone too,
-   [install it on a server](setup-server.md).
+   [install it on a server with Coolify](setup-coolify.md). There is also [a way without
+   Coolify](setup-server.md), for small servers.
 2. **[Things that surprise people](good-to-know.md).** Read this before you store files that you care
    about.
 
@@ -38,7 +39,8 @@ First a look? [Try the demo](faq.md#can-i-try-tgdrive-before-installing-it) or
 
 - **[Back up your drive, or get it back](backup-recovery.md)** after a loss
 - **[Something does not work](operations.md#troubleshooting)**
-- **[Update TGDrive](setup.md#apply-updates-to-an-existing-drive)** ·
+- **[Update TGDrive](setup.md#apply-updates-to-an-existing-drive)**, or [in
+  Coolify](setup-coolify.md#update-change-and-stop) ·
   [What's new in v2.3](whats-new.md)
 - **[Set a new password](operations.md#forgotten-login-password)**
 - **[Move to another computer or server](operations.md#move-to-another-host)**
