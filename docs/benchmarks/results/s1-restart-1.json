@@ -1,14 +1,14 @@
 {
   "format": "tgdrive-benchmark/1",
   "label": "1 CPU, 512 MB, restart",
-  "date": "2026-12-28",
-  "revision": "7e88039b",
+  "date": "2026-12-29",
+  "revision": "93f170fb",
   "hardware": "App limited to 1 CPU, 512 MB, MongoDB on the same server",
   "load_from": "the same server, other cores",
   "environment": {
     "cpu_cores": 1.0,
     "memory_mib": 512,
-    "used_mib": 383,
+    "used_mib": 449,
     "accounts": 11,
     "uploads_at_once": 2,
     "files": 24,
@@ -60,7 +60,7 @@
       "twice": 0,
       "wrong_checksums": 0,
       "broken_downloads": 0,
-      "ready_seconds": 6.1,
+      "ready_seconds": 7.3,
       "errors": {},
       "jobs": {
         "completed": 100

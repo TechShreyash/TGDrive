@@ -179,7 +179,7 @@ of the last five minutes or up to 31 days. [Read the page](performance-tuning.md
 how long a 1 GB file takes and which video quality plays without waiting, then names the
 part to improve. [Run a speed check](performance-tuning.md#run-a-speed-check)
 
-![A speed check that names the MongoDB answer as the slowest part, with the times for a 1 GB file and what to improve](assets/speed-check.jpg)
+![A speed check in which every part is fast enough, with the average speed of 11 Telegram accounts and the speeds of the server](assets/speed-check.jpg)
 
 Further down, it lists what each of your Telegram accounts reached alone, the slowest first.
 

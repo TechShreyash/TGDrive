@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 528" width="520" height="528" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
 <title>Open a folder and Rename a folder</title>
-<desc>Open a folder (ms, 95 % are at least this fast, less is better). Same server: First time 10.7, Opened before 2; 10 ms away: First time 37, Opened before 2.4; 40 ms away: First time 105, Opened before 2; 100 ms away: First time 260, Opened before 2.5. Rename a folder (ms, 95 % are at least this fast, less is better). Same server: 11.3; 10 ms away: 67; 40 ms away: 218; 100 ms away: 518.</desc>
+<desc>Open a folder (ms, 95 % are at least this fast, less is better). Same server: First time 12.5, Opened before 2.3; 10 ms away: First time 38, Opened before 2.5; 40 ms away: First time 107, Opened before 2.5; 100 ms away: First time 232, Opened before 2.2. Rename a folder (ms, 95 % are at least this fast, less is better). Same server: 12.7; 10 ms away: 71; 40 ms away: 219; 100 ms away: 520.</desc>
 <rect x="0.5" y="0.5" width="519" height="527" rx="10" fill="#ffffff" stroke="#d5dfea"/>
 <text x="16.0" y="31.0" fill="#1b2636" font-size="15" font-weight="600">Open a folder</text>
 <text x="16.0" y="50.0" fill="#536176" font-size="13">ms, 95 % are at least this fast, less is better</text>
@@ -10,48 +10,48 @@
 <text x="145.4" y="74.0" fill="#1b2636" font-size="13">Opened before</text>
 <path d="M121.7 89.0V289.0" stroke="#e3eaf3"/>
 <text x="121.7" y="306.0" fill="#536176" font-size="13" text-anchor="middle">0</text>
-<path d="M255.0 89.0V289.0" stroke="#e3eaf3"/>
-<text x="255.0" y="306.0" fill="#536176" font-size="13" text-anchor="middle">100</text>
-<path d="M388.2 89.0V289.0" stroke="#e3eaf3"/>
-<text x="388.2" y="306.0" fill="#536176" font-size="13" text-anchor="middle">200</text>
+<path d="M271.2 89.0V289.0" stroke="#e3eaf3"/>
+<text x="271.2" y="306.0" fill="#536176" font-size="13" text-anchor="middle">100</text>
+<path d="M420.8 89.0V289.0" stroke="#e3eaf3"/>
+<text x="420.8" y="306.0" fill="#536176" font-size="13" text-anchor="middle">200</text>
 <text x="16.0" y="119.0" fill="#1b2636" font-size="15">Same server</text>
-<path fill="#1763c6" d="M121.7 95h10.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-10.3z"/>
-<text x="142.0" y="109.0" fill="#1b2636" font-size="15" font-weight="600">10.7</text>
-<path fill="#c2571a" d="M121.7 115h0.0a2.66513 2.66513 0 0 1 2.66513 2.66513v12.6697a2.66513 2.66513 0 0 1 -2.66513 2.66513h-0.0z"/>
-<text x="130.4" y="129.0" fill="#1b2636" font-size="15" font-weight="600">2</text>
+<path fill="#1763c6" d="M121.7 95h14.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-14.7z"/>
+<text x="146.4" y="109.0" fill="#1b2636" font-size="15" font-weight="600">12.5</text>
+<path fill="#c2571a" d="M121.7 115h0.0a3.43957 3.43957 0 0 1 3.43957 3.43957v11.1209a3.43957 3.43957 0 0 1 -3.43957 3.43957h-0.0z"/>
+<text x="131.1" y="129.0" fill="#1b2636" font-size="15" font-weight="600">2.3</text>
 <text x="16.0" y="169.0" fill="#1b2636" font-size="15">10 ms away</text>
-<path fill="#1763c6" d="M121.7 145h45.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-45.3z"/>
-<text x="177.0" y="159.0" fill="#1b2636" font-size="15" font-weight="600">37</text>
-<path fill="#c2571a" d="M121.7 165h0.0a3.19815 3.19815 0 0 1 3.19815 3.19815v11.6037a3.19815 3.19815 0 0 1 -3.19815 3.19815h-0.0z"/>
-<text x="130.9" y="179.0" fill="#1b2636" font-size="15" font-weight="600">2.4</text>
+<path fill="#1763c6" d="M121.7 145h53.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-53.1z"/>
+<text x="184.8" y="159.0" fill="#1b2636" font-size="15" font-weight="600">38</text>
+<path fill="#c2571a" d="M121.7 165h0.0a3.73866 3.73866 0 0 1 3.73866 3.73866v10.5227a3.73866 3.73866 0 0 1 -3.73866 3.73866h-0.0z"/>
+<text x="131.4" y="179.0" fill="#1b2636" font-size="15" font-weight="600">2.5</text>
 <text x="16.0" y="219.0" fill="#1b2636" font-size="15">40 ms away</text>
-<path fill="#1763c6" d="M121.7 195h135.9a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-135.9z"/>
-<text x="267.6" y="209.0" fill="#1b2636" font-size="15" font-weight="600">105</text>
-<path fill="#c2571a" d="M121.7 215h0.0a2.66513 2.66513 0 0 1 2.66513 2.66513v12.6697a2.66513 2.66513 0 0 1 -2.66513 2.66513h-0.0z"/>
-<text x="130.4" y="229.0" fill="#1b2636" font-size="15" font-weight="600">2</text>
+<path fill="#1763c6" d="M121.7 195h156.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-156.3z"/>
+<text x="288.0" y="209.0" fill="#1b2636" font-size="15" font-weight="600">107</text>
+<path fill="#c2571a" d="M121.7 215h0.0a3.73866 3.73866 0 0 1 3.73866 3.73866v10.5227a3.73866 3.73866 0 0 1 -3.73866 3.73866h-0.0z"/>
+<text x="131.4" y="229.0" fill="#1b2636" font-size="15" font-weight="600">2.5</text>
 <text x="16.0" y="269.0" fill="#1b2636" font-size="15">100 ms away</text>
 <path fill="#1763c6" d="M121.7 245h342.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-342.2z"/>
-<text x="473.9" y="259.0" fill="#1b2636" font-size="15" font-weight="600">260</text>
-<path fill="#c2571a" d="M121.7 265h0.0a3.33141 3.33141 0 0 1 3.33141 3.33141v11.3372a3.33141 3.33141 0 0 1 -3.33141 3.33141h-0.0z"/>
-<text x="131.0" y="279.0" fill="#1b2636" font-size="15" font-weight="600">2.5</text>
+<text x="473.9" y="259.0" fill="#1b2636" font-size="15" font-weight="600">232</text>
+<path fill="#c2571a" d="M121.7 265h0.0a3.29002 3.29002 0 0 1 3.29002 3.29002v11.42a3.29002 3.29002 0 0 1 -3.29002 3.29002h-0.0z"/>
+<text x="131.0" y="279.0" fill="#1b2636" font-size="15" font-weight="600">2.2</text>
 <text x="16.0" y="343.0" fill="#1b2636" font-size="15" font-weight="600">Rename a folder</text>
 <text x="16.0" y="362.0" fill="#536176" font-size="13">ms, 95 % are at least this fast, less is better</text>
 <path d="M121.7 375.0V495.0" stroke="#e3eaf3"/>
 <text x="121.7" y="512.0" fill="#536176" font-size="13" text-anchor="middle">0</text>
-<path d="M255.3 375.0V495.0" stroke="#e3eaf3"/>
-<text x="255.3" y="512.0" fill="#536176" font-size="13" text-anchor="middle">200</text>
-<path d="M388.9 375.0V495.0" stroke="#e3eaf3"/>
-<text x="388.9" y="512.0" fill="#536176" font-size="13" text-anchor="middle">400</text>
+<path d="M255.0 375.0V495.0" stroke="#e3eaf3"/>
+<text x="255.0" y="512.0" fill="#536176" font-size="13" text-anchor="middle">200</text>
+<path d="M388.3 375.0V495.0" stroke="#e3eaf3"/>
+<text x="388.3" y="512.0" fill="#536176" font-size="13" text-anchor="middle">400</text>
 <text x="16.0" y="395.0" fill="#1b2636" font-size="15">Same server</text>
-<path fill="#1763c6" d="M121.7 381h3.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-3.5z"/>
-<text x="135.2" y="395.0" fill="#1b2636" font-size="15" font-weight="600">11.3</text>
+<path fill="#1763c6" d="M121.7 381h4.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-4.5z"/>
+<text x="136.2" y="395.0" fill="#1b2636" font-size="15" font-weight="600">12.7</text>
 <text x="16.0" y="425.0" fill="#1b2636" font-size="15">10 ms away</text>
-<path fill="#1763c6" d="M121.7 411h40.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-40.7z"/>
-<text x="172.4" y="425.0" fill="#1b2636" font-size="15" font-weight="600">67</text>
+<path fill="#1763c6" d="M121.7 411h43.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-43.2z"/>
+<text x="174.9" y="425.0" fill="#1b2636" font-size="15" font-weight="600">71</text>
 <text x="16.0" y="455.0" fill="#1b2636" font-size="15">40 ms away</text>
-<path fill="#1763c6" d="M121.7 441h141.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-141.6z"/>
-<text x="273.3" y="455.0" fill="#1b2636" font-size="15" font-weight="600">218</text>
+<path fill="#1763c6" d="M121.7 441h142.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-142.1z"/>
+<text x="273.8" y="455.0" fill="#1b2636" font-size="15" font-weight="600">219</text>
 <text x="16.0" y="485.0" fill="#1b2636" font-size="15">100 ms away</text>
 <path fill="#1763c6" d="M121.7 471h342.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-342.2z"/>
-<text x="473.9" y="485.0" fill="#1b2636" font-size="15" font-weight="600">518</text>
+<text x="473.9" y="485.0" fill="#1b2636" font-size="15" font-weight="600">520</text>
 </svg>

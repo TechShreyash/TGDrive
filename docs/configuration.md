@@ -55,7 +55,7 @@ On the same page, **Regenerate** [makes missing thumbnails](thumbnails.md#rebuil
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Concurrent transfers | Automatic: one for each CPU core, 2–32 | How many uploads and imports the server receives at once. How many files it sends to Telegram at once depends on [the bots](speed.md#many-files-at-once). You can enter 1 to 64 |
+| Concurrent transfers | Automatic: one for each CPU core, 2–32 | How many uploads and imports the server receives at once. How many files it sends to Telegram at once depends on [the bots](speed.md#what-does-not-help). You can enter 1 to 64 |
 | Temporary upload storage | Automatic: half of the disk, at least 16 GiB | Space for files that are not in Telegram yet. **No file can be larger than this** |
 | File split size | 2000 MiB | The largest piece that TGDrive sends to Telegram. Leave it: only then up to four bots share [a large file](guides/upload.md#upload-a-large-file) |
 | File transfer speeds | Unlimited | Limits **Upload from server** and **Download to server** in Mbps, for all files together. [Which value to choose](performance-tuning.md#leave-network-headroom) |

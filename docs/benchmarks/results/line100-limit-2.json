@@ -1,0 +1,119 @@
+{
+  "format": "tgdrive-benchmark/1",
+  "label": "4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps",
+  "date": "2026-12-29",
+  "revision": "93f170fb",
+  "hardware": "App limited to 4 CPU, 8 GB, MongoDB on the same server, line limited",
+  "load_from": "the same server, other cores",
+  "environment": {
+    "cpu_cores": 4.0,
+    "memory_mib": 8192,
+    "used_mib": 708,
+    "accounts": 11,
+    "uploads_at_once": 4,
+    "files": 24,
+    "folders": 3
+  },
+  "options": {
+    "seconds": 15,
+    "people": [
+      25,
+      100,
+      300
+    ],
+    "viewers": [
+      40,
+      80,
+      120,
+      160,
+      200
+    ],
+    "cold_viewers": [
+      10,
+      20,
+      40,
+      80
+    ],
+    "small_files": 100,
+    "small_bytes": 102400,
+    "parallel_uploads": 8,
+    "large_mib": 256,
+    "busy_people": 25,
+    "several_files": 8,
+    "several_mib": 128,
+    "seeks": 20,
+    "repeats": 20,
+    "wait_seconds": 900,
+    "rest_seconds": 0,
+    "sustained_seconds": 240,
+    "recovery_seconds": [
+      60,
+      300,
+      600
+    ]
+  },
+  "results": [
+    {
+      "scenario": "Large upload",
+      "load": "256 MiB",
+      "ping_p95_ms": 10.9,
+      "ping_max_ms": 23.5,
+      "cpu_percent": 17.9,
+      "memory_mib": 987,
+      "load_cpu_percent": 4,
+      "telegram_waits": 0,
+      "to_server_mbps": 837.1,
+      "wait_for_telegram_seconds": 34.2,
+      "mbps": 58.4,
+      "jobs": {
+        "completed": 1
+      }
+    },
+    {
+      "scenario": "Large download",
+      "load": "256 MiB, cold",
+      "ping_p95_ms": 6.7,
+      "ping_max_ms": 54.0,
+      "cpu_percent": 7.3,
+      "memory_mib": 724,
+      "load_cpu_percent": 5,
+      "telegram_waits": 0,
+      "first_byte_ms": 268.6,
+      "mbps": 64.9,
+      "checksum": "equal",
+      "broken_downloads": 0
+    },
+    {
+      "scenario": "Large download",
+      "load": "256 MiB, warm",
+      "ping_p95_ms": 6.0,
+      "ping_max_ms": 29.2,
+      "cpu_percent": 6.2,
+      "memory_mib": 724,
+      "load_cpu_percent": 5,
+      "telegram_waits": 0,
+      "first_byte_ms": 14.5,
+      "mbps": 68.8,
+      "checksum": "equal",
+      "broken_downloads": 0
+    },
+    {
+      "scenario": "People browsing",
+      "load": "25 people during 4 downloads",
+      "requests": 588,
+      "p50_ms": 8.3,
+      "p95_ms": 114.9,
+      "p99_ms": 219.2,
+      "errors": {},
+      "ping_p95_ms": 83.1,
+      "ping_max_ms": 129.8,
+      "cpu_percent": 6.2,
+      "memory_mib": 726,
+      "load_cpu_percent": 6,
+      "telegram_waits": 0,
+      "per_second": 37.8,
+      "mbps": 66.1
+    }
+  ],
+  "unfinished": {}
+}

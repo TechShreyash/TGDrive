@@ -40,10 +40,6 @@ DISTANCES = [
     *((f"{ms} ms away", f"{FULL}, MongoDB {ms} ms away") for ms in (10, 40, 100)),
 ]
 DRIVES = [(f"{n:,} items", f"{FULL}, {n:,} items") for n in (1_000, 100_000, 1_000_000)]
-TRANSFERS = [
-    ("4 (automatic)", FULL),
-    *((str(n), f"{FULL}, Concurrent transfers {n}") for n in (8, 16)),
-]
 
 
 Rows = list[tuple[str, str]]
@@ -186,7 +182,7 @@ def _gain(before: float, after: float, unit: str, *, less: bool = False) -> str:
 
 
 def _gains(numbers: Numbers) -> Block:
-    one, four, eight = (BOTS[number][1] for number in (0, 2, 3))
+    one, two, four, eight = (run for _, run in BOTS[:4])
     near, far = DISTANCES[0][1], DISTANCES[2][1]
     slow = f"{FULL}, line of 100 Mbps"
     rows: list[list[str | float]] = [
@@ -235,10 +231,10 @@ def _gains(numbers: Numbers) -> Block:
         ],
         [
             "More viewers of videos that nobody opened before",
-            "[Four bots](#more-bots) instead of one",
+            "[Eleven bots](#more-bots) instead of two",
             _gain(
-                numbers.viewers(one, "not cached"),
-                numbers.viewers(four, "not cached"),
+                numbers.viewers(two, "not cached"),
+                numbers.viewers(FULL, "not cached"),
                 " viewers",
             ),
         ],
@@ -366,7 +362,7 @@ def _bots(numbers: Numbers) -> Block:
             *one[number][1],
             numbers.get(run, SEVERAL_UP),
             numbers.get(run, SEVERAL_DOWN),
-            numbers.viewers(run, "not cached"),
+            numbers.viewers(run, "not cached") or "fewer than 10",
             numbers.get(run, SEEK),
             numbers.get(run, SMALL),
         ]
@@ -481,28 +477,11 @@ def _drive(numbers: Numbers) -> Block:
     return Block(panels, headings, rows)
 
 
-def _transfers(numbers: Numbers) -> Block:
-    panels = [
-        Panel(
-            "8 files of 128 MiB at once, 11 bots",
-            "Mbps to Telegram for all together, more is better",
-            _many(numbers, TRANSFERS, SEVERAL_UP),
-        )
-    ]
-    rows = [
-        [name, numbers.get(run, SEVERAL_UP), numbers.get(run, SMALL)]
-        for name, run in TRANSFERS
-    ]
-    headings = ["Concurrent transfers", "8 files up Mbps", "Small files each minute"]
-    return Block(panels, headings, rows)
-
-
 BLOCKS: dict[str, Callable[[Numbers], Block]] = {
     "headline": _headline,
     "gains": _gains,
     "server": _server,
     "bots": _bots,
-    "transfers": _transfers,
     "database": _database,
     "cache": _cache,
     "connection": _connection,

@@ -22,432 +22,432 @@ Do not edit it by hand.
 
 | Run | Repeated | Date | Revision | Hardware | Cores | Memory MiB | Used at the start MiB | Accounts | Uploads at once | Files in the drive | Load from |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, 1 bot | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 139 | 1 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, 2 bots | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 139 | 2 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, 4 bots | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 139 | 4 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, 8 bots | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 140 | 8 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, MongoDB on the same server | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 150 | 11 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, MongoDB 10 ms away | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, simulated distance to MongoDB | 4 | 8192 | 152 | 11 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, MongoDB 100 ms away | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, simulated distance to MongoDB | 4 | 8192 | 153 | 11 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, MongoDB 40 ms away | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, simulated distance to MongoDB | 4 | 8192 | 154 | 11 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, 1,000 items | 3 | 2026-12-29 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 114 | 0 | 4 | 960 | the same server, other cores |
-| 4 CPU, 8 GB, 100,000 items | 3 | 2026-12-29 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 142 | 0 | 4 | 96000 | the same server, other cores |
-| 4 CPU, 8 GB, 1,000,000 items | 3 | 2026-12-29 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 330 | 0 | 4 | 960000 | the same server, other cores |
-| 4 CPU, 8 GB, line of 100 Mbps | 1 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server, line limited | 4 | 8192 | 144 | 11 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps | 1 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server, line limited | 4 | 8192 | 710 | 11 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, line of 500 Mbps | 1 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server, line limited | 4 | 8192 | 145 | 11 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, line of 500 Mbps, limit of 400 Mbps | 1 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server, line limited | 4 | 8192 | 694 | 11 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, long load | 1 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 121 | 11 | 4 | 24 | the same server, other cores |
-| 1 CPU, 512 MB | 3 | 2026-12-28 | 7e88039b | App limited to 1 CPU, 512 MB, MongoDB on the same server | 1 | 512 | 138 | 11 | 2 | 24 | the same server, other cores |
-| 1 CPU, 512 MB, restart | 1 | 2026-12-28 | 7e88039b | App limited to 1 CPU, 512 MB, MongoDB on the same server | 1 | 512 | 383 | 11 | 2 | 24 | the same server, other cores |
-| 1 CPU, 1 GB | 3 | 2026-12-28 | 7e88039b | App limited to 1 CPU, 1 GB, MongoDB on the same server | 1 | 1024 | 140 | 11 | 2 | 24 | the same server, other cores |
-| 2 CPU, 4 GB | 3 | 2026-12-28 | 7e88039b | App limited to 2 CPU, 4 GB, MongoDB on the same server | 2 | 4096 | 139 | 11 | 2 | 24 | the same server, other cores |
-| 4 CPU, 8 GB | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 138 | 11 | 4 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, restart | 1 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 2696 | 11 | 4 | 24 | the same server, other cores |
-| 8 CPU, 12 GB | 3 | 2026-12-28 | 7e88039b | App limited to 8 CPU, 12 GB, MongoDB on the same server | 8 | 12288 | 140 | 11 | 8 | 24 | the same server, other cores |
-| 12 CPU, 16 GB | 3 | 2026-12-28 | 7e88039b | App limited to 12 CPU, 16 GB, MongoDB on the same server | 12 | 16384 | 141 | 11 | 12 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, Concurrent transfers 16 | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 143 | 11 | 16 | 24 | the same server, other cores |
-| 4 CPU, 8 GB, Concurrent transfers 8 | 3 | 2026-12-28 | 7e88039b | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 142 | 11 | 8 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, 1 bot | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 152 | 1 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, 2 bots | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 151 | 2 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, 4 bots | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 150 | 4 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, 8 bots | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 151 | 8 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, MongoDB on the same server | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 155 | 11 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, MongoDB 10 ms away | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, simulated distance to MongoDB | 4 | 8192 | 153 | 11 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, MongoDB 100 ms away | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, simulated distance to MongoDB | 4 | 8192 | 154 | 11 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, MongoDB 40 ms away | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, simulated distance to MongoDB | 4 | 8192 | 154 | 11 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, 1,000 items | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 112 | 0 | 4 | 960 | the same server, other cores |
+| 4 CPU, 8 GB, 100,000 items | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 112 | 0 | 4 | 96000 | the same server, other cores |
+| 4 CPU, 8 GB, 1,000,000 items | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 112 | 0 | 4 | 960000 | the same server, other cores |
+| 4 CPU, 8 GB, line of 100 Mbps | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server, line limited | 4 | 8192 | 158 | 11 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server, line limited | 4 | 8192 | 705 | 11 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, line of 500 Mbps | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server, line limited | 4 | 8192 | 156 | 11 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, line of 500 Mbps, limit of 400 Mbps | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server, line limited | 4 | 8192 | 734 | 11 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, long load | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 154 | 11 | 4 | 24 | the same server, other cores |
+| 1 CPU, 512 MB | 3 | 2026-12-30 | 93f170fb | App limited to 1 CPU, 512 MB, MongoDB on the same server | 1 | 512 | 145 | 11 | 2 | 24 | the same server, other cores |
+| 1 CPU, 512 MB, restart | 3 | 2026-12-30 | 93f170fb | App limited to 1 CPU, 512 MB, MongoDB on the same server | 1 | 512 | 402 | 11 | 2 | 24 | the same server, other cores |
+| 1 CPU, 1 GB | 3 | 2026-12-30 | 93f170fb | App limited to 1 CPU, 1 GB, MongoDB on the same server | 1 | 1024 | 146 | 11 | 2 | 24 | the same server, other cores |
+| 2 CPU, 4 GB | 3 | 2026-12-30 | 93f170fb | App limited to 2 CPU, 4 GB, MongoDB on the same server | 2 | 4096 | 146 | 11 | 2 | 24 | the same server, other cores |
+| 4 CPU, 8 GB | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 146 | 11 | 4 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, restart | 1 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 2277 | 11 | 4 | 24 | the same server, other cores |
+| 8 CPU, 12 GB | 3 | 2026-12-30 | 93f170fb | App limited to 8 CPU, 12 GB, MongoDB on the same server | 8 | 12288 | 146 | 11 | 8 | 24 | the same server, other cores |
+| 12 CPU, 16 GB | 3 | 2026-12-30 | 93f170fb | App limited to 12 CPU, 16 GB, MongoDB on the same server | 12 | 16384 | 147 | 11 | 12 | 24 | the same server, other cores |
+| 4 CPU, 8 GB, ten minutes | 3 | 2026-12-30 | 93f170fb | App limited to 4 CPU, 8 GB, MongoDB on the same server | 4 | 8192 | 154 | 11 | 4 | 24 | the same server, other cores |
 
 ### People browsing
 
 | Run | Load | Runs | Requests | p50 ms | p95 ms | p99 ms | Requests/s | Downloads Mbps | Errors | CPU % | Memory MiB | Ping p95 ms | Load CPU % |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, MongoDB on the same server | 100 people | 3 | 2441 | 3.2 | 26.8 | 46.4 | 153.3 | - | 0 | 12.3 | 154 | 16.4 | 7 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | 100 people | 3 | 2432 | 3.1 | 32.3 | 52.9 | 152.5 | - | 0 | 12.3 | 154 | 18.2 | 7 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | 100 people | 3 | 2359 | 3.4 | 124.5 | 159.5 | 148.9 | - | 0 | 12.8 | 156 | 22 | 7 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | 100 people | 3 | 2409 | 3 | 53.5 | 72.4 | 151.3 | - | 0 | 12.3 | 157 | 15.3 | 7 |
-| 4 CPU, 8 GB, 1,000 items | 100 people | 3 | 2443 | 3.5 | 10.7 | 17.1 | 153.9 | - | 0 | 14.3 | 115 | 3.8 | 10 |
-| 4 CPU, 8 GB, 100,000 items | 100 people | 3 | 2139 | 53.2 | 334.6 | 510.3 | 134.4 | - | 0 | 23.9 | 161 | 149 | 9 |
-| 4 CPU, 8 GB, 1,000,000 items | 100 people | 3 | 1538 | 62.1 | 1045.8 | 10944.7 | 68.8 | - | 0 | 27 | 483 | 168 | 5 |
-| 4 CPU, 8 GB, line of 100 Mbps | 25 people | 1 | 601 | 3.1 | 69.2 | 83.5 | 38.2 | - | 0 | 4.4 | 149 | 36.4 | 3 |
-| 4 CPU, 8 GB, line of 100 Mbps | 25 people during 4 downloads | 1 | 510 | 44.6 | 905.8 | 2638.6 | 29 | 86.5 | 0 | 5 | 716 | 66.8 | 9 |
-| 4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps | 25 people during 4 downloads | 1 | 604 | 6.8 | 74.7 | 118.7 | 38.8 | 68.1 | 0 | 5.4 | 746 | 79.3 | 5 |
-| 4 CPU, 8 GB, line of 500 Mbps | 25 people | 1 | 597 | 3 | 31.3 | 42.2 | 37.6 | - | 0 | 4.8 | 148 | 7 | 3 |
-| 4 CPU, 8 GB, line of 500 Mbps | 25 people during 4 downloads | 1 | 567 | 20.3 | 42.6 | 984.5 | 35.5 | 468.9 | 0 | 7.2 | 702 | 21.1 | 14 |
-| 4 CPU, 8 GB, line of 500 Mbps, limit of 400 Mbps | 25 people during 4 downloads | 1 | 614 | 3.6 | 30.2 | 44.7 | 38.5 | 311.8 | 0 | 12.7 | 791 | 15.2 | 14 |
-| 1 CPU, 512 MB | 100 people | 3 | 2435 | 2.8 | 34 | 71.8 | 153 | - | 0 | 44.4 | 144 | 16.4 | 7 |
-| 1 CPU, 512 MB | 300 people | 3 | 6441 | 67.7 | 313 | 529.4 | 404 | - | 0 | 91.8 | 149 | 91.3 | 13 |
-| 1 CPU, 512 MB | 600 people | 3 | 7462 | 311.6 | 1013.9 | 11599.8 | 457.1 | - | 0 | 99.3 | 157 | 207 | 16 |
-| 1 CPU, 512 MB | 1000 people | 3 | 8123 | 306.3 | 13326.6 | 15232.3 | 472.8 | - | 0 | 100 | 157 | 183.7 | 16 |
-| 1 CPU, 1 GB | 100 people | 3 | 2439 | 2.8 | 27.3 | 74.4 | 153 | - | 0 | 46.4 | 144 | 12.4 | 7 |
-| 1 CPU, 1 GB | 300 people | 3 | 6742 | 47.5 | 189.3 | 318.5 | 421.4 | - | 0 | 90.3 | 150 | 61 | 13 |
-| 1 CPU, 1 GB | 600 people | 3 | 7792 | 350 | 962.5 | 10059.1 | 476 | - | 0 | 100 | 161 | 199.3 | 16 |
-| 1 CPU, 1 GB | 1000 people | 3 | 8006 | 354.8 | 12995.2 | 15281.8 | 462.9 | - | 0 | 100 | 160 | 191 | 17 |
-| 2 CPU, 4 GB | 100 people | 3 | 2435 | 3.1 | 27.2 | 48.2 | 152.8 | - | 0 | 25.5 | 143 | 15.7 | 6 |
-| 2 CPU, 4 GB | 300 people | 3 | 6020 | 97.8 | 459.3 | 1460.4 | 373.1 | - | 0 | 49 | 150 | 124.7 | 13 |
-| 2 CPU, 4 GB | 600 people | 3 | 7046 | 418.1 | 2878 | 10774.9 | 431.5 | - | 0 | 51.8 | 162 | 232.9 | 15 |
-| 2 CPU, 4 GB | 1000 people | 3 | 7478 | 332 | 13127.5 | 15470.4 | 430.1 | - | 0 | 51.9 | 163 | 213.6 | 15 |
-| 4 CPU, 8 GB | 100 people | 3 | 2439 | 3 | 27.7 | 44.4 | 153.3 | - | 0 | 12.5 | 143 | 16.7 | 7 |
-| 4 CPU, 8 GB | 300 people | 3 | 6382 | 69.9 | 328.9 | 477.1 | 398.4 | - | 0 | 25 | 151 | 103.8 | 14 |
-| 4 CPU, 8 GB | 600 people | 3 | 6875 | 388.2 | 1021.8 | 13491.9 | 419.5 | - | 0 | 25.9 | 157 | 205.7 | 15 |
-| 4 CPU, 8 GB | 1000 people | 3 | 7368 | 329.1 | 15040.9 | 15319.2 | 424.3 | - | 0 | 25.9 | 159 | 208.6 | 15 |
-| 8 CPU, 12 GB | 100 people | 3 | 2428 | 3.1 | 22.6 | 36.2 | 152.8 | - | 0 | 6 | 143 | 13.4 | 7 |
-| 8 CPU, 12 GB | 300 people | 3 | 6340 | 99.9 | 319.4 | 443.7 | 394.9 | - | 0 | 12.2 | 149 | 95.7 | 14 |
-| 8 CPU, 12 GB | 600 people | 3 | 6981 | 326.4 | 1626.3 | 14178.1 | 421.2 | - | 0 | 13 | 157 | 214.9 | 14 |
-| 8 CPU, 12 GB | 1000 people | 3 | 7416 | 373 | 15070 | 15464.1 | 425.3 | - | 0 | 13.1 | 158 | 189 | 16 |
-| 12 CPU, 16 GB | 100 people | 3 | 2439 | 3.1 | 23.9 | 43.2 | 153.5 | - | 0 | 4.2 | 144 | 10.4 | 7 |
-| 12 CPU, 16 GB | 300 people | 3 | 6250 | 97.3 | 319.8 | 502.1 | 391.3 | - | 0 | 8.4 | 149 | 108.8 | 13 |
-| 12 CPU, 16 GB | 600 people | 3 | 7016 | 311.7 | 1359.9 | 13150 | 424.6 | - | 0 | 8.7 | 156 | 192.2 | 15 |
-| 12 CPU, 16 GB | 1000 people | 3 | 7313 | 351.3 | 15026.7 | 15397.5 | 421.6 | - | 0 | 8.7 | 158 | 192.5 | 15 |
+| 4 CPU, 8 GB, MongoDB on the same server | 100 people | 3 | 2412 | 3.9 | 58 | 107.3 | 151.8 | - | 0 | 15.4 | 160 | 27.5 | 8 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | 100 people | 3 | 2410 | 3.7 | 50.6 | 89.1 | 151.2 | - | 0 | 14.1 | 157 | 25.8 | 7 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | 100 people | 3 | 2340 | 4.6 | 131.9 | 196.1 | 146.7 | - | 0 | 14.5 | 159 | 27.1 | 7 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | 100 people | 3 | 2363 | 4.2 | 76 | 120.2 | 148.7 | - | 0 | 14.5 | 159 | 30.9 | 7 |
+| 4 CPU, 8 GB, 1,000 items | 100 people | 3 | 2487 | 2.7 | 8.3 | 12.8 | 156.2 | - | 0 | 12.2 | 116 | 2.7 | 8 |
+| 4 CPU, 8 GB, 100,000 items | 100 people | 3 | 2395 | 4.5 | 91.7 | 167.1 | 150.2 | - | 0 | 17.4 | 135 | 34.8 | 8 |
+| 4 CPU, 8 GB, 1,000,000 items | 100 people | 3 | 2231 | 21.8 | 312.8 | 475 | 139.7 | - | 0 | 21.1 | 160 | 71.7 | 7 |
+| 4 CPU, 8 GB, line of 100 Mbps | 25 people | 3 | 613 | 3.3 | 80.7 | 96.1 | 38.7 | - | 0 | 5.4 | 163 | 37.8 | 3 |
+| 4 CPU, 8 GB, line of 100 Mbps | 25 people during 4 downloads | 3 | 512 | 39.4 | 129.2 | 3203 | 28.4 | 87.5 | 0 | 4.7 | 710 | 68.7 | 9 |
+| 4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps | 25 people during 4 downloads | 3 | 585 | 8.4 | 107.7 | 179.9 | 37.1 | 66 | 0 | 6.3 | 724 | 84 | 6 |
+| 4 CPU, 8 GB, line of 500 Mbps | 25 people | 3 | 615 | 3 | 35.2 | 50 | 38.7 | - | 0 | 5.3 | 160 | 9.7 | 3 |
+| 4 CPU, 8 GB, line of 500 Mbps | 25 people during 4 downloads | 3 | 558 | 20.4 | 67.1 | 1073.3 | 34.8 | 464.5 | 0 | 7.6 | 743 | 24.9 | 15 |
+| 4 CPU, 8 GB, line of 500 Mbps, limit of 400 Mbps | 25 people during 4 downloads | 3 | 609 | 3.4 | 36 | 44.8 | 38.4 | 313.2 | 0 | 12.1 | 737 | 13.9 | 13 |
+| 1 CPU, 512 MB | 100 people | 3 | 2406 | 3.6 | 52.5 | 107 | 151.1 | - | 0 | 56.4 | 154 | 23.6 | 8 |
+| 1 CPU, 512 MB | 300 people | 3 | 5925 | 135.4 | 384.5 | 505.7 | 370.5 | - | 0 | 98.5 | 159 | 122.9 | 14 |
+| 1 CPU, 512 MB | 600 people | 3 | 6290 | 830.6 | 1537.2 | 1795.2 | 383.3 | - | 0 | 100 | 177 | 397.6 | 15 |
+| 1 CPU, 512 MB | 1000 people | 3 | 6161 | 1921.2 | 3473.2 | 3956.1 | 363.6 | - | 0 | 99.6 | 191 | 939.8 | 16 |
+| 1 CPU, 1 GB | 100 people | 3 | 2440 | 3.2 | 38.2 | 83.5 | 153.6 | - | 0 | 49.7 | 153 | 21.7 | 7 |
+| 1 CPU, 1 GB | 300 people | 3 | 6092 | 100.8 | 381.4 | 511.9 | 379.9 | - | 0 | 97.3 | 161 | 116.6 | 14 |
+| 1 CPU, 1 GB | 600 people | 3 | 6489 | 762.9 | 1438.5 | 1742.3 | 397.9 | - | 0 | 99.4 | 183 | 371.6 | 15 |
+| 1 CPU, 1 GB | 1000 people | 3 | 6655 | 1697 | 3134.6 | 3582.5 | 395.4 | - | 0 | 100 | 191 | 772.9 | 15 |
+| 2 CPU, 4 GB | 100 people | 3 | 2404 | 4.4 | 58.8 | 108.3 | 151.4 | - | 0 | 31.1 | 154 | 29.1 | 8 |
+| 2 CPU, 4 GB | 300 people | 3 | 5324 | 199.3 | 671.4 | 897.1 | 329.8 | - | 0 | 50.5 | 163 | 179.9 | 13 |
+| 2 CPU, 4 GB | 600 people | 3 | 5465 | 1081.1 | 1949.6 | 2362.8 | 328.3 | - | 0 | 52.1 | 188 | 531.8 | 14 |
+| 2 CPU, 4 GB | 1000 people | 3 | 5804 | 2052.7 | 3954.6 | 4821 | 342.5 | - | 0 | 51.4 | 200 | 859.8 | 14 |
+| 4 CPU, 8 GB | 100 people | 3 | 2414 | 3.8 | 47.6 | 89.6 | 152 | - | 0 | 14.6 | 154 | 27.7 | 7 |
+| 4 CPU, 8 GB | 300 people | 3 | 5493 | 181.3 | 526.5 | 711.2 | 342.9 | - | 0 | 25.5 | 163 | 160.6 | 13 |
+| 4 CPU, 8 GB | 600 people | 3 | 5939 | 954.8 | 1692.5 | 1941.1 | 359.8 | - | 0 | 26.3 | 177 | 500.8 | 14 |
+| 4 CPU, 8 GB | 1000 people | 3 | 6095 | 1958.4 | 3633.4 | 4279.1 | 351.4 | - | 0 | 25.9 | 194 | 946.1 | 14 |
+| 8 CPU, 12 GB | 100 people | 3 | 2422 | 4.1 | 47.3 | 95.3 | 152 | - | 0 | 7.7 | 153 | 23.9 | 8 |
+| 8 CPU, 12 GB | 300 people | 3 | 5125 | 244.3 | 641.8 | 853.7 | 317.3 | - | 0 | 13 | 162 | 195 | 13 |
+| 8 CPU, 12 GB | 600 people | 3 | 5475 | 1076.7 | 1904.1 | 2278.7 | 331.1 | - | 0 | 13.4 | 186 | 391.8 | 13 |
+| 8 CPU, 12 GB | 1000 people | 3 | 5525 | 2217.6 | 4117.4 | 4874.5 | 323.2 | - | 0 | 13.1 | 195 | 925.2 | 13 |
+| 12 CPU, 16 GB | 100 people | 3 | 2413 | 3.8 | 47.3 | 92.3 | 151.5 | - | 0 | 4.7 | 156 | 22.2 | 7 |
+| 12 CPU, 16 GB | 300 people | 3 | 5541 | 186.1 | 507.5 | 657.4 | 344 | - | 0 | 8.7 | 164 | 155.4 | 13 |
+| 12 CPU, 16 GB | 600 people | 3 | 5468 | 1061.4 | 1940.3 | 2212.8 | 334.6 | - | 0 | 8.9 | 182 | 496.2 | 13 |
+| 12 CPU, 16 GB | 1000 people | 3 | 5752 | 2105.1 | 3942.7 | 4533.8 | 340 | - | 0 | 8.7 | 194 | 1061.9 | 14 |
+| 4 CPU, 8 GB, ten minutes | 100 people | 3 | 98353 | 3.4 | 37.3 | 69.5 | 163.6 | - | 0 | 16 | 162 | 22.1 | 7 |
 
 ### Drive pages
 
 | Run | Load | Runs | Requests | p50 ms | p95 ms | p99 ms | Errors |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, MongoDB on the same server | a folder with 100 items, first time | 3 | 20 | 8.4 | 10.7 | 11.2 | 0 |
-| 4 CPU, 8 GB, MongoDB on the same server | a folder with 100 items, by size | 3 | 20 | 9.2 | 10.6 | 11.4 | 0 |
-| 4 CPU, 8 GB, MongoDB on the same server | a folder with 100 items, opened before | 3 | 20 | 1.8 | 2 | 2.3 | 0 |
-| 4 CPU, 8 GB, MongoDB on the same server | search for a common word | 3 | 20 | 4.8 | 5.8 | 6.1 | 0 |
-| 4 CPU, 8 GB, MongoDB on the same server | search for a rare word | 3 | 20 | 2.2 | 2.7 | 3 | 0 |
-| 4 CPU, 8 GB, MongoDB on the same server | recent files | 3 | 20 | 3.1 | 4 | 4.5 | 0 |
-| 4 CPU, 8 GB, MongoDB on the same server | status | 3 | 20 | 1.5 | 2.1 | 2.2 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | a folder with 100 items, first time | 3 | 20 | 35 | 37 | 37.3 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | a folder with 100 items, by size | 3 | 20 | 35 | 36.7 | 37.1 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | a folder with 100 items, opened before | 3 | 20 | 2 | 2.4 | 2.6 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | search for a common word | 3 | 20 | 19.7 | 20.9 | 21.3 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | search for a rare word | 3 | 20 | 14.4 | 15.8 | 17.4 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | recent files | 3 | 20 | 15.3 | 16.3 | 16.7 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | status | 3 | 20 | 1.5 | 1.8 | 2.1 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | a folder with 100 items, first time | 3 | 20 | 255.5 | 259.8 | 266.8 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | a folder with 100 items, by size | 3 | 20 | 256.2 | 257.7 | 283.4 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | a folder with 100 items, opened before | 3 | 20 | 1.8 | 2.5 | 3 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | search for a common word | 3 | 20 | 142.6 | 143.5 | 144.1 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | search for a rare word | 3 | 20 | 104.8 | 105.8 | 106.3 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | recent files | 3 | 20 | 115.8 | 116.7 | 117.5 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | status | 3 | 20 | 1.4 | 1.7 | 2.2 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | a folder with 100 items, first time | 3 | 20 | 103.6 | 105 | 107.3 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | a folder with 100 items, by size | 3 | 20 | 103.7 | 105.2 | 105.5 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | a folder with 100 items, opened before | 3 | 20 | 1.6 | 2 | 2.5 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | search for a common word | 3 | 20 | 56.5 | 57.2 | 57.9 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | search for a rare word | 3 | 20 | 44.3 | 44.9 | 44.9 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | recent files | 3 | 20 | 47.8 | 48.3 | 48.9 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | status | 3 | 20 | 1.2 | 1.6 | 2.2 | 0 |
-| 4 CPU, 8 GB, 1,000 items | a folder with 271 items, first time | 3 | 20 | 12.1 | 15.1 | 15.5 | 0 |
-| 4 CPU, 8 GB, 1,000 items | a folder with 271 items, by size | 3 | 20 | 11.2 | 13.6 | 15.8 | 0 |
-| 4 CPU, 8 GB, 1,000 items | a folder with 271 items, opened before | 3 | 20 | 1.8 | 2.6 | 3 | 0 |
-| 4 CPU, 8 GB, 1,000 items | search for a common word | 3 | 20 | 9.6 | 11 | 14 | 0 |
-| 4 CPU, 8 GB, 1,000 items | search for a rare word | 3 | 20 | 2.7 | 3.6 | 4 | 0 |
-| 4 CPU, 8 GB, 1,000 items | recent files | 3 | 20 | 2.6 | 3.9 | 4.5 | 0 |
-| 4 CPU, 8 GB, 1,000 items | status | 3 | 20 | 1 | 1.4 | 2.2 | 0 |
-| 4 CPU, 8 GB, 100,000 items | a folder with 20153 items, first time | 3 | 20 | 28.4 | 35.6 | 36.6 | 0 |
-| 4 CPU, 8 GB, 100,000 items | a folder with 20153 items, by size | 3 | 20 | 27.6 | 34.8 | 36.6 | 0 |
-| 4 CPU, 8 GB, 100,000 items | a folder with 20153 items, opened before | 3 | 20 | 2.2 | 2.9 | 3.3 | 0 |
-| 4 CPU, 8 GB, 100,000 items | search for a common word | 3 | 20 | 82.3 | 103.1 | 204.3 | 0 |
-| 4 CPU, 8 GB, 100,000 items | search for a rare word | 3 | 20 | 3.6 | 4.7 | 5.3 | 0 |
-| 4 CPU, 8 GB, 100,000 items | recent files | 3 | 20 | 2.6 | 3.7 | 4.3 | 0 |
-| 4 CPU, 8 GB, 100,000 items | status | 3 | 20 | 1.1 | 1.4 | 2.4 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | a folder with 200200 items, first time | 3 | 20 | 130.3 | 159.9 | 172 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | a folder with 200200 items, by size | 3 | 20 | 130.1 | 171.3 | 183.7 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | a folder with 200200 items, opened before | 3 | 20 | 1.9 | 2.5 | 3 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | search for a common word | 3 | 20 | 120.7 | 165.9 | 495.4 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | search for a rare word | 3 | 20 | 3 | 4.7 | 4.9 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | recent files | 3 | 20 | 2.3 | 2.8 | 3.7 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | status | 3 | 20 | 1.1 | 1.8 | 2.3 | 0 |
-| 1 CPU, 512 MB | a folder with 100 items, first time | 3 | 20 | 9.1 | 10.9 | 12.6 | 0 |
-| 1 CPU, 512 MB | a folder with 100 items, by size | 3 | 20 | 7.8 | 9.1 | 11.5 | 0 |
-| 1 CPU, 512 MB | a folder with 100 items, opened before | 3 | 20 | 1.4 | 1.7 | 1.8 | 0 |
-| 1 CPU, 512 MB | search for a common word | 3 | 20 | 3.7 | 6.3 | 11.3 | 0 |
-| 1 CPU, 512 MB | search for a rare word | 3 | 20 | 1.8 | 2 | 2.1 | 0 |
-| 1 CPU, 512 MB | recent files | 3 | 20 | 2.4 | 2.9 | 4.5 | 0 |
-| 1 CPU, 512 MB | status | 3 | 20 | 1.2 | 1.3 | 1.5 | 0 |
-| 1 CPU, 1 GB | a folder with 100 items, first time | 3 | 20 | 8.1 | 9.8 | 11 | 0 |
-| 1 CPU, 1 GB | a folder with 100 items, by size | 3 | 20 | 8 | 10.2 | 10.8 | 0 |
-| 1 CPU, 1 GB | a folder with 100 items, opened before | 3 | 20 | 1.5 | 1.8 | 2.2 | 0 |
-| 1 CPU, 1 GB | search for a common word | 3 | 20 | 3.4 | 4.7 | 5.4 | 0 |
-| 1 CPU, 1 GB | search for a rare word | 3 | 20 | 1.9 | 2.2 | 2.8 | 0 |
-| 1 CPU, 1 GB | recent files | 3 | 20 | 2.2 | 2.6 | 2.8 | 0 |
-| 1 CPU, 1 GB | status | 3 | 20 | 1.1 | 1.2 | 1.3 | 0 |
-| 2 CPU, 4 GB | a folder with 100 items, first time | 3 | 20 | 9.2 | 10.7 | 11.4 | 0 |
-| 2 CPU, 4 GB | a folder with 100 items, by size | 3 | 20 | 9.1 | 11.6 | 12.4 | 0 |
-| 2 CPU, 4 GB | a folder with 100 items, opened before | 3 | 20 | 2 | 2.5 | 3.2 | 0 |
-| 2 CPU, 4 GB | search for a common word | 3 | 20 | 4.8 | 6.6 | 7.2 | 0 |
-| 2 CPU, 4 GB | search for a rare word | 3 | 20 | 2.2 | 2.7 | 2.9 | 0 |
-| 2 CPU, 4 GB | recent files | 3 | 20 | 2.8 | 3.5 | 3.6 | 0 |
-| 2 CPU, 4 GB | status | 3 | 20 | 1.4 | 1.6 | 1.7 | 0 |
-| 4 CPU, 8 GB | a folder with 100 items, first time | 3 | 20 | 9 | 11 | 12.9 | 0 |
-| 4 CPU, 8 GB | a folder with 100 items, by size | 3 | 20 | 9.6 | 12 | 13.3 | 0 |
-| 4 CPU, 8 GB | a folder with 100 items, opened before | 3 | 20 | 1.9 | 2.4 | 2.5 | 0 |
-| 4 CPU, 8 GB | search for a common word | 3 | 20 | 5.3 | 6.6 | 6.8 | 0 |
-| 4 CPU, 8 GB | search for a rare word | 3 | 20 | 2.1 | 2.8 | 3.3 | 0 |
-| 4 CPU, 8 GB | recent files | 3 | 20 | 2.7 | 3.2 | 3.3 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | a folder with 100 items, first time | 3 | 20 | 10.2 | 12.5 | 15.5 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | a folder with 100 items, by size | 3 | 20 | 10.4 | 12.6 | 13.1 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | a folder with 100 items, opened before | 3 | 20 | 1.8 | 2.3 | 2.4 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | search for a common word | 3 | 20 | 5 | 6.1 | 6.4 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | search for a rare word | 3 | 20 | 2.2 | 2.5 | 2.8 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | recent files | 3 | 20 | 3.1 | 3.5 | 3.8 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | status | 3 | 20 | 1.5 | 1.7 | 1.9 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | a folder with 100 items, first time | 3 | 20 | 35.6 | 38.2 | 39.8 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | a folder with 100 items, by size | 3 | 20 | 35.5 | 37.6 | 37.8 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | a folder with 100 items, opened before | 3 | 20 | 1.8 | 2.5 | 2.8 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | search for a common word | 3 | 20 | 19.9 | 21 | 21.4 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | search for a rare word | 3 | 20 | 14.2 | 15.1 | 15.4 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | recent files | 3 | 20 | 15.2 | 15.7 | 16 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | status | 3 | 20 | 1.4 | 1.9 | 2.2 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | a folder with 100 items, first time | 3 | 20 | 227.8 | 231.5 | 240.3 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | a folder with 100 items, by size | 3 | 20 | 227.5 | 230 | 231.7 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | a folder with 100 items, opened before | 3 | 20 | 1.9 | 2.2 | 2.7 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | search for a common word | 3 | 20 | 119.7 | 120.9 | 190.7 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | search for a rare word | 3 | 20 | 105.4 | 105.9 | 107.6 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | recent files | 3 | 20 | 109.4 | 110.2 | 110.5 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | status | 3 | 20 | 1.5 | 2.2 | 2.7 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | a folder with 100 items, first time | 3 | 20 | 104.1 | 107.2 | 110.4 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | a folder with 100 items, by size | 3 | 20 | 104.5 | 106.5 | 109.2 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | a folder with 100 items, opened before | 3 | 20 | 1.9 | 2.5 | 3 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | search for a common word | 3 | 20 | 57.2 | 58.8 | 59.9 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | search for a rare word | 3 | 20 | 44.9 | 45.4 | 45.5 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | recent files | 3 | 20 | 48.6 | 49.2 | 53.3 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | status | 3 | 20 | 1.4 | 2.5 | 4.7 | 0 |
+| 4 CPU, 8 GB, 1,000 items | a folder with 271 items, first time | 3 | 20 | 10.1 | 13.4 | 14.6 | 0 |
+| 4 CPU, 8 GB, 1,000 items | a folder with 271 items, by size | 3 | 20 | 9.7 | 11.9 | 12.9 | 0 |
+| 4 CPU, 8 GB, 1,000 items | a folder with 271 items, opened before | 3 | 20 | 1.6 | 1.9 | 2.2 | 0 |
+| 4 CPU, 8 GB, 1,000 items | search for a common word | 3 | 20 | 6.6 | 8.4 | 11.6 | 0 |
+| 4 CPU, 8 GB, 1,000 items | search for a rare word | 3 | 20 | 1.8 | 2.3 | 2.6 | 0 |
+| 4 CPU, 8 GB, 1,000 items | recent files | 3 | 20 | 1.7 | 2 | 3.5 | 0 |
+| 4 CPU, 8 GB, 1,000 items | status | 3 | 20 | 1 | 1.3 | 2.9 | 0 |
+| 4 CPU, 8 GB, 100,000 items | a folder with 20153 items, first time | 3 | 20 | 22.7 | 30 | 32.2 | 0 |
+| 4 CPU, 8 GB, 100,000 items | a folder with 20153 items, by size | 3 | 20 | 22.5 | 28.7 | 30.2 | 0 |
+| 4 CPU, 8 GB, 100,000 items | a folder with 20153 items, opened before | 3 | 20 | 1.6 | 2.3 | 2.6 | 0 |
+| 4 CPU, 8 GB, 100,000 items | search for a common word | 3 | 20 | 42.1 | 53.1 | 95.9 | 0 |
+| 4 CPU, 8 GB, 100,000 items | search for a rare word | 3 | 20 | 2.1 | 2.8 | 3.9 | 0 |
+| 4 CPU, 8 GB, 100,000 items | recent files | 3 | 20 | 1.8 | 3 | 4.1 | 0 |
+| 4 CPU, 8 GB, 100,000 items | status | 3 | 20 | 1 | 1.3 | 3.4 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | a folder with 200200 items, first time | 3 | 20 | 109.8 | 130.5 | 150.9 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | a folder with 200200 items, by size | 3 | 20 | 113.5 | 133 | 142 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | a folder with 200200 items, opened before | 3 | 20 | 1.6 | 2.3 | 2.6 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | search for a common word | 3 | 20 | 56.3 | 74.5 | 316.4 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | search for a rare word | 3 | 20 | 2.1 | 3.1 | 3.9 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | recent files | 3 | 20 | 2.2 | 2.8 | 3.6 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | status | 3 | 20 | 1 | 1.3 | 3.5 | 0 |
+| 1 CPU, 512 MB | a folder with 100 items, first time | 3 | 20 | 9.8 | 11.2 | 12.1 | 0 |
+| 1 CPU, 512 MB | a folder with 100 items, by size | 3 | 20 | 10 | 12.4 | 13.1 | 0 |
+| 1 CPU, 512 MB | a folder with 100 items, opened before | 3 | 20 | 1.5 | 1.8 | 1.9 | 0 |
+| 1 CPU, 512 MB | search for a common word | 3 | 20 | 4.4 | 5.7 | 6.1 | 0 |
+| 1 CPU, 512 MB | search for a rare word | 3 | 20 | 2.1 | 2.7 | 2.8 | 0 |
+| 1 CPU, 512 MB | recent files | 3 | 20 | 3 | 3.7 | 4 | 0 |
+| 1 CPU, 512 MB | status | 3 | 20 | 1.3 | 1.6 | 1.8 | 0 |
+| 1 CPU, 1 GB | a folder with 100 items, first time | 3 | 20 | 9.3 | 11.5 | 12 | 0 |
+| 1 CPU, 1 GB | a folder with 100 items, by size | 3 | 20 | 10.2 | 12 | 12.6 | 0 |
+| 1 CPU, 1 GB | a folder with 100 items, opened before | 3 | 20 | 1.5 | 1.9 | 2.4 | 0 |
+| 1 CPU, 1 GB | search for a common word | 3 | 20 | 4.3 | 5.2 | 5.7 | 0 |
+| 1 CPU, 1 GB | search for a rare word | 3 | 20 | 1.9 | 2.2 | 2.4 | 0 |
+| 1 CPU, 1 GB | recent files | 3 | 20 | 2.4 | 2.9 | 3.1 | 0 |
+| 1 CPU, 1 GB | status | 3 | 20 | 1.4 | 1.5 | 1.6 | 0 |
+| 2 CPU, 4 GB | a folder with 100 items, first time | 3 | 20 | 10.2 | 12.4 | 12.9 | 0 |
+| 2 CPU, 4 GB | a folder with 100 items, by size | 3 | 20 | 10 | 12.2 | 12.6 | 0 |
+| 2 CPU, 4 GB | a folder with 100 items, opened before | 3 | 20 | 2 | 2.6 | 3 | 0 |
+| 2 CPU, 4 GB | search for a common word | 3 | 20 | 5.3 | 6.4 | 6.9 | 0 |
+| 2 CPU, 4 GB | search for a rare word | 3 | 20 | 2.3 | 2.9 | 3.4 | 0 |
+| 2 CPU, 4 GB | recent files | 3 | 20 | 3.2 | 3.8 | 4.1 | 0 |
+| 2 CPU, 4 GB | status | 3 | 20 | 1.4 | 2 | 2.1 | 0 |
+| 4 CPU, 8 GB | a folder with 100 items, first time | 3 | 20 | 10 | 11.5 | 12 | 0 |
+| 4 CPU, 8 GB | a folder with 100 items, by size | 3 | 20 | 9.9 | 11.4 | 12.5 | 0 |
+| 4 CPU, 8 GB | a folder with 100 items, opened before | 3 | 20 | 1.7 | 2.2 | 2.6 | 0 |
+| 4 CPU, 8 GB | search for a common word | 3 | 20 | 5 | 6.3 | 6.7 | 0 |
+| 4 CPU, 8 GB | search for a rare word | 3 | 20 | 2 | 2.6 | 2.9 | 0 |
+| 4 CPU, 8 GB | recent files | 3 | 20 | 2.7 | 3.2 | 3.4 | 0 |
 | 4 CPU, 8 GB | status | 3 | 20 | 1.2 | 1.5 | 1.7 | 0 |
-| 8 CPU, 12 GB | a folder with 100 items, first time | 3 | 20 | 9.2 | 12.1 | 12.8 | 0 |
-| 8 CPU, 12 GB | a folder with 100 items, by size | 3 | 20 | 8.6 | 10.2 | 11.3 | 0 |
-| 8 CPU, 12 GB | a folder with 100 items, opened before | 3 | 20 | 1.9 | 2.5 | 2.7 | 0 |
-| 8 CPU, 12 GB | search for a common word | 3 | 20 | 5 | 6.9 | 7.1 | 0 |
-| 8 CPU, 12 GB | search for a rare word | 3 | 20 | 2.2 | 2.8 | 3 | 0 |
-| 8 CPU, 12 GB | recent files | 3 | 20 | 2.8 | 3.7 | 4 | 0 |
-| 8 CPU, 12 GB | status | 3 | 20 | 1.4 | 1.6 | 1.7 | 0 |
-| 12 CPU, 16 GB | a folder with 100 items, first time | 3 | 20 | 9.6 | 11.8 | 15.6 | 0 |
-| 12 CPU, 16 GB | a folder with 100 items, by size | 3 | 20 | 9.4 | 11.4 | 11.7 | 0 |
-| 12 CPU, 16 GB | a folder with 100 items, opened before | 3 | 20 | 1.8 | 2.4 | 2.8 | 0 |
-| 12 CPU, 16 GB | search for a common word | 3 | 20 | 5.1 | 6.6 | 7.1 | 0 |
-| 12 CPU, 16 GB | search for a rare word | 3 | 20 | 2.1 | 2.8 | 3.2 | 0 |
-| 12 CPU, 16 GB | recent files | 3 | 20 | 3.1 | 4.2 | 4.5 | 0 |
-| 12 CPU, 16 GB | status | 3 | 20 | 1.4 | 1.8 | 2.1 | 0 |
+| 8 CPU, 12 GB | a folder with 100 items, first time | 3 | 20 | 10.6 | 12.7 | 13.1 | 0 |
+| 8 CPU, 12 GB | a folder with 100 items, by size | 3 | 20 | 10.3 | 12.1 | 12.6 | 0 |
+| 8 CPU, 12 GB | a folder with 100 items, opened before | 3 | 20 | 1.7 | 2.4 | 2.7 | 0 |
+| 8 CPU, 12 GB | search for a common word | 3 | 20 | 4.8 | 6.2 | 6.6 | 0 |
+| 8 CPU, 12 GB | search for a rare word | 3 | 20 | 2.1 | 2.6 | 2.8 | 0 |
+| 8 CPU, 12 GB | recent files | 3 | 20 | 3 | 3.5 | 3.9 | 0 |
+| 8 CPU, 12 GB | status | 3 | 20 | 1.4 | 1.8 | 2 | 0 |
+| 12 CPU, 16 GB | a folder with 100 items, first time | 3 | 20 | 10.5 | 13.1 | 14 | 0 |
+| 12 CPU, 16 GB | a folder with 100 items, by size | 3 | 20 | 10.6 | 13.2 | 13.4 | 0 |
+| 12 CPU, 16 GB | a folder with 100 items, opened before | 3 | 20 | 2.1 | 2.7 | 3 | 0 |
+| 12 CPU, 16 GB | search for a common word | 3 | 20 | 5.7 | 7.7 | 8 | 0 |
+| 12 CPU, 16 GB | search for a rare word | 3 | 20 | 2.8 | 3.7 | 4.1 | 0 |
+| 12 CPU, 16 GB | recent files | 3 | 20 | 3.6 | 4.4 | 4.9 | 0 |
+| 12 CPU, 16 GB | status | 3 | 20 | 1.7 | 1.9 | 2.2 | 0 |
 
 ### Changes
 
 | Run | Load | Runs | Requests | p50 ms | p95 ms | p99 ms | Errors |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, MongoDB on the same server | create a folder | 3 | 20 | 8.3 | 10.8 | 11.4 | 0 |
-| 4 CPU, 8 GB, MongoDB on the same server | rename a folder | 3 | 20 | 9 | 11.3 | 12.4 | 0 |
-| 4 CPU, 8 GB, MongoDB on the same server | trash a folder | 3 | 20 | 10.3 | 12.6 | 13.2 | 0 |
-| 4 CPU, 8 GB, MongoDB on the same server | restore a folder | 3 | 20 | 11.7 | 14.1 | 15 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | create a folder | 3 | 20 | 52.5 | 54.9 | 55.4 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | rename a folder | 3 | 20 | 63.7 | 66.9 | 70.4 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | trash a folder | 3 | 20 | 75.8 | 78.7 | 79.2 | 0 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | restore a folder | 3 | 20 | 98.7 | 102.3 | 104.4 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | create a folder | 3 | 20 | 414.2 | 415.8 | 417.7 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | rename a folder | 3 | 20 | 516.3 | 518.3 | 521 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | trash a folder | 3 | 20 | 618.3 | 620.4 | 623.1 | 0 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | restore a folder | 3 | 20 | 823 | 825.4 | 827.5 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | create a folder | 3 | 20 | 174.1 | 176.5 | 192.1 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | rename a folder | 3 | 20 | 216 | 218 | 218.2 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | trash a folder | 3 | 20 | 258.4 | 260.5 | 261.6 | 0 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | restore a folder | 3 | 20 | 342.7 | 344.7 | 344.9 | 0 |
-| 4 CPU, 8 GB, 1,000 items | create a folder | 3 | 20 | 10.6 | 13.3 | 14.2 | 0 |
-| 4 CPU, 8 GB, 1,000 items | rename a folder | 3 | 20 | 11.5 | 15.3 | 15.7 | 0 |
-| 4 CPU, 8 GB, 1,000 items | trash a folder | 3 | 20 | 12.4 | 16.7 | 17.5 | 0 |
-| 4 CPU, 8 GB, 1,000 items | restore a folder | 3 | 20 | 14.2 | 19.1 | 20 | 0 |
-| 4 CPU, 8 GB, 100,000 items | create a folder | 3 | 20 | 10.6 | 13.1 | 15.2 | 0 |
-| 4 CPU, 8 GB, 100,000 items | rename a folder | 3 | 20 | 11.6 | 13.8 | 17.4 | 0 |
-| 4 CPU, 8 GB, 100,000 items | trash a folder | 3 | 20 | 12.6 | 15.2 | 17.2 | 0 |
-| 4 CPU, 8 GB, 100,000 items | restore a folder | 3 | 20 | 14.4 | 18.5 | 19.8 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | create a folder | 3 | 20 | 10.9 | 13.4 | 15 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | rename a folder | 3 | 20 | 11.9 | 15.7 | 17.3 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | trash a folder | 3 | 20 | 12.4 | 17.1 | 21.3 | 0 |
-| 4 CPU, 8 GB, 1,000,000 items | restore a folder | 3 | 20 | 14.7 | 21.2 | 22.7 | 0 |
-| 1 CPU, 512 MB | create a folder | 3 | 20 | 7.7 | 10.5 | 11.4 | 0 |
-| 1 CPU, 512 MB | rename a folder | 3 | 20 | 8.1 | 10 | 11.4 | 0 |
-| 1 CPU, 512 MB | trash a folder | 3 | 20 | 8.9 | 10.7 | 11.4 | 0 |
-| 1 CPU, 512 MB | restore a folder | 3 | 20 | 10.7 | 12.6 | 13.3 | 0 |
-| 1 CPU, 1 GB | create a folder | 3 | 20 | 7.2 | 9.2 | 9.9 | 0 |
-| 1 CPU, 1 GB | rename a folder | 3 | 20 | 7.6 | 9.4 | 10.5 | 0 |
-| 1 CPU, 1 GB | trash a folder | 3 | 20 | 8.7 | 10.5 | 12.6 | 0 |
-| 1 CPU, 1 GB | restore a folder | 3 | 20 | 9.8 | 13.4 | 14.4 | 0 |
-| 2 CPU, 4 GB | create a folder | 3 | 20 | 8.7 | 10.8 | 11.9 | 0 |
-| 2 CPU, 4 GB | rename a folder | 3 | 20 | 8.9 | 11.7 | 12.1 | 0 |
-| 2 CPU, 4 GB | trash a folder | 3 | 20 | 9.8 | 12.8 | 21.1 | 0 |
-| 2 CPU, 4 GB | restore a folder | 3 | 20 | 11.3 | 14.5 | 15.4 | 0 |
-| 4 CPU, 8 GB | create a folder | 3 | 20 | 8.7 | 12 | 12.5 | 0 |
-| 4 CPU, 8 GB | rename a folder | 3 | 20 | 9.5 | 12.3 | 13.9 | 0 |
-| 4 CPU, 8 GB | trash a folder | 3 | 20 | 10.1 | 12.9 | 15 | 0 |
-| 4 CPU, 8 GB | restore a folder | 3 | 20 | 11.7 | 15.6 | 16.2 | 0 |
-| 8 CPU, 12 GB | create a folder | 3 | 20 | 8.1 | 10.5 | 11.1 | 0 |
-| 8 CPU, 12 GB | rename a folder | 3 | 20 | 8.3 | 10.7 | 12.2 | 0 |
-| 8 CPU, 12 GB | trash a folder | 3 | 20 | 9.6 | 12.7 | 18.8 | 0 |
-| 8 CPU, 12 GB | restore a folder | 3 | 20 | 10.9 | 13.2 | 14.3 | 0 |
-| 12 CPU, 16 GB | create a folder | 3 | 20 | 9.5 | 12 | 13.7 | 0 |
-| 12 CPU, 16 GB | rename a folder | 3 | 20 | 10.1 | 13.2 | 17.8 | 0 |
-| 12 CPU, 16 GB | trash a folder | 3 | 20 | 10.7 | 13.1 | 14.1 | 0 |
-| 12 CPU, 16 GB | restore a folder | 3 | 20 | 13 | 15.7 | 17 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | create a folder | 3 | 20 | 9.7 | 11.6 | 13.4 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | rename a folder | 3 | 20 | 10 | 12.7 | 14 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | trash a folder | 3 | 20 | 10.4 | 14.2 | 15.3 | 0 |
+| 4 CPU, 8 GB, MongoDB on the same server | restore a folder | 3 | 20 | 12.3 | 14 | 15.8 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | create a folder | 3 | 20 | 53.6 | 56.3 | 56.5 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | rename a folder | 3 | 20 | 65.1 | 70.8 | 71.4 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | trash a folder | 3 | 20 | 77.2 | 80.1 | 83.3 | 0 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | restore a folder | 3 | 20 | 100.5 | 105.1 | 122.9 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | create a folder | 3 | 20 | 415.6 | 418.8 | 420.6 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | rename a folder | 3 | 20 | 517.3 | 519.5 | 521.5 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | trash a folder | 3 | 20 | 619.4 | 621.7 | 628.3 | 0 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | restore a folder | 3 | 20 | 824.3 | 826.7 | 833.8 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | create a folder | 3 | 20 | 175.5 | 177.5 | 182.8 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | rename a folder | 3 | 20 | 217.1 | 219.2 | 219.9 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | trash a folder | 3 | 20 | 259.1 | 261.1 | 261.9 | 0 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | restore a folder | 3 | 20 | 344 | 347.4 | 351.8 | 0 |
+| 4 CPU, 8 GB, 1,000 items | create a folder | 3 | 20 | 8.2 | 11.1 | 13.7 | 0 |
+| 4 CPU, 8 GB, 1,000 items | rename a folder | 3 | 20 | 8.2 | 10.1 | 10.8 | 0 |
+| 4 CPU, 8 GB, 1,000 items | trash a folder | 3 | 20 | 9.4 | 11.8 | 14.5 | 0 |
+| 4 CPU, 8 GB, 1,000 items | restore a folder | 3 | 20 | 11 | 13.8 | 15.4 | 0 |
+| 4 CPU, 8 GB, 100,000 items | create a folder | 3 | 20 | 8 | 10.7 | 11.8 | 0 |
+| 4 CPU, 8 GB, 100,000 items | rename a folder | 3 | 20 | 8.9 | 11.3 | 14.4 | 0 |
+| 4 CPU, 8 GB, 100,000 items | trash a folder | 3 | 20 | 9.7 | 13.2 | 15.1 | 0 |
+| 4 CPU, 8 GB, 100,000 items | restore a folder | 3 | 20 | 11.1 | 14.1 | 14.6 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | create a folder | 3 | 20 | 9.4 | 11.4 | 12.5 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | rename a folder | 3 | 20 | 9.2 | 12.2 | 12.8 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | trash a folder | 3 | 20 | 10.6 | 14.2 | 18.1 | 0 |
+| 4 CPU, 8 GB, 1,000,000 items | restore a folder | 3 | 20 | 12.6 | 15.2 | 17.9 | 0 |
+| 1 CPU, 512 MB | create a folder | 3 | 20 | 9 | 13.8 | 16 | 0 |
+| 1 CPU, 512 MB | rename a folder | 3 | 20 | 9 | 14.8 | 16.1 | 0 |
+| 1 CPU, 512 MB | trash a folder | 3 | 20 | 10 | 15.3 | 17.8 | 0 |
+| 1 CPU, 512 MB | restore a folder | 3 | 20 | 11.6 | 17.7 | 18.7 | 0 |
+| 1 CPU, 1 GB | create a folder | 3 | 20 | 9.2 | 14.7 | 15.9 | 0 |
+| 1 CPU, 1 GB | rename a folder | 3 | 20 | 9.1 | 13.8 | 14.7 | 0 |
+| 1 CPU, 1 GB | trash a folder | 3 | 20 | 10 | 15.3 | 16.9 | 0 |
+| 1 CPU, 1 GB | restore a folder | 3 | 20 | 11.6 | 17.5 | 19 | 0 |
+| 2 CPU, 4 GB | create a folder | 3 | 20 | 10.2 | 12.6 | 13.8 | 0 |
+| 2 CPU, 4 GB | rename a folder | 3 | 20 | 10.4 | 12.8 | 13.3 | 0 |
+| 2 CPU, 4 GB | trash a folder | 3 | 20 | 10.7 | 14.2 | 14.4 | 0 |
+| 2 CPU, 4 GB | restore a folder | 3 | 20 | 12.7 | 16 | 17.9 | 0 |
+| 4 CPU, 8 GB | create a folder | 3 | 20 | 8.9 | 11.4 | 11.7 | 0 |
+| 4 CPU, 8 GB | rename a folder | 3 | 20 | 9 | 11.6 | 11.9 | 0 |
+| 4 CPU, 8 GB | trash a folder | 3 | 20 | 9.8 | 11.9 | 14.3 | 0 |
+| 4 CPU, 8 GB | restore a folder | 3 | 20 | 11.2 | 14.2 | 14.4 | 0 |
+| 8 CPU, 12 GB | create a folder | 3 | 20 | 9.8 | 11.9 | 12.8 | 0 |
+| 8 CPU, 12 GB | rename a folder | 3 | 20 | 9.6 | 11.7 | 12 | 0 |
+| 8 CPU, 12 GB | trash a folder | 3 | 20 | 10.3 | 13.3 | 15.4 | 0 |
+| 8 CPU, 12 GB | restore a folder | 3 | 20 | 12.4 | 15.4 | 15.9 | 0 |
+| 12 CPU, 16 GB | create a folder | 3 | 20 | 10.9 | 12.9 | 14.4 | 0 |
+| 12 CPU, 16 GB | rename a folder | 3 | 20 | 11.6 | 14 | 19 | 0 |
+| 12 CPU, 16 GB | trash a folder | 3 | 20 | 11.7 | 15 | 15.7 | 0 |
+| 12 CPU, 16 GB | restore a folder | 3 | 20 | 13.9 | 16.6 | 19.2 | 0 |
 
 ### Small uploads
 
 | Run | Load | Runs | Accepted s | Saved s | Files/min | Lost | Twice | Wrong checksums | Errors | CPU % | Memory MiB | Ping p95 ms | Load CPU % |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, 1 bot | 100 files of 100 KiB | 1 | 6.9 | 322.8 | 19 | 0 | 0 | 0 | 0 | 30.2 | 162 | 2.6 | 1 |
-| 4 CPU, 8 GB, 2 bots | 100 files of 100 KiB | 1 | 6 | 161.1 | 37 | 0 | 0 | 0 | 0 | 30.4 | 154 | 2.5 | 1 |
-| 4 CPU, 8 GB, 4 bots | 100 files of 100 KiB | 1 | 4.9 | 99.1 | 61 | 0 | 0 | 0 | 0 | 30.4 | 153 | 3.4 | 1 |
-| 4 CPU, 8 GB, 8 bots | 100 files of 100 KiB | 1 | 4.9 | 47.9 | 125 | 0 | 0 | 0 | 0 | 29.7 | 154 | 9.6 | 1 |
-| 4 CPU, 8 GB, MongoDB on the same server | 100 files of 100 KiB | 1 | 4.8 | 48.2 | 124 | 0 | 0 | 0 | 0 | 26.3 | 155 | 7.9 | 1 |
-| 4 CPU, 8 GB, MongoDB 10 ms away | 100 files of 100 KiB | 1 | 5.1 | 48.1 | 125 | 0 | 0 | 0 | 0 | 30.5 | 156 | 8.7 | 1 |
-| 4 CPU, 8 GB, MongoDB 100 ms away | 100 files of 100 KiB | 1 | 21.1 | 63.1 | 95 | 0 | 0 | 0 | 0 | 8 | 157 | 6.2 | 1 |
-| 4 CPU, 8 GB, MongoDB 40 ms away | 100 files of 100 KiB | 1 | 9.3 | 48.5 | 124 | 0 | 0 | 0 | 0 | 15.9 | 161 | 3.6 | 1 |
-| 1 CPU, 512 MB | 100 files of 100 KiB | 1 | 2.7 | 47.5 | 126 | 0 | 0 | 0 | 0 | 75.1 | 142 | 4.3 | 1 |
-| 1 CPU, 1 GB | 100 files of 100 KiB | 1 | 3.6 | 47.6 | 126 | 0 | 0 | 0 | 0 | 92.8 | 146 | 5.8 | 1 |
-| 2 CPU, 4 GB | 100 files of 100 KiB | 1 | 5.4 | 47.9 | 125 | 0 | 0 | 0 | 0 | 61.1 | 148 | 10 | 2 |
-| 4 CPU, 8 GB | 100 files of 100 KiB | 3 | 4.1 | 48.2 | 124 | 0 | 0 | 0 | 0 | 25.2 | 151 | 7 | 1 |
-| 8 CPU, 12 GB | 100 files of 100 KiB | 1 | 5.4 | 47.9 | 125 | 0 | 0 | 0 | 0 | 15.2 | 152 | 11.6 | 1 |
-| 12 CPU, 16 GB | 100 files of 100 KiB | 1 | 5.8 | 48 | 125 | 0 | 0 | 0 | 0 | 10.2 | 155 | 12.6 | 1 |
-| 4 CPU, 8 GB, Concurrent transfers 16 | 100 files of 100 KiB | 3 | 5.3 | 42.3 | 142 | 0 | 0 | 0 | 0 | 30.5 | 2164 | 12.3 | 1 |
-| 4 CPU, 8 GB, Concurrent transfers 8 | 100 files of 100 KiB | 3 | 4.8 | 42.2 | 142 | 0 | 0 | 0 | 0 | 26.7 | 2168 | 12.1 | 1 |
+| 4 CPU, 8 GB, 1 bot | 100 files of 100 KiB | 3 | 7.2 | 326.5 | 18 | 0 | 0 | 0 | 0 | 30.2 | 167 | 2.4 | 1 |
+| 4 CPU, 8 GB, 2 bots | 100 files of 100 KiB | 3 | 6.5 | 161.7 | 37 | 0 | 0 | 0 | 0 | 30.2 | 165 | 3.4 | 1 |
+| 4 CPU, 8 GB, 4 bots | 100 files of 100 KiB | 3 | 7.2 | 99.3 | 60 | 0 | 0 | 0 | 0 | 30.1 | 165 | 8 | 1 |
+| 4 CPU, 8 GB, 8 bots | 100 files of 100 KiB | 3 | 6.8 | 48.3 | 124 | 0 | 0 | 0 | 0 | 30 | 167 | 18.8 | 1 |
+| 4 CPU, 8 GB, MongoDB on the same server | 100 files of 100 KiB | 3 | 7.1 | 48.4 | 124 | 0 | 0 | 0 | 0 | 30 | 172 | 18.3 | 1 |
+| 4 CPU, 8 GB, MongoDB 10 ms away | 100 files of 100 KiB | 3 | 7.3 | 48.4 | 124 | 0 | 0 | 0 | 0 | 29.7 | 170 | 22.2 | 1 |
+| 4 CPU, 8 GB, MongoDB 100 ms away | 100 files of 100 KiB | 3 | 22.6 | 62.6 | 96 | 0 | 0 | 0 | 0 | 10.4 | 169 | 7.1 | 1 |
+| 4 CPU, 8 GB, MongoDB 40 ms away | 100 files of 100 KiB | 3 | 10.1 | 48.4 | 124 | 0 | 0 | 0 | 0 | 20.9 | 170 | 11.5 | 1 |
+| 1 CPU, 512 MB | 100 files of 100 KiB | 3 | 3.5 | 47.7 | 126 | 0 | 0 | 0 | 0 | 78.4 | 155 | 4.9 | 1 |
+| 1 CPU, 1 GB | 100 files of 100 KiB | 3 | 4.3 | 47.8 | 126 | 0 | 0 | 0 | 0 | 87.1 | 157 | 6.8 | 2 |
+| 2 CPU, 4 GB | 100 files of 100 KiB | 3 | 5.7 | 48.1 | 125 | 0 | 0 | 0 | 0 | 59.9 | 157 | 10.6 | 1 |
+| 4 CPU, 8 GB | 100 files of 100 KiB | 3 | 4.8 | 47.8 | 125 | 0 | 0 | 0 | 0 | 26.3 | 158 | 10.2 | 1 |
+| 8 CPU, 12 GB | 100 files of 100 KiB | 3 | 5.5 | 47.8 | 126 | 0 | 0 | 0 | 0 | 14.8 | 161 | 11.9 | 1 |
+| 12 CPU, 16 GB | 100 files of 100 KiB | 3 | 5.3 | 47.8 | 126 | 0 | 0 | 0 | 0 | 9.4 | 160 | 12 | 2 |
 
 ### Large upload
 
 | Run | Load | Runs | To the server Mbps | Then to Telegram s | Whole way Mbps | CPU % | Memory MiB | Ping p95 ms | Load CPU % | Telegram waits |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, 1 bot | 1024 MiB | 3 | 977.2 | 63.8 | 118.3 | 22.6 | 1229 | 3.9 | 6 | 66 |
-| 4 CPU, 8 GB, 2 bots | 1024 MiB | 3 | 1001.8 | 34.7 | 198.4 | 22.3 | 1235 | 4.4 | 9 | 85 |
-| 4 CPU, 8 GB, 4 bots | 1024 MiB | 3 | 975.9 | 20.2 | 296.6 | 24.1 | 1253 | 4.7 | 13 | 60 |
-| 4 CPU, 8 GB, 8 bots | 1024 MiB | 3 | 988.4 | 19.5 | 304.8 | 23 | 1248 | 4.7 | 13 | 58 |
-| 4 CPU, 8 GB, line of 100 Mbps | 256 MiB | 1 | 834 | 25.3 | 77 | 17.2 | 443 | 7.9 | 5 | 0 |
-| 4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps | 256 MiB | 1 | 869.6 | 33.7 | 59.4 | 14.2 | 996 | 11.9 | 4 | 0 |
-| 4 CPU, 8 GB, line of 500 Mbps | 256 MiB | 1 | 860.2 | 10.7 | 162.8 | 17.4 | 441 | 6.7 | 9 | 6 |
-| 4 CPU, 8 GB, line of 500 Mbps, limit of 400 Mbps | 256 MiB | 1 | 855.5 | 9.7 | 176.1 | 18.3 | 1021 | 8.7 | 8 | 0 |
-| 1 CPU, 512 MB | 1024 MiB | 3 | 922.6 | 19.6 | 297.2 | 89.7 | 512 | 5.5 | 13 | 50 |
-| 1 CPU, 1 GB | 1024 MiB | 3 | 875 | 19.8 | 289.7 | 91 | 1024 | 5.2 | 13 | 47 |
-| 2 CPU, 4 GB | 1024 MiB | 3 | 945.4 | 19.2 | 303.3 | 49 | 1241 | 5.6 | 13 | 54 |
-| 4 CPU, 8 GB | 1024 MiB | 3 | 940.2 | 18.2 | 314.6 | 22.8 | 1245 | 5 | 16 | 55 |
-| 8 CPU, 12 GB | 1024 MiB | 3 | 935.7 | 19.6 | 298.3 | 11.7 | 1258 | 5.2 | 13 | 49 |
-| 12 CPU, 16 GB | 1024 MiB | 3 | 939.7 | 19.7 | 296.4 | 7.7 | 1253 | 5.2 | 13 | 54 |
+| 4 CPU, 8 GB, 1 bot | 1024 MiB | 3 | 844.9 | 63.1 | 117.3 | 21.8 | 1246 | 4.4 | 7 | 74 |
+| 4 CPU, 8 GB, 2 bots | 1024 MiB | 3 | 808.9 | 34.6 | 190 | 22.9 | 1251 | 5.2 | 11 | 71 |
+| 4 CPU, 8 GB, 4 bots | 1024 MiB | 3 | 826.8 | 20.8 | 275.6 | 23.5 | 1265 | 5.7 | 14 | 54 |
+| 4 CPU, 8 GB, 8 bots | 1024 MiB | 3 | 845 | 23.2 | 269 | 23.3 | 1264 | 4.8 | 14 | 46 |
+| 4 CPU, 8 GB, line of 100 Mbps | 256 MiB | 3 | 812.2 | 24.6 | 78.9 | 17.6 | 458 | 8.4 | 5 | 0 |
+| 4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps | 256 MiB | 3 | 861.6 | 34.2 | 58.6 | 17.7 | 987 | 12 | 4 | 0 |
+| 4 CPU, 8 GB, line of 500 Mbps | 256 MiB | 3 | 792.4 | 11.1 | 156.2 | 16.3 | 455 | 9 | 9 | 27 |
+| 4 CPU, 8 GB, line of 500 Mbps, limit of 400 Mbps | 256 MiB | 3 | 851.1 | 9.8 | 173.6 | 18.3 | 1010 | 8.3 | 8 | 0 |
+| 1 CPU, 512 MB | 1024 MiB | 3 | 892.7 | 25.3 | 262.4 | 88.1 | 512 | 6.5 | 14 | 53 |
+| 1 CPU, 1 GB | 1024 MiB | 3 | 854.3 | 25 | 259.8 | 91.3 | 1024 | 6.4 | 14 | 50 |
+| 2 CPU, 4 GB | 1024 MiB | 3 | 879.2 | 24.2 | 266.2 | 48.7 | 1253 | 6.6 | 14 | 47 |
+| 4 CPU, 8 GB | 1024 MiB | 3 | 911.4 | 18 | 312.3 | 25.2 | 1262 | 6.5 | 16 | 54 |
+| 8 CPU, 12 GB | 1024 MiB | 3 | 881.8 | 24.7 | 266.1 | 12.6 | 1266 | 5 | 14 | 49 |
+| 12 CPU, 16 GB | 1024 MiB | 3 | 889.4 | 23 | 269.9 | 8 | 1265 | 5.1 | 14 | 48 |
+| 4 CPU, 8 GB, ten minutes | 1024 MiB | 3 | 919.7 | 20 | 292.6 | 23.3 | 1260 | 5.2 | 12 | 51 |
 
 ### Large download
 
 | Run | Load | Runs | First byte ms | Mbps | Checksum | Broken | CPU % | Memory MiB | Ping p95 ms | Load CPU % | Telegram waits |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, 1 bot | 1024 MiB, cold | 3 | 557.5 | 143.6 | equal | 0 | 14.4 | 2300 | 3.5 | 3 | 35 |
-| 4 CPU, 8 GB, 1 bot | 1024 MiB, warm | 3 | 9.5 | 5293.6 | equal | 0 | 15.4 | 2300 | 2.7 | 73 | 0 |
-| 4 CPU, 8 GB, 2 bots | 1024 MiB, cold | 3 | 466.7 | 268 | equal | 0 | 24.3 | 2316 | 5.3 | 5 | 34 |
-| 4 CPU, 8 GB, 2 bots | 1024 MiB, warm | 3 | 10.8 | 5319.1 | equal | 0 | 19.2 | 2317 | 3.1 | 73 | 0 |
-| 4 CPU, 8 GB, 4 bots | 1024 MiB, cold | 3 | 447.5 | 460.8 | equal | 0 | 30.7 | 2397 | 18.6 | 8 | 0 |
-| 4 CPU, 8 GB, 4 bots | 1024 MiB, warm | 3 | 10.4 | 5210.3 | equal | 0 | 30.2 | 2420 | 3.1 | 71 | 0 |
-| 4 CPU, 8 GB, 8 bots | 1024 MiB, cold | 3 | 2065.8 | 479.6 | equal | 0 | 30.8 | 2371 | 31.1 | 8 | 0 |
-| 4 CPU, 8 GB, 8 bots | 1024 MiB, warm | 3 | 10.5 | 5098.2 | equal | 0 | 29 | 2391 | 3 | 70 | 0 |
-| 4 CPU, 8 GB, line of 100 Mbps | 256 MiB, cold | 1 | 533.9 | 84.9 | equal | 0 | 8.1 | 746 | 26.3 | 5 | 0 |
-| 4 CPU, 8 GB, line of 100 Mbps | 256 MiB, warm | 1 | 11.7 | 95.4 | equal | 0 | 6.6 | 758 | 23.9 | 5 | 0 |
-| 4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps | 256 MiB, cold | 1 | 607.6 | 57.8 | equal | 0 | 7.3 | 745 | 6.5 | 4 | 0 |
-| 4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps | 256 MiB, warm | 1 | 18.8 | 69.6 | equal | 0 | 6 | 746 | 6 | 5 | 0 |
-| 4 CPU, 8 GB, line of 500 Mbps | 256 MiB, cold | 1 | 811.6 | 145.2 | equal | 0 | 17.6 | 802 | 32.1 | 5 | 0 |
-| 4 CPU, 8 GB, line of 500 Mbps | 256 MiB, warm | 1 | 11.5 | 477.4 | equal | 0 | 17.6 | 802 | 7.7 | 13 | 0 |
-| 4 CPU, 8 GB, line of 500 Mbps, limit of 400 Mbps | 256 MiB, cold | 1 | 454.8 | 193.1 | equal | 0 | 18.6 | 790 | 9.5 | 9 | 0 |
-| 4 CPU, 8 GB, line of 500 Mbps, limit of 400 Mbps | 256 MiB, warm | 1 | 40.1 | 340.9 | equal | 0 | 18.6 | 791 | 2 | 14 | 0 |
-| 1 CPU, 512 MB | 1024 MiB, cold | 3 | 2051.4 | 367.5 | equal | 0 | 84.4 | 512 | 26.8 | 6 | 0 |
-| 1 CPU, 512 MB | 1024 MiB, warm | 3 | 19.4 | 584.7 | equal | 0 | 83.6 | 512 | 19.1 | 10 | 0 |
-| 1 CPU, 1 GB | 1024 MiB, cold | 3 | 2667.9 | 393.9 | equal | 0 | 97 | 1020 | 49.7 | 6 | 0 |
-| 1 CPU, 1 GB | 1024 MiB, warm | 3 | 23.6 | 1006.2 | equal | 0 | 98 | 1024 | 67.1 | 16 | 0 |
-| 2 CPU, 4 GB | 1024 MiB, cold | 3 | 2270.3 | 306 | equal | 0 | 54.6 | 1856 | 32.2 | 5 | 0 |
-| 2 CPU, 4 GB | 1024 MiB, warm | 3 | 21.1 | 1536.6 | equal | 0 | 62.7 | 2104 | 26.9 | 24 | 0 |
-| 4 CPU, 8 GB | 1024 MiB, cold | 3 | 592.1 | 494.9 | equal | 0 | 29.9 | 2300 | 40.1 | 8 | 0 |
-| 4 CPU, 8 GB | 1024 MiB, warm | 3 | 10.2 | 5223.3 | equal | 0 | 29.7 | 2319 | 3 | 72 | 0 |
-| 8 CPU, 12 GB | 1024 MiB, cold | 3 | 2244.8 | 427.3 | equal | 0 | 15 | 2455 | 38.6 | 7 | 0 |
-| 8 CPU, 12 GB | 1024 MiB, warm | 3 | 12.1 | 5229.4 | equal | 0 | 14.7 | 2505 | 3.2 | 71 | 0 |
-| 12 CPU, 16 GB | 1024 MiB, cold | 3 | 1341.4 | 476.9 | equal | 0 | 10.1 | 2423 | 43.8 | 8 | 0 |
-| 12 CPU, 16 GB | 1024 MiB, warm | 3 | 13 | 5109.2 | equal | 0 | 10.1 | 2518 | 3.6 | 71 | 0 |
+| 4 CPU, 8 GB, 1 bot | 1024 MiB, cold | 3 | 631.7 | 124.9 | equal | 0 | 12.7 | 2263 | 4 | 3 | 20 |
+| 4 CPU, 8 GB, 1 bot | 1024 MiB, warm | 3 | 6 | 5183.8 | equal | 0 | 11.2 | 2264 | 6.1 | 72 | 0 |
+| 4 CPU, 8 GB, 2 bots | 1024 MiB, cold | 3 | 407.5 | 263.1 | equal | 0 | 24.5 | 2261 | 6.2 | 5 | 39 |
+| 4 CPU, 8 GB, 2 bots | 1024 MiB, warm | 3 | 6.3 | 5025 | equal | 0 | 21.5 | 2262 | 4 | 70 | 0 |
+| 4 CPU, 8 GB, 4 bots | 1024 MiB, cold | 3 | 646.5 | 458.2 | equal | 0 | 30 | 2292 | 23.5 | 8 | 0 |
+| 4 CPU, 8 GB, 4 bots | 1024 MiB, warm | 3 | 10.5 | 5159.3 | equal | 0 | 29.6 | 2293 | 4.6 | 72 | 0 |
+| 4 CPU, 8 GB, 8 bots | 1024 MiB, cold | 3 | 354.4 | 386.5 | equal | 0 | 29.2 | 2259 | 31.6 | 7 | 0 |
+| 4 CPU, 8 GB, 8 bots | 1024 MiB, warm | 3 | 7.3 | 5236.8 | equal | 0 | 29.6 | 2290 | 4.8 | 73 | 0 |
+| 4 CPU, 8 GB, line of 100 Mbps | 256 MiB, cold | 3 | 699.8 | 90.1 | equal | 0 | 10.1 | 697 | 30.3 | 5 | 0 |
+| 4 CPU, 8 GB, line of 100 Mbps | 256 MiB, warm | 3 | 5.3 | 95.4 | equal | 0 | 7.3 | 700 | 24.3 | 6 | 0 |
+| 4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps | 256 MiB, cold | 3 | 225.5 | 64.4 | equal | 0 | 7.5 | 723 | 8.2 | 5 | 0 |
+| 4 CPU, 8 GB, line of 100 Mbps, limit of 80 Mbps | 256 MiB, warm | 3 | 13.6 | 69 | equal | 0 | 6.4 | 723 | 5.8 | 5 | 0 |
+| 4 CPU, 8 GB, line of 500 Mbps | 256 MiB, cold | 3 | 692.3 | 244.7 | equal | 0 | 20.7 | 728 | 32.7 | 8 | 0 |
+| 4 CPU, 8 GB, line of 500 Mbps | 256 MiB, warm | 3 | 6.6 | 476.5 | equal | 0 | 21.2 | 730 | 9.6 | 15 | 0 |
+| 4 CPU, 8 GB, line of 500 Mbps, limit of 400 Mbps | 256 MiB, cold | 3 | 307.7 | 215.5 | equal | 0 | 18.7 | 737 | 7.4 | 10 | 0 |
+| 4 CPU, 8 GB, line of 500 Mbps, limit of 400 Mbps | 256 MiB, warm | 3 | 7.2 | 340.8 | equal | 0 | 18.2 | 737 | 1.6 | 15 | 0 |
+| 1 CPU, 512 MB | 1024 MiB, cold | 3 | 411.6 | 344.8 | equal | 0 | 87.1 | 512 | 24.7 | 6 | 0 |
+| 1 CPU, 512 MB | 1024 MiB, warm | 3 | 11.1 | 568.7 | equal | 0 | 83 | 512 | 19.4 | 10 | 0 |
+| 1 CPU, 1 GB | 1024 MiB, cold | 3 | 496.3 | 360 | equal | 0 | 96.4 | 935 | 60.2 | 6 | 0 |
+| 1 CPU, 1 GB | 1024 MiB, warm | 3 | 13.5 | 938.1 | equal | 0 | 99.3 | 1023 | 84.2 | 15 | 0 |
+| 2 CPU, 4 GB | 1024 MiB, cold | 3 | 744.4 | 400.7 | equal | 0 | 57.1 | 1621 | 39.8 | 7 | 0 |
+| 2 CPU, 4 GB | 1024 MiB, warm | 3 | 11.6 | 1312.5 | equal | 0 | 62 | 1951 | 44.6 | 21 | 0 |
+| 4 CPU, 8 GB | 1024 MiB, cold | 3 | 666.1 | 477.7 | equal | 0 | 29.9 | 2120 | 43.8 | 9 | 0 |
+| 4 CPU, 8 GB | 1024 MiB, warm | 3 | 6 | 5130.8 | equal | 0 | 30.1 | 2145 | 3.9 | 73 | 0 |
+| 8 CPU, 12 GB | 1024 MiB, cold | 3 | 438.3 | 402.1 | equal | 0 | 14.9 | 2290 | 41.3 | 7 | 0 |
+| 8 CPU, 12 GB | 1024 MiB, warm | 3 | 6.9 | 4906.4 | equal | 0 | 14.8 | 2353 | 4.6 | 71 | 0 |
+| 12 CPU, 16 GB | 1024 MiB, cold | 3 | 458.8 | 390.7 | equal | 0 | 10.1 | 2317 | 42.4 | 7 | 0 |
+| 12 CPU, 16 GB | 1024 MiB, warm | 3 | 6.7 | 4810.7 | equal | 0 | 10.2 | 2403 | 4.5 | 69 | 0 |
+| 4 CPU, 8 GB, ten minutes | 1024 MiB, cold | 3 | 525.7 | 471.4 | equal | 0 | 29 | 2168 | 45.2 | 8 | 0 |
+| 4 CPU, 8 GB, ten minutes | 1024 MiB, warm | 3 | 6.6 | 5147.8 | equal | 0 | 28.7 | 2184 | 4.4 | 71 | 0 |
 
 ### Several files, upload
 
 | Run | Load | Runs | On the server s | In Telegram s | Whole way Mbps | CPU % | Memory MiB | Ping p95 ms | Load CPU % | Telegram waits |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, 1 bot | 8 files of 128 MiB | 3 | 4.8 | 65.6 | 130.9 | 52.4 | 2252 | 6.1 | 7 | 49 |
-| 4 CPU, 8 GB, 2 bots | 8 files of 128 MiB | 3 | 4.5 | 39.9 | 216.3 | 45.5 | 2442 | 10.1 | 10 | 53 |
-| 4 CPU, 8 GB, 4 bots | 8 files of 128 MiB | 3 | 4.4 | 28.7 | 299.7 | 54.5 | 2755 | 24.8 | 13 | 86 |
-| 4 CPU, 8 GB, 8 bots | 8 files of 128 MiB | 3 | 4.5 | 35.2 | 245.1 | 50.6 | 2685 | 12.6 | 11 | 60 |
-| 4 CPU, 8 GB | 8 files of 128 MiB | 3 | 5.1 | 27.5 | 321.3 | 48.8 | 2811 | 24.1 | 15 | 0 |
-| 4 CPU, 8 GB, Concurrent transfers 16 | 8 files of 128 MiB | 3 | 5.1 | 39.4 | 218.3 | 46.9 | 1272 | 9.1 | 10 | 67 |
-| 4 CPU, 8 GB, Concurrent transfers 8 | 8 files of 128 MiB | 3 | 5.1 | 40.5 | 211.9 | 50.2 | 1280 | 6.9 | 10 | 69 |
+| 4 CPU, 8 GB, 1 bot | 8 files of 128 MiB | 3 | 5.9 | 67.7 | 127 | 52 | 2122 | 8.6 | 7 | 47 |
+| 4 CPU, 8 GB, 2 bots | 8 files of 128 MiB | 3 | 6.3 | 41.1 | 209.2 | 47.2 | 2463 | 14.3 | 10 | 64 |
+| 4 CPU, 8 GB, 4 bots | 8 files of 128 MiB | 3 | 6.2 | 27.6 | 311.5 | 49.7 | 2645 | 27.6 | 14 | 73 |
+| 4 CPU, 8 GB, 8 bots | 8 files of 128 MiB | 3 | 6.2 | 25 | 343.8 | 49.9 | 2576 | 29.1 | 15 | 0 |
+| 4 CPU, 8 GB | 8 files of 128 MiB | 3 | 5 | 25.4 | 338.6 | 53.2 | 2218 | 26.7 | 16 | 0 |
 
 ### Several files, download
 
 | Run | Load | Runs | Seconds | Total Mbps | Checksum | Broken | CPU % | Memory MiB | Ping p95 ms | Load CPU % | Telegram waits |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, 1 bot | 8 files of 128 MiB, cold | 3 | 61.7 | 139.3 | equal | 0 | 18.7 | 3020 | 6.7 | 3 | 45 |
-| 4 CPU, 8 GB, 2 bots | 8 files of 128 MiB, cold | 3 | 30.4 | 283.1 | equal | 0 | 28.9 | 3338 | 19 | 6 | 0 |
-| 4 CPU, 8 GB, 4 bots | 8 files of 128 MiB, cold | 3 | 23.1 | 371.7 | equal | 0 | 29.6 | 3214 | 33.5 | 7 | 0 |
-| 4 CPU, 8 GB, 8 bots | 8 files of 128 MiB, cold | 3 | 26.5 | 327.5 | equal | 0 | 29.6 | 2847 | 49.7 | 6 | 0 |
-| 4 CPU, 8 GB | 8 files of 128 MiB, cold | 3 | 24.9 | 345.7 | equal | 0 | 29 | 2844 | 62.3 | 7 | 0 |
-| 4 CPU, 8 GB, Concurrent transfers 16 | 8 files of 128 MiB, cold | 3 | 27.2 | 318.6 | equal | 0 | 29.4 | 2152 | 51.4 | 6 | 0 |
-| 4 CPU, 8 GB, Concurrent transfers 8 | 8 files of 128 MiB, cold | 3 | 29.3 | 312.5 | equal | 0 | 29 | 2156 | 52.6 | 6 | 0 |
+| 4 CPU, 8 GB, 1 bot | 8 files of 128 MiB, cold | 3 | 80.1 | 113.5 | equal | 0 | 17.5 | 2885 | 7 | 3 | 26 |
+| 4 CPU, 8 GB, 2 bots | 8 files of 128 MiB, cold | 3 | 31.7 | 271.3 | equal | 0 | 28.9 | 3086 | 22 | 6 | 0 |
+| 4 CPU, 8 GB, 4 bots | 8 files of 128 MiB, cold | 3 | 23.7 | 362.9 | equal | 0 | 29.4 | 2834 | 35.2 | 7 | 0 |
+| 4 CPU, 8 GB, 8 bots | 8 files of 128 MiB, cold | 3 | 25.9 | 337 | equal | 0 | 29.3 | 2585 | 55.2 | 6 | 0 |
+| 4 CPU, 8 GB | 8 files of 128 MiB, cold | 3 | 26.3 | 329.2 | equal | 0 | 28.7 | 2277 | 59.8 | 6 | 0 |
 
 ### Long upload
 
 | Run | Load | Runs | First 20 s Mbps | Last third Mbps | CPU % | Memory MiB | Ping p95 ms | Load CPU % | Telegram waits |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, long load | for 240 s | 1 | 156.5 | 600.3 | 59.3 | 2404 | 46.8 | 29 | 26 |
+| 4 CPU, 8 GB, long load | for 240 s | 3 | 363.4 | 459.3 | 67.1 | 2443 | 43.5 | 25 | 27 |
 
 ### Long download
 
 | Run | Load | Runs | First 20 s Mbps | Last third Mbps | Broken | CPU % | Memory MiB | Ping p95 ms | Load CPU % | Telegram waits |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, long load | for 240 s | 1 | 485.8 | 404.1 | 0 | 30.5 | 2658 | 80.2 | 8 | 0 |
+| 4 CPU, 8 GB, long load | for 240 s | 3 | 439.5 | 396.7 | 0 | 30.8 | 2494 | 78.8 | 8 | 0 |
 
 ### Seeking, first byte
 
 | Run | Load | Runs | Requests | p50 ms | p95 ms | p99 ms | Errors |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, 1 bot | cold cache | 3 | 20 | 127 | 164.4 | 317.7 | 0 |
-| 4 CPU, 8 GB, 1 bot | warm cache | 3 | 20 | 2.3 | 6.1 | 6.9 | 0 |
-| 4 CPU, 8 GB, 2 bots | cold cache | 3 | 20 | 117.9 | 206.2 | 238.1 | 0 |
-| 4 CPU, 8 GB, 2 bots | warm cache | 3 | 20 | 2.3 | 6.8 | 10.5 | 0 |
-| 4 CPU, 8 GB, 4 bots | cold cache | 3 | 20 | 111.8 | 126.8 | 226.8 | 0 |
-| 4 CPU, 8 GB, 4 bots | warm cache | 3 | 20 | 2.1 | 6.3 | 9.2 | 0 |
-| 4 CPU, 8 GB, 8 bots | cold cache | 3 | 20 | 114.8 | 190.1 | 232.3 | 0 |
-| 4 CPU, 8 GB, 8 bots | warm cache | 3 | 20 | 2.2 | 5.8 | 7.9 | 0 |
-| 1 CPU, 512 MB | cold cache | 3 | 20 | 122.4 | 315.6 | 553.5 | 0 |
-| 1 CPU, 512 MB | warm cache | 3 | 20 | 6.2 | 14.4 | 20.2 | 0 |
-| 1 CPU, 1 GB | cold cache | 3 | 20 | 123.8 | 480.8 | 626.7 | 0 |
-| 1 CPU, 1 GB | warm cache | 3 | 20 | 1.9 | 10.6 | 12 | 0 |
-| 2 CPU, 4 GB | cold cache | 3 | 20 | 116.9 | 335.2 | 453.2 | 0 |
-| 2 CPU, 4 GB | warm cache | 3 | 20 | 2.5 | 7.5 | 9.4 | 0 |
-| 4 CPU, 8 GB | cold cache | 3 | 20 | 119.1 | 350.1 | 460.8 | 0 |
-| 4 CPU, 8 GB | warm cache | 3 | 20 | 2.4 | 6 | 11.6 | 0 |
-| 8 CPU, 12 GB | cold cache | 3 | 20 | 114.3 | 392 | 588.8 | 0 |
-| 8 CPU, 12 GB | warm cache | 3 | 20 | 2.6 | 6.6 | 8.6 | 0 |
-| 12 CPU, 16 GB | cold cache | 3 | 20 | 114.9 | 193.6 | 294 | 0 |
-| 12 CPU, 16 GB | warm cache | 3 | 20 | 2.4 | 5.5 | 8.4 | 0 |
+| 4 CPU, 8 GB, 1 bot | cold cache | 3 | 20 | 181.4 | 246.4 | 375.7 | 0 |
+| 4 CPU, 8 GB, 1 bot | warm cache | 3 | 20 | 2.6 | 4.1 | 5.5 | 0 |
+| 4 CPU, 8 GB, 2 bots | cold cache | 3 | 20 | 120.9 | 222.1 | 380.3 | 0 |
+| 4 CPU, 8 GB, 2 bots | warm cache | 3 | 20 | 1.9 | 3.1 | 4.7 | 0 |
+| 4 CPU, 8 GB, 4 bots | cold cache | 3 | 20 | 114.6 | 158.2 | 186.3 | 0 |
+| 4 CPU, 8 GB, 4 bots | warm cache | 3 | 20 | 1.9 | 3.3 | 5.1 | 0 |
+| 4 CPU, 8 GB, 8 bots | cold cache | 3 | 20 | 116.1 | 503.7 | 536.2 | 0 |
+| 4 CPU, 8 GB, 8 bots | warm cache | 3 | 20 | 2 | 2.9 | 5.5 | 0 |
+| 1 CPU, 512 MB | cold cache | 3 | 20 | 122.2 | 370.6 | 793.4 | 0 |
+| 1 CPU, 512 MB | warm cache | 3 | 20 | 6.2 | 9 | 9.5 | 0 |
+| 1 CPU, 1 GB | cold cache | 3 | 20 | 118.1 | 456.3 | 542.7 | 0 |
+| 1 CPU, 1 GB | warm cache | 3 | 20 | 3.2 | 7.2 | 11.6 | 0 |
+| 2 CPU, 4 GB | cold cache | 3 | 20 | 115.1 | 412.9 | 471.2 | 0 |
+| 2 CPU, 4 GB | warm cache | 3 | 20 | 2.8 | 5.2 | 7.9 | 0 |
+| 4 CPU, 8 GB | cold cache | 3 | 20 | 112 | 320.9 | 451 | 0 |
+| 4 CPU, 8 GB | warm cache | 3 | 20 | 2.2 | 3.8 | 5.3 | 0 |
+| 8 CPU, 12 GB | cold cache | 3 | 20 | 117.5 | 326.2 | 439.1 | 0 |
+| 8 CPU, 12 GB | warm cache | 3 | 20 | 2.4 | 3.7 | 5.3 | 0 |
+| 12 CPU, 16 GB | cold cache | 3 | 20 | 171.3 | 878.9 | 1517.7 | 0 |
+| 12 CPU, 16 GB | warm cache | 3 | 20 | 2 | 3.2 | 4.7 | 0 |
 
 ### Viewers
 
 | Run | Load | Runs | Requests | p50 ms | p95 ms | p99 ms | Stalls | Stalled s | Total Mbps | Errors | CPU % | Memory MiB | Ping p95 ms | Load CPU % |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 4 CPU, 8 GB, 1 bot | 10 at 6 Mbps, not cached | 3 | 40 | 5.2 | 310 | 400.8 | 0 | 0 | 83.3 | 0 | 15.5 | 723 | 3 | 2 |
-| 4 CPU, 8 GB, 1 bot | 20 at 6 Mbps, not cached | 3 | 70 | 5.9 | 682.9 | 842.9 | 17 | 24.3 | 146.7 | 0 | 15.2 | 753 | 3.8 | 4 |
-| 4 CPU, 8 GB, 1 bot | 40 at 6 Mbps, not cached | 3 | 86 | 8.7 | 1670.7 | 1852.5 | 43 | 372.4 | 144.3 | 0 | 16.3 | 944 | 4.6 | 4 |
-| 4 CPU, 8 GB, 1 bot | 80 at 6 Mbps, not cached | 3 | 102 | 1235.4 | 3117.4 | 3289.4 | 22 | 292.7 | 138.1 | 0 | 18.4 | 1150 | 5.4 | 4 |
-| 4 CPU, 8 GB, 2 bots | 10 at 6 Mbps, not cached | 3 | 40 | 7.1 | 181.7 | 284.9 | 0 | 0 | 86 | 0 | 16.6 | 1084 | 3.7 | 3 |
-| 4 CPU, 8 GB, 2 bots | 20 at 6 Mbps, not cached | 3 | 80 | 9 | 375 | 444.8 | 0 | 0 | 166.4 | 0 | 20.8 | 1209 | 5.3 | 4 |
-| 4 CPU, 8 GB, 2 bots | 40 at 6 Mbps, not cached | 3 | 137 | 9.8 | 762.5 | 873.5 | 33 | 33.4 | 288.8 | 0 | 24.9 | 1157 | 7.4 | 5 |
-| 4 CPU, 8 GB, 2 bots | 80 at 6 Mbps, not cached | 3 | 201 | 31.4 | 1600 | 1756.3 | 82 | 462.1 | 384.2 | 0 | 26.5 | 1403 | 9.7 | 8 |
-| 4 CPU, 8 GB, 4 bots | 10 at 6 Mbps, not cached | 3 | 40 | 6 | 189.4 | 367.6 | 0 | 0 | 86.6 | 0 | 17.9 | 1388 | 5.6 | 2 |
-| 4 CPU, 8 GB, 4 bots | 20 at 6 Mbps, not cached | 3 | 80 | 20.5 | 310.5 | 352.4 | 0 | 0 | 172 | 0 | 17.6 | 1090 | 11.1 | 3 |
-| 4 CPU, 8 GB, 4 bots | 40 at 6 Mbps, not cached | 3 | 160 | 49.9 | 565.9 | 741.6 | 0 | 0 | 333.3 | 0 | 27.6 | 1378 | 19.1 | 6 |
-| 4 CPU, 8 GB, 4 bots | 80 at 6 Mbps, not cached | 3 | 262 | 71.1 | 1124.6 | 1249.9 | 65 | 155 | 534.8 | 0 | 28.5 | 1674 | 19.4 | 9 |
-| 4 CPU, 8 GB, 8 bots | 10 at 6 Mbps, not cached | 3 | 40 | 7.8 | 183.5 | 263.5 | 0 | 0 | 87 | 0 | 19.1 | 1456 | 5.6 | 2 |
-| 4 CPU, 8 GB, 8 bots | 20 at 6 Mbps, not cached | 3 | 80 | 24.6 | 422.6 | 585.1 | 0 | 0 | 170.3 | 0 | 17.5 | 1346 | 19.7 | 4 |
-| 4 CPU, 8 GB, 8 bots | 40 at 6 Mbps, not cached | 3 | 160 | 81.2 | 740.3 | 814.8 | 0 | 0 | 336.2 | 0 | 26.4 | 1447 | 33.5 | 6 |
-| 4 CPU, 8 GB, 8 bots | 80 at 6 Mbps, not cached | 3 | 264 | 223.8 | 1386.7 | 1567.1 | 69 | 128.4 | 541.1 | 0 | 27.9 | 1644 | 43.2 | 9 |
-| 4 CPU, 8 GB, line of 100 Mbps | 5 at 6 Mbps, cached | 1 | 20 | 21 | 50.1 | 69.8 | 0 | 0 | 41.7 | 0 | 2.5 | 750 | 62.1 | 3 |
-| 4 CPU, 8 GB, line of 100 Mbps | 10 at 6 Mbps, cached | 1 | 38 | 26.2 | 41.1 | 43.5 | 3 | 1.7 | 75.4 | 0 | 2.5 | 694 | 63.1 | 7 |
-| 4 CPU, 8 GB, line of 100 Mbps | 15 at 6 Mbps, cached | 1 | 47 | 19.3 | 33 | 35.3 | 24 | 86.8 | 76.5 | 0 | 2.3 | 698 | 44.7 | 16 |
-| 4 CPU, 8 GB, line of 100 Mbps | 20 at 6 Mbps, cached | 1 | 52 | 18.9 | 29.4 | 33 | 28 | 145.4 | 90.3 | 0 | 2.1 | 703 | 36.8 | 19 |
-| 4 CPU, 8 GB, line of 100 Mbps | 40 at 6 Mbps, cached | 1 | 47 | 47 | 66.2 | 68.2 | 2 | 11.5 | 86.6 | 0 | 1.8 | 721 | 70.9 | 20 |
-| 4 CPU, 8 GB, line of 500 Mbps | 40 at 6 Mbps, cached | 1 | 160 | 13.7 | 22.1 | 28.5 | 1 | 1.4 | 305.7 | 0 | 5.3 | 825 | 19.7 | 30 |
-| 4 CPU, 8 GB, line of 500 Mbps | 60 at 6 Mbps, cached | 1 | 187 | 15.3 | 61.6 | 104.4 | 77 | 121.3 | 368.1 | 0 | 9.1 | 790 | 21.8 | 46 |
-| 4 CPU, 8 GB, line of 500 Mbps | 80 at 6 Mbps, cached | 1 | 210 | 27.5 | 182.6 | 239.1 | 63 | 386.1 | 429.3 | 0 | 6 | 790 | 34 | 52 |
-| 4 CPU, 8 GB, line of 500 Mbps | 100 at 6 Mbps, cached | 1 | 212 | 30.1 | 193.8 | 214.8 | 95 | 784.3 | 405.9 | 0 | 10.2 | 804 | 33.8 | 60 |
-| 1 CPU, 512 MB | 40 at 6 Mbps, cached | 3 | 160 | 23.6 | 69.7 | 104.4 | 0 | 0 | 341 | 0 | 76.6 | 512 | 6.1 | 6 |
-| 1 CPU, 512 MB | 80 at 6 Mbps, cached | 3 | 320 | 133.9 | 269 | 289.7 | 0 | 0 | 673.3 | 0 | 70.4 | 512 | 13 | 11 |
-| 1 CPU, 512 MB | 120 at 6 Mbps, cached | 3 | 480 | 296.4 | 490.1 | 520.9 | 0 | 0 | 955.2 | 0 | 99.6 | 512 | 13.8 | 15 |
-| 1 CPU, 512 MB | 160 at 6 Mbps, cached | 3 | 524 | 502.4 | 873.5 | 1004.3 | 160 | 180.8 | 1097 | 0 | 99.7 | 512 | 20.8 | 16 |
-| 1 CPU, 512 MB | 200 at 6 Mbps, cached | 3 | 602 | 823.6 | 1262 | 1397.6 | 200 | 667.2 | 1162 | 0 | 99.7 | 512 | 12.7 | 18 |
-| 1 CPU, 1 GB | 40 at 6 Mbps, cached | 3 | 160 | 11.9 | 37.4 | 51.4 | 0 | 0 | 354.5 | 0 | 94.8 | 1023 | 4.7 | 6 |
-| 1 CPU, 1 GB | 80 at 6 Mbps, cached | 3 | 320 | 115.9 | 272.1 | 306.4 | 0 | 0 | 687.9 | 0 | 63.4 | 1024 | 16.7 | 10 |
-| 1 CPU, 1 GB | 120 at 6 Mbps, cached | 3 | 480 | 212.8 | 394 | 426.4 | 1 | 0.4 | 984.5 | 0 | 87.3 | 1024 | 19.4 | 13 |
-| 1 CPU, 1 GB | 160 at 6 Mbps, cached | 3 | 640 | 458.1 | 714 | 810.3 | 85 | 12.5 | 1249.5 | 0 | 99.7 | 1024 | 18.2 | 17 |
-| 1 CPU, 1 GB | 200 at 6 Mbps, cached | 3 | 657 | 572.4 | 1014.9 | 1049.7 | 199 | 224.9 | 1370.3 | 0 | 99.7 | 1024 | 20.3 | 18 |
-| 2 CPU, 4 GB | 80 at 6 Mbps, cached | 3 | 321 | 5.2 | 23.4 | 40.2 | 0 | 0 | 711.1 | 0 | 57.8 | 2104 | 3.9 | 11 |
-| 2 CPU, 4 GB | 120 at 6 Mbps, cached | 3 | 480 | 10.9 | 117.9 | 178 | 0 | 0 | 1055.7 | 0 | 32.1 | 1957 | 6.9 | 15 |
-| 2 CPU, 4 GB | 160 at 6 Mbps, cached | 3 | 640 | 38.5 | 236 | 286.3 | 0 | 0 | 1352.2 | 0 | 39.7 | 1978 | 5.3 | 18 |
-| 2 CPU, 4 GB | 200 at 6 Mbps, cached | 3 | 800 | 112.7 | 499 | 580.1 | 0 | 0 | 1627.3 | 0 | 50.1 | 1994 | 8.2 | 20 |
-| 2 CPU, 4 GB | 300 at 6 Mbps, cached | 3 | 984 | 448.7 | 1081.6 | 1268 | 273 | 346.8 | 2069.4 | 0 | 57.4 | 1937 | 11.2 | 26 |
-| 4 CPU, 8 GB | 120 at 6 Mbps, cached | 3 | 480 | 8.1 | 27.2 | 41.2 | 0 | 0 | 1066.9 | 0 | 29.5 | 2320 | 4.7 | 16 |
-| 4 CPU, 8 GB | 200 at 6 Mbps, cached | 3 | 800 | 88.9 | 231.5 | 262.3 | 0 | 0.1 | 1751.8 | 0 | 15.6 | 2323 | 29.4 | 23 |
-| 4 CPU, 8 GB | 300 at 6 Mbps, cached | 3 | 1201 | 283.7 | 766.8 | 906 | 0 | 0 | 2459.5 | 0 | 23 | 2272 | 36.1 | 31 |
-| 4 CPU, 8 GB | 400 at 6 Mbps, cached | 3 | 1600 | 668.9 | 1185.1 | 1420.1 | 131 | 18.4 | 2969.7 | 0 | 33.5 | 2214 | 33.9 | 34 |
-| 4 CPU, 8 GB | 600 at 6 Mbps, cached | 3 | 1743 | 1023.7 | 4465.2 | 4772.7 | 1019 | 3739.4 | 2940 | 0 | 37.5 | 2308 | 19.7 | 37 |
-| 4 CPU, 8 GB | 10 at 6 Mbps, not cached | 3 | 40 | 8.9 | 195.7 | 318.2 | 0 | 0 | 87.4 | 0 | 14 | 1470 | 4.9 | 2 |
-| 4 CPU, 8 GB | 20 at 6 Mbps, not cached | 3 | 80 | 24.6 | 462.9 | 651.9 | 0 | 0 | 169.9 | 0 | 18.2 | 1124 | 16.7 | 3 |
-| 4 CPU, 8 GB | 40 at 6 Mbps, not cached | 3 | 160 | 101.5 | 922.2 | 1126.1 | 0 | 0 | 331.8 | 0 | 26 | 1469 | 41.5 | 5 |
-| 4 CPU, 8 GB | 80 at 6 Mbps, not cached | 3 | 258 | 447.9 | 1478.4 | 1632 | 78 | 120.9 | 531.5 | 0 | 29 | 1763 | 38.2 | 8 |
-| 8 CPU, 12 GB | 120 at 6 Mbps, cached | 3 | 480 | 7.8 | 26.1 | 32 | 0 | 0 | 1068.1 | 0 | 14.7 | 2498 | 4.9 | 15 |
-| 8 CPU, 12 GB | 200 at 6 Mbps, cached | 3 | 800 | 92.3 | 268.5 | 321.5 | 0 | 0 | 1741.9 | 0 | 8 | 2347 | 32.9 | 22 |
-| 8 CPU, 12 GB | 300 at 6 Mbps, cached | 3 | 1201 | 290.4 | 716.6 | 860.3 | 0 | 0 | 2449.6 | 0 | 10.4 | 2316 | 33.1 | 30 |
-| 8 CPU, 12 GB | 400 at 6 Mbps, cached | 3 | 1602 | 601.8 | 1160.8 | 1380.8 | 90 | 12.2 | 3040.7 | 0 | 15.4 | 2375 | 33.8 | 35 |
-| 8 CPU, 12 GB | 600 at 6 Mbps, cached | 3 | 1678 | 1010.9 | 4433.8 | 4701.1 | 1001 | 3267.2 | 2898.9 | 0 | 16.2 | 2461 | 15.4 | 35 |
-| 12 CPU, 16 GB | 120 at 6 Mbps, cached | 3 | 480 | 7.2 | 25.7 | 33.4 | 0 | 0 | 1066.6 | 0 | 10.3 | 2518 | 4.3 | 15 |
-| 12 CPU, 16 GB | 200 at 6 Mbps, cached | 3 | 800 | 99.3 | 272 | 308.6 | 0 | 0 | 1756.7 | 0 | 5 | 2339 | 32.4 | 24 |
-| 12 CPU, 16 GB | 300 at 6 Mbps, cached | 3 | 1200 | 282.2 | 752.9 | 897.9 | 0 | 0 | 2475.9 | 0 | 7.6 | 2289 | 36.5 | 30 |
-| 12 CPU, 16 GB | 400 at 6 Mbps, cached | 3 | 1601 | 612.6 | 1130.5 | 1335.3 | 79 | 13.5 | 3024.4 | 0 | 9.8 | 2351 | 45.5 | 35 |
-| 12 CPU, 16 GB | 600 at 6 Mbps, cached | 3 | 1785 | 1094.2 | 4401.1 | 4647.4 | 1066 | 2974.5 | 3066.8 | 0 | 12.5 | 2436 | 18.1 | 35 |
+| 4 CPU, 8 GB, 1 bot | 10 at 6 Mbps, not cached | 3 | 38 | 5.8 | 614.1 | 697.8 | 6 | 6.3 | 76.5 | 0 | 13.3 | 891 | 3.9 | 2 |
+| 4 CPU, 8 GB, 1 bot | 20 at 6 Mbps, not cached | 3 | 55 | 7.1 | 1059.9 | 1243.6 | 20 | 105.4 | 108.8 | 0 | 13.8 | 773 | 5.4 | 3 |
+| 4 CPU, 8 GB, 1 bot | 40 at 6 Mbps, not cached | 3 | 75 | 440.4 | 2226.4 | 2397.3 | 32 | 310.6 | 116.9 | 0 | 14.2 | 896 | 5.3 | 3 |
+| 4 CPU, 8 GB, 1 bot | 80 at 6 Mbps, not cached | 3 | 93 | 2626.6 | 5688.5 | 6028.5 | 13 | 164 | 117.1 | 0 | 13.7 | 1029 | 7 | 4 |
+| 4 CPU, 8 GB, 2 bots | 10 at 6 Mbps, not cached | 3 | 40 | 9.9 | 190.9 | 220.5 | 0 | 0 | 86.1 | 0 | 13.3 | 850 | 4.6 | 2 |
+| 4 CPU, 8 GB, 2 bots | 20 at 6 Mbps, not cached | 3 | 80 | 13 | 356.3 | 438.8 | 0 | 0 | 165.1 | 0 | 20.6 | 745 | 6.2 | 4 |
+| 4 CPU, 8 GB, 2 bots | 40 at 6 Mbps, not cached | 3 | 143 | 13.8 | 834.8 | 984.4 | 30 | 32.3 | 307.3 | 0 | 25.7 | 1059 | 9.5 | 6 |
+| 4 CPU, 8 GB, 2 bots | 80 at 6 Mbps, not cached | 3 | 201 | 26.8 | 1630 | 1802.2 | 80 | 475.3 | 387.9 | 0 | 27.5 | 1324 | 14.7 | 8 |
+| 4 CPU, 8 GB, 4 bots | 10 at 6 Mbps, not cached | 3 | 40 | 10.6 | 201.2 | 248.1 | 0 | 0 | 86.7 | 0 | 14.4 | 1146 | 5.7 | 2 |
+| 4 CPU, 8 GB, 4 bots | 20 at 6 Mbps, not cached | 3 | 80 | 33 | 302.5 | 349.4 | 0 | 0 | 169.9 | 0 | 19 | 1133 | 12.7 | 3 |
+| 4 CPU, 8 GB, 4 bots | 40 at 6 Mbps, not cached | 3 | 160 | 55.4 | 658.2 | 798.4 | 3 | 0.3 | 328 | 0 | 28.4 | 1262 | 24.1 | 6 |
+| 4 CPU, 8 GB, 4 bots | 80 at 6 Mbps, not cached | 3 | 250 | 71.8 | 1301.9 | 1434.1 | 76 | 279.1 | 509.5 | 0 | 28.3 | 1558 | 27.7 | 9 |
+| 4 CPU, 8 GB, 8 bots | 10 at 6 Mbps, not cached | 3 | 40 | 9.5 | 195 | 577.1 | 0 | 0 | 85.3 | 0 | 14.8 | 1295 | 5.7 | 2 |
+| 4 CPU, 8 GB, 8 bots | 20 at 6 Mbps, not cached | 3 | 80 | 24.9 | 424.2 | 819.9 | 0 | 0 | 170.4 | 0 | 19.7 | 1180 | 18.2 | 4 |
+| 4 CPU, 8 GB, 8 bots | 40 at 6 Mbps, not cached | 3 | 160 | 112 | 742.4 | 1141.7 | 1 | 0.5 | 330.2 | 0 | 27.1 | 1171 | 37.4 | 6 |
+| 4 CPU, 8 GB, 8 bots | 80 at 6 Mbps, not cached | 3 | 252 | 520.9 | 1256.8 | 1399.6 | 77 | 139.4 | 520.6 | 0 | 28 | 1456 | 35.8 | 9 |
+| 4 CPU, 8 GB, line of 100 Mbps | 5 at 6 Mbps, cached | 3 | 20 | 23.6 | 48.9 | 59.4 | 0 | 0 | 41.3 | 0 | 2.5 | 699 | 68.4 | 3 |
+| 4 CPU, 8 GB, line of 100 Mbps | 10 at 6 Mbps, cached | 3 | 37 | 27.2 | 70.3 | 74.9 | 8 | 3.2 | 72.7 | 0 | 3.1 | 702 | 78.2 | 6 |
+| 4 CPU, 8 GB, line of 100 Mbps | 15 at 6 Mbps, cached | 3 | 44 | 20.4 | 41.9 | 49.2 | 15 | 54.1 | 86.6 | 0 | 2.5 | 700 | 56.5 | 13 |
+| 4 CPU, 8 GB, line of 100 Mbps | 20 at 6 Mbps, cached | 3 | 47 | 23.5 | 70.2 | 76.6 | 18 | 127.6 | 84.1 | 0 | 2.4 | 704 | 68.5 | 14 |
+| 4 CPU, 8 GB, line of 100 Mbps | 40 at 6 Mbps, cached | 3 | 52 | 38.3 | 57.2 | 66.6 | 9 | 98.3 | 89.9 | 0 | 2.7 | 714 | 66.7 | 22 |
+| 4 CPU, 8 GB, line of 500 Mbps | 40 at 6 Mbps, cached | 3 | 160 | 12.8 | 28.8 | 49.1 | 0 | 0.4 | 304.9 | 0 | 7.1 | 764 | 22.1 | 33 |
+| 4 CPU, 8 GB, line of 500 Mbps | 60 at 6 Mbps, cached | 3 | 189 | 20.5 | 80.8 | 102.4 | 58 | 128.5 | 369 | 0 | 6.1 | 743 | 29.2 | 44 |
+| 4 CPU, 8 GB, line of 500 Mbps | 80 at 6 Mbps, cached | 3 | 246 | 25.8 | 154.1 | 205.2 | 128 | 445.5 | 422.9 | 0 | 7.8 | 757 | 29.3 | 61 |
+| 4 CPU, 8 GB, line of 500 Mbps | 100 at 6 Mbps, cached | 3 | 221 | 29.4 | 195.2 | 245.9 | 97 | 793.8 | 405 | 0 | 8.9 | 773 | 33.7 | 63 |
+| 1 CPU, 512 MB | 40 at 6 Mbps, cached | 3 | 160 | 31.8 | 91.2 | 141.9 | 0 | 0 | 351.1 | 0 | 73.9 | 512 | 9.3 | 7 |
+| 1 CPU, 512 MB | 80 at 6 Mbps, cached | 3 | 320 | 163.8 | 359.6 | 383.3 | 0 | 0 | 670.3 | 0 | 81.3 | 512 | 13.2 | 12 |
+| 1 CPU, 512 MB | 120 at 6 Mbps, cached | 3 | 480 | 430.4 | 586.3 | 664.5 | 0 | 0 | 941.6 | 0 | 98.5 | 512 | 15.9 | 15 |
+| 1 CPU, 512 MB | 160 at 6 Mbps, cached | 3 | 495 | 654.3 | 1012.8 | 1062.4 | 160 | 374.3 | 987 | 0 | 99.6 | 512 | 18.5 | 16 |
+| 1 CPU, 512 MB | 200 at 6 Mbps, cached | 3 | 601 | 805.4 | 1359.8 | 1465.5 | 275 | 957.7 | 1113.3 | 0 | 99.5 | 512 | 16.5 | 18 |
+| 1 CPU, 1 GB | 40 at 6 Mbps, cached | 3 | 160 | 24.7 | 123.1 | 189.4 | 0 | 0 | 351.5 | 0 | 91.2 | 1024 | 7.3 | 6 |
+| 1 CPU, 1 GB | 80 at 6 Mbps, cached | 3 | 320 | 156.3 | 346 | 385.5 | 0 | 0.1 | 679.2 | 0 | 63 | 1024 | 26.2 | 11 |
+| 1 CPU, 1 GB | 120 at 6 Mbps, cached | 3 | 480 | 280.5 | 444.4 | 486.8 | 0 | 0 | 980.3 | 0 | 95.8 | 1024 | 21.7 | 14 |
+| 1 CPU, 1 GB | 160 at 6 Mbps, cached | 3 | 640 | 452.4 | 685.7 | 704.1 | 93 | 13.7 | 1233.2 | 0 | 99.6 | 1024 | 23.1 | 18 |
+| 1 CPU, 1 GB | 200 at 6 Mbps, cached | 3 | 606 | 630.1 | 1000.1 | 1042.2 | 200 | 371.9 | 1213.9 | 0 | 98.6 | 1024 | 22.9 | 17 |
+| 2 CPU, 4 GB | 80 at 6 Mbps, cached | 3 | 320 | 6.2 | 31.5 | 65.5 | 0 | 0 | 710.9 | 0 | 64.3 | 1981 | 4.3 | 11 |
+| 2 CPU, 4 GB | 120 at 6 Mbps, cached | 3 | 480 | 18.4 | 177.2 | 239.3 | 0 | 0 | 1019.5 | 0 | 36 | 1925 | 8.3 | 15 |
+| 2 CPU, 4 GB | 160 at 6 Mbps, cached | 3 | 640 | 16.5 | 418.4 | 476.7 | 0 | 0 | 1355 | 0 | 43.3 | 1905 | 9.9 | 17 |
+| 2 CPU, 4 GB | 200 at 6 Mbps, cached | 3 | 801 | 55.5 | 583.7 | 694.6 | 0 | 0 | 1647.2 | 0 | 47.1 | 1914 | 16 | 20 |
+| 2 CPU, 4 GB | 300 at 6 Mbps, cached | 3 | 1101 | 412 | 1356.8 | 1467.7 | 152 | 214 | 2163.1 | 0 | 58.3 | 1959 | 24.8 | 28 |
+| 4 CPU, 8 GB | 120 at 6 Mbps, cached | 3 | 481 | 13.9 | 66.5 | 78.1 | 0 | 0 | 1066.7 | 0 | 30.1 | 2147 | 10.7 | 17 |
+| 4 CPU, 8 GB | 200 at 6 Mbps, cached | 3 | 801 | 69.1 | 225.4 | 247.8 | 0 | 0 | 1750.4 | 0 | 14.9 | 2150 | 29 | 24 |
+| 4 CPU, 8 GB | 300 at 6 Mbps, cached | 3 | 1201 | 509.1 | 764.3 | 794.2 | 1 | 1 | 2369.8 | 0 | 29.9 | 2171 | 26.4 | 31 |
+| 4 CPU, 8 GB | 400 at 6 Mbps, cached | 3 | 1204 | 900.3 | 1293.7 | 1364 | 400 | 1181.6 | 2310.4 | 0 | 26.1 | 2177 | 22.9 | 30 |
+| 4 CPU, 8 GB | 600 at 6 Mbps, cached | 3 | 1217 | 1957 | 2641.9 | 2726.7 | 615 | 6924 | 1946.5 | 0 | 29.9 | 2339 | 16.1 | 31 |
+| 4 CPU, 8 GB | 10 at 6 Mbps, not cached | 3 | 40 | 15 | 243.5 | 306.4 | 0 | 0 | 87.1 | 0 | 12 | 1096 | 7 | 2 |
+| 4 CPU, 8 GB | 20 at 6 Mbps, not cached | 3 | 80 | 25 | 492.2 | 700.5 | 0 | 0 | 171.3 | 0 | 18.8 | 809 | 20.3 | 4 |
+| 4 CPU, 8 GB | 40 at 6 Mbps, not cached | 3 | 160 | 127 | 925.5 | 1301.3 | 0 | 0 | 332.5 | 0 | 27.2 | 1152 | 47.1 | 6 |
+| 4 CPU, 8 GB | 80 at 6 Mbps, not cached | 3 | 244 | 583.5 | 1327 | 1548.3 | 80 | 201.8 | 492.9 | 0 | 28.5 | 1436 | 47.3 | 8 |
+| 8 CPU, 12 GB | 120 at 6 Mbps, cached | 3 | 480 | 10.8 | 43 | 66.6 | 0 | 0 | 1067.4 | 0 | 14.8 | 2354 | 9 | 15 |
+| 8 CPU, 12 GB | 200 at 6 Mbps, cached | 3 | 801 | 80 | 237.7 | 272.9 | 0 | 0 | 1761.9 | 0 | 7.9 | 2317 | 34.3 | 23 |
+| 8 CPU, 12 GB | 300 at 6 Mbps, cached | 3 | 1200 | 363.1 | 653.8 | 686.6 | 43 | 5.6 | 2419.7 | 0 | 16.5 | 2341 | 38.9 | 31 |
+| 8 CPU, 12 GB | 400 at 6 Mbps, cached | 3 | 1205 | 847.9 | 1240.5 | 1312.9 | 400 | 901.1 | 2380 | 0 | 15.7 | 2385 | 33.5 | 29 |
+| 8 CPU, 12 GB | 600 at 6 Mbps, cached | 3 | 1227 | 1853 | 2350.1 | 2418.1 | 616 | 6157.6 | 2077.1 | 0 | 15.5 | 2489 | 19.5 | 31 |
+| 12 CPU, 16 GB | 120 at 6 Mbps, cached | 3 | 480 | 10.2 | 36.8 | 46 | 0 | 0 | 1068 | 0 | 10.3 | 2404 | 6.3 | 16 |
+| 12 CPU, 16 GB | 200 at 6 Mbps, cached | 3 | 800 | 122.1 | 304.4 | 334.6 | 0 | 0 | 1730.5 | 0 | 5.9 | 2352 | 42.6 | 25 |
+| 12 CPU, 16 GB | 300 at 6 Mbps, cached | 3 | 1201 | 378.1 | 663.1 | 692.4 | 0 | 0.2 | 2436.1 | 0 | 9.3 | 2339 | 66.1 | 32 |
+| 12 CPU, 16 GB | 400 at 6 Mbps, cached | 3 | 1204 | 905.2 | 1260.4 | 1312.1 | 401 | 943.8 | 2350.8 | 0 | 10 | 2399 | 47.7 | 31 |
+| 12 CPU, 16 GB | 600 at 6 Mbps, cached | 3 | 1232 | 1884.7 | 2443.6 | 2499.9 | 617 | 6214.1 | 2064.2 | 0 | 11 | 2510 | 22.7 | 32 |
+| 4 CPU, 8 GB, ten minutes | 300 at 6 Mbps, cached | 3 | 32491 | 135.2 | 418.4 | 595.9 | 82 | 51.2 | 1812.2 | 0 | 29.1 | 2205 | 20 | 19 |
 
 ### Restart during uploads
 
 | Run | Load | Runs | Ready again s | Lost | Twice | Wrong checksums | Broken | Errors |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 CPU, 512 MB, restart | 100 accepted files, 5 saved before | 1 | 6.1 | 0 | 0 | 0 | 0 | 0 |
-| 4 CPU, 8 GB, restart | 100 accepted files, 7 saved before | 1 | 6.5 | 0 | 0 | 0 | 0 | 0 |
+| 1 CPU, 512 MB, restart | 100 accepted files, 5 saved before | 3 | 6.9 | 0 | 0 | 0 | 0 | 0 |
+| 4 CPU, 8 GB, restart | 100 accepted files, 7 saved before | 1 | 6.9 | 0 | 0 | 0 | 0 | 0 |
+| 4 CPU, 8 GB, restart | 100 accepted files, 20 saved before | 1 | 6.5 | 0 | 0 | 0 | 0 | 0 |
+| 4 CPU, 8 GB, restart | 100 accepted files, 26 saved before | 1 | 7.3 | 0 | 0 | 0 | 0 | 0 |
 
 <!-- results:end -->
 
@@ -505,7 +505,7 @@ On 28 and 29 December 2026, with revision `7e88039b` of the `dev` branch, before
 - **The drive** was empty at the start, with encryption on. It used 11 bots that also belong to a public
   demo on the same server. Nobody uploaded there at that time, as far as we know. Backups and the Main
   Bot were off.
-- **Order:** the groups (sizes, browsing, bots, Concurrent transfers) took turns, three times during
+- **Order:** the groups (sizes, browsing, bots) took turns, three times during
   four hours. The database runs and the large drives were each repeated three times in a row.
 - **Measured once:** the slow lines, the restarts, the four minutes without a pause, and 100 small files
   for most sizes and numbers of bots. Look at the column **Runs**.
@@ -513,17 +513,12 @@ On 28 and 29 December 2026, with revision `7e88039b` of the `dev` branch, before
   the containers.
 - **The large drives** held only names and sizes, and ran without a connection to Telegram.
 - **How far the runs differ:** uploads of one large file by up to 15 %, downloads by up to 27 %. With
-  2 CPU, one download was half as fast as the other two. Eight files at once differ by up to 46 %, and
-  their downloads with 8 concurrent transfers by 83 %. Groups of 300 people waited up to eight times
+  2 CPU, one download was half as fast as the other two. Groups of 300 people waited up to eight times
   longer in the first round than in the third. We do not know why. In the drive with 1,000,000 items, the
   slowest 5 % of 100 people waited 0.6 to 1.5 seconds.
 
 **Known mistakes of these runs.** All results on this page are of revision `7e88039b`. Later versions differ:
 
-- **8 files at once:** the runs with 8 and 16 concurrent transfers sent them right after a start of
-  TGDrive, all others later. After a start, that revision sent one file at a time and allowed one more every five
-  seconds. So these runs show the start and [not the setting](../speed.md#many-files-at-once). The 100 small
-  files were sent in the opposite order, so their difference says nothing about the setting either.
 - **600 and 1,000 people:** the waits of about 15 seconds were new connections. That revision accepted
   one in each turn of its event loop, while people with an open connection went on.
 - **100 people in the drive with 1,000,000 items:** each search read the whole path of up to 2,000 folders one
