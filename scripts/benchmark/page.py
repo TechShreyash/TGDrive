@@ -182,7 +182,7 @@ def _gain(before: float, after: float, unit: str, *, less: bool = False) -> str:
 
 
 def _gains(numbers: Numbers) -> Block:
-    one, two, four, eight = (run for _, run in BOTS[:4])
+    one, _, four, eight = (run for _, run in BOTS[:4])
     near, far = DISTANCES[0][1], DISTANCES[2][1]
     slow = f"{FULL}, line of 100 Mbps"
     rows: list[list[str | float]] = [
@@ -231,9 +231,9 @@ def _gains(numbers: Numbers) -> Block:
         ],
         [
             "More viewers of videos that nobody opened before",
-            "[Eleven bots](#more-bots) instead of two",
+            "[Eleven bots](#more-bots) instead of four",
             _gain(
-                numbers.viewers(two, "not cached"),
+                numbers.viewers(four, "not cached"),
                 numbers.viewers(FULL, "not cached"),
                 " viewers",
             ),

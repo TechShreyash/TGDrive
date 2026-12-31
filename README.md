@@ -38,7 +38,7 @@ An open-source alternative to Google Drive that you run yourself.<br>Your files 
   <a href="docs/new-user-guide.md"><img src="docs/assets/readme/card-private.webp" alt="Encrypted before it leaves: your server locks every upload with your own key. Telegram sees only random names and can't read the files" width="410"></a>
   <a href="docs/guides/files.md#open-preview-and-download"><img src="docs/assets/readme/card-watch.webp" alt="Watch without downloading: jump to any moment, and go on where you stopped, also on another device" width="410"></a>
   <a href="docs/guides/webdav.md"><img src="docs/assets/readme/card-computer.webp" alt="A folder on your computer: mount your drive, copy to it, or keep a folder in sync with rclone" width="410"></a>
-  <a href="docs/speed.md#more-bots"><img src="docs/assets/readme/card-speed.webp" alt="More bots, more speed: one bot sent a large file to Telegram at 134 Mbps, two bots at 247, four bots at 427" width="410"></a>
+  <a href="docs/speed.md#more-bots"><img src="docs/assets/readme/card-speed.webp" alt="More bots, more speed: one bot sent a large file to Telegram at 144 Mbps, two bots at 241, four bots at 452" width="410"></a>
   <a href="docs/guides/import.md"><img src="docs/assets/readme/card-add.webp" alt="Add files from anywhere: from your device, a web link, a torrent, or by forwarding them to your Telegram bot" width="410"></a>
   <a href="docs/guides/files.md"><img src="docs/assets/readme/card-open.webp" alt="Open files in the browser: photos, music, PDFs with search, and what is inside an archive" width="410"></a>
   <a href="docs/guides/share.md"><img src="docs/assets/readme/card-share.webp" alt="Share with a link: send one file or a whole folder, with a password and an end date" width="410"></a>

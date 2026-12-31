@@ -1,33 +1,33 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 302" width="520" height="302" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
 <title>Download a file of 1 GiB and Jump to another place in a video</title>
-<desc>Download a file of 1 GiB (Mbps, more is better). From Telegram: 478; From the cache: 5,131. Jump to another place in a video (ms until the first byte, half are at least this fast). From Telegram: 112; From the cache: 2.2.</desc>
+<desc>Download a file of 1 GiB (Mbps, more is better). From Telegram: 483; From the cache: 4,551. Jump to another place in a video (ms until the first byte, half are at least this fast). From Telegram: 121; From the cache: 2.6.</desc>
 <rect x="0.5" y="0.5" width="519" height="301" rx="10" fill="#11161e" stroke="#354151"/>
 <text x="16.0" y="31.0" fill="#edf2fa" font-size="15" font-weight="600">Download a file of 1 GiB</text>
 <text x="16.0" y="50.0" fill="#acb8c9" font-size="13">Mbps, more is better</text>
 <path d="M147.8 63.0V123.0" stroke="#2c3543"/>
 <text x="147.8" y="140.0" fill="#acb8c9" font-size="13" text-anchor="middle">0</text>
-<path d="M265.8 63.0V123.0" stroke="#2c3543"/>
-<text x="265.8" y="140.0" fill="#acb8c9" font-size="13" text-anchor="middle">2,000</text>
-<path d="M383.8 63.0V123.0" stroke="#2c3543"/>
-<text x="383.8" y="140.0" fill="#acb8c9" font-size="13" text-anchor="middle">4,000</text>
+<path d="M280.8 63.0V123.0" stroke="#2c3543"/>
+<text x="280.8" y="140.0" fill="#acb8c9" font-size="13" text-anchor="middle">2,000</text>
+<path d="M413.9 63.0V123.0" stroke="#2c3543"/>
+<text x="413.9" y="140.0" fill="#acb8c9" font-size="13" text-anchor="middle">4,000</text>
 <text x="16.0" y="83.0" fill="#edf2fa" font-size="15">From Telegram</text>
-<path fill="#5b9bff" d="M147.8 69h24.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-24.2z"/>
-<text x="182.0" y="83.0" fill="#edf2fa" font-size="15" font-weight="600">478</text>
+<path fill="#5b9bff" d="M147.8 69h28.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-28.1z"/>
+<text x="185.9" y="83.0" fill="#edf2fa" font-size="15" font-weight="600">483</text>
 <text x="16.0" y="113.0" fill="#edf2fa" font-size="15">From the cache</text>
 <path fill="#5b9bff" d="M147.8 99h298.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-298.7z"/>
-<text x="456.5" y="113.0" fill="#edf2fa" font-size="15" font-weight="600">5,131</text>
+<text x="456.5" y="113.0" fill="#edf2fa" font-size="15" font-weight="600">4,551</text>
 <text x="16.0" y="177.0" fill="#edf2fa" font-size="15" font-weight="600">Jump to another place in a video</text>
 <text x="16.0" y="196.0" fill="#acb8c9" font-size="13">ms until the first byte, half are at least this fast</text>
 <path d="M147.8 209.0V269.0" stroke="#2c3543"/>
 <text x="147.8" y="286.0" fill="#acb8c9" font-size="13" text-anchor="middle">0</text>
-<path d="M290.7 209.0V269.0" stroke="#2c3543"/>
-<text x="290.7" y="286.0" fill="#acb8c9" font-size="13" text-anchor="middle">50</text>
-<path d="M433.6 209.0V269.0" stroke="#2c3543"/>
-<text x="433.6" y="286.0" fill="#acb8c9" font-size="13" text-anchor="middle">100</text>
+<path d="M279.9 209.0V269.0" stroke="#2c3543"/>
+<text x="279.9" y="286.0" fill="#acb8c9" font-size="13" text-anchor="middle">50</text>
+<path d="M411.9 209.0V269.0" stroke="#2c3543"/>
+<text x="411.9" y="286.0" fill="#acb8c9" font-size="13" text-anchor="middle">100</text>
 <text x="16.0" y="229.0" fill="#edf2fa" font-size="15">From Telegram</text>
 <path fill="#5b9bff" d="M147.8 215h316.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-316.1z"/>
-<text x="473.9" y="229.0" fill="#edf2fa" font-size="15" font-weight="600">112</text>
+<text x="473.9" y="229.0" fill="#edf2fa" font-size="15" font-weight="600">121</text>
 <text x="16.0" y="259.0" fill="#edf2fa" font-size="15">From the cache</text>
-<path fill="#5b9bff" d="M147.8 245h2.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-2.3z"/>
-<text x="160.1" y="259.0" fill="#edf2fa" font-size="15" font-weight="600">2.2</text>
+<path fill="#5b9bff" d="M147.8 245h2.9a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-2.9z"/>
+<text x="160.7" y="259.0" fill="#edf2fa" font-size="15" font-weight="600">2.6</text>
 </svg>

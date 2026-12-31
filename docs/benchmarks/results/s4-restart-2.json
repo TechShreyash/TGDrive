@@ -1,18 +1,18 @@
 {
   "format": "tgdrive-benchmark/1",
   "label": "4 CPU, 8 GB, restart",
-  "date": "2026-12-29",
-  "revision": "93f170fb",
+  "date": "2026-12-31",
+  "revision": "ddce83e3",
   "hardware": "App limited to 4 CPU, 8 GB, MongoDB on the same server",
   "load_from": "the same server, other cores",
   "environment": {
     "cpu_cores": 4.0,
     "memory_mib": 8192,
-    "used_mib": 2117,
+    "used_mib": 2090,
     "accounts": 11,
     "uploads_at_once": 4,
-    "files": 24,
-    "folders": 3
+    "files": 125,
+    "folders": 9
   },
   "options": {
     "seconds": 15,
@@ -55,12 +55,12 @@
   "results": [
     {
       "scenario": "Restart during uploads",
-      "load": "100 accepted files, 20 saved before",
+      "load": "100 accepted files, 25 saved before",
       "lost": 0,
       "twice": 0,
       "wrong_checksums": 0,
       "broken_downloads": 0,
-      "ready_seconds": 6.5,
+      "ready_seconds": 6.7,
       "errors": {},
       "jobs": {
         "completed": 100

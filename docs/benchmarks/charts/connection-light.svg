@@ -1,26 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 362" width="520" height="362" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
 <title>Viewers of one cached video and 25 people browse, line of 100 Mbps</title>
-<desc>Viewers of one cached video (6 Mbps each, at most 1 stop for 100 people, more is better). 100 Mbps: 5; 500 Mbps: 40; No limit: 300. 25 people browse, line of 100 Mbps (ms until 95 % of the answers are there, less is better). No downloads: 81; Downloads: 129; Limited to 80 %: 108.</desc>
+<desc>Viewers of one cached video (6 Mbps each, at most 1 stop for 100 people, more is better). 100 Mbps: 5; 500 Mbps: 40; No limit: 200. 25 people browse, line of 100 Mbps (ms until 95 % of the answers are there, less is better). No downloads: 81; Downloads: 129; Limited to 80 %: 108.</desc>
 <rect x="0.5" y="0.5" width="519" height="361" rx="10" fill="#ffffff" stroke="#d5dfea"/>
 <text x="16.0" y="31.0" fill="#1b2636" font-size="15" font-weight="600">Viewers of one cached video</text>
 <text x="16.0" y="50.0" fill="#536176" font-size="13">6 Mbps each, at most 1 stop for 100 people, more is better</text>
 <path d="M95.6 63.0V153.0" stroke="#e3eaf3"/>
 <text x="95.6" y="170.0" fill="#536176" font-size="13" text-anchor="middle">0</text>
-<path d="M219.7 63.0V153.0" stroke="#e3eaf3"/>
-<text x="219.7" y="170.0" fill="#536176" font-size="13" text-anchor="middle">100</text>
-<path d="M343.8 63.0V153.0" stroke="#e3eaf3"/>
-<text x="343.8" y="170.0" fill="#536176" font-size="13" text-anchor="middle">200</text>
+<path d="M281.8 63.0V153.0" stroke="#e3eaf3"/>
+<text x="281.8" y="170.0" fill="#536176" font-size="13" text-anchor="middle">100</text>
 <path d="M467.9 63.0V153.0" stroke="#e3eaf3"/>
-<text x="467.9" y="170.0" fill="#536176" font-size="13" text-anchor="middle">300</text>
+<text x="467.9" y="170.0" fill="#536176" font-size="13" text-anchor="middle">200</text>
 <text x="16.0" y="83.0" fill="#1b2636" font-size="15">100 Mbps</text>
-<path fill="#1763c6" d="M95.6 69h2.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-2.2z"/>
-<text x="107.8" y="83.0" fill="#1b2636" font-size="15" font-weight="600">5</text>
+<path fill="#1763c6" d="M95.6 69h5.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-5.3z"/>
+<text x="110.9" y="83.0" fill="#1b2636" font-size="15" font-weight="600">5</text>
 <text x="16.0" y="113.0" fill="#1b2636" font-size="15">500 Mbps</text>
-<path fill="#1763c6" d="M95.6 99h45.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-45.6z"/>
-<text x="151.2" y="113.0" fill="#1b2636" font-size="15" font-weight="600">40</text>
+<path fill="#1763c6" d="M95.6 99h70.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-70.5z"/>
+<text x="176.1" y="113.0" fill="#1b2636" font-size="15" font-weight="600">40</text>
 <text x="16.0" y="143.0" fill="#1b2636" font-size="15">No limit</text>
 <path fill="#1763c6" d="M95.6 129h368.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-368.3z"/>
-<text x="473.9" y="143.0" fill="#1b2636" font-size="15" font-weight="600">300</text>
+<text x="473.9" y="143.0" fill="#1b2636" font-size="15" font-weight="600">200</text>
 <text x="16.0" y="207.0" fill="#1b2636" font-size="15" font-weight="600">25 people browse, line of 100 Mbps</text>
 <text x="16.0" y="226.0" fill="#536176" font-size="13">ms until 95 % of the answers are there, less is better</text>
 <path d="M156.5 239.0V329.0" stroke="#e3eaf3"/>

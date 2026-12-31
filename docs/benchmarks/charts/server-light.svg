@@ -1,61 +1,59 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 808" width="520" height="808" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
 <title>Viewers of one popular video and Downloading a cached file of 1 GiB and Pages for 600 people who browse at once</title>
-<desc>Viewers of one popular video (6 Mbps each, at most 1 stop for 100 people, more is better). 1 CPU, 512 MB: 120; 1 CPU, 1 GB: 120; 2 CPU, 4 GB: 200; 4 CPU, 8 GB: 300; 8 CPU, 12 GB: 200; 12 CPU, 16 GB: 300. Downloading a cached file of 1 GiB (Mbps, more is better). 1 CPU, 512 MB: 569; 1 CPU, 1 GB: 938; 2 CPU, 4 GB: 1,312; 4 CPU, 8 GB: 5,131; 8 CPU, 12 GB: 4,906; 12 CPU, 16 GB: 4,811. Pages for 600 people who browse at once (pages each second, more is better). 1 CPU, 512 MB: 383; 1 CPU, 1 GB: 398; 2 CPU, 4 GB: 328; 4 CPU, 8 GB: 360; 8 CPU, 12 GB: 331; 12 CPU, 16 GB: 335.</desc>
+<desc>Viewers of one popular video (6 Mbps each, at most 1 stop for 100 people, more is better). 1 CPU, 512 MB: 80; 1 CPU, 1 GB: 80; 2 CPU, 4 GB: 200; 4 CPU, 8 GB: 200; 8 CPU, 12 GB: 200; 12 CPU, 16 GB: 200. Downloading a cached file of 1 GiB (Mbps, more is better). 1 CPU, 512 MB: 574; 1 CPU, 1 GB: 783; 2 CPU, 4 GB: 1,421; 4 CPU, 8 GB: 4,551; 8 CPU, 12 GB: 4,269; 12 CPU, 16 GB: 3,954. Pages for 600 people who browse at once (pages each second, more is better). 1 CPU, 512 MB: 383; 1 CPU, 1 GB: 398; 2 CPU, 4 GB: 328; 4 CPU, 8 GB: 360; 8 CPU, 12 GB: 331; 12 CPU, 16 GB: 335.</desc>
 <rect x="0.5" y="0.5" width="519" height="807" rx="10" fill="#ffffff" stroke="#d5dfea"/>
 <text x="16.0" y="31.0" fill="#1b2636" font-size="15" font-weight="600">Viewers of one popular video</text>
 <text x="16.0" y="50.0" fill="#536176" font-size="13">6 Mbps each, at most 1 stop for 100 people, more is better</text>
 <path d="M139.1 63.0V243.0" stroke="#e3eaf3"/>
 <text x="139.1" y="260.0" fill="#536176" font-size="13" text-anchor="middle">0</text>
-<path d="M248.7 63.0V243.0" stroke="#e3eaf3"/>
-<text x="248.7" y="260.0" fill="#536176" font-size="13" text-anchor="middle">100</text>
-<path d="M358.3 63.0V243.0" stroke="#e3eaf3"/>
-<text x="358.3" y="260.0" fill="#536176" font-size="13" text-anchor="middle">200</text>
+<path d="M303.5 63.0V243.0" stroke="#e3eaf3"/>
+<text x="303.5" y="260.0" fill="#536176" font-size="13" text-anchor="middle">100</text>
 <path d="M467.9 63.0V243.0" stroke="#e3eaf3"/>
-<text x="467.9" y="260.0" fill="#536176" font-size="13" text-anchor="middle">300</text>
+<text x="467.9" y="260.0" fill="#536176" font-size="13" text-anchor="middle">200</text>
 <text x="16.0" y="83.0" fill="#1b2636" font-size="15">1 CPU, 512 MB</text>
 <path fill="#1763c6" d="M139.1 69h127.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-127.5z"/>
-<text x="276.6" y="83.0" fill="#1b2636" font-size="15" font-weight="600">120</text>
+<text x="276.6" y="83.0" fill="#1b2636" font-size="15" font-weight="600">80</text>
 <text x="16.0" y="113.0" fill="#1b2636" font-size="15">1 CPU, 1 GB</text>
 <path fill="#1763c6" d="M139.1 99h127.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-127.5z"/>
-<text x="276.6" y="113.0" fill="#1b2636" font-size="15" font-weight="600">120</text>
+<text x="276.6" y="113.0" fill="#1b2636" font-size="15" font-weight="600">80</text>
 <text x="16.0" y="143.0" fill="#1b2636" font-size="15">2 CPU, 4 GB</text>
-<path fill="#1763c6" d="M139.1 129h215.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-215.2z"/>
-<text x="364.3" y="143.0" fill="#1b2636" font-size="15" font-weight="600">200</text>
+<path fill="#1763c6" d="M139.1 129h324.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-324.8z"/>
+<text x="473.9" y="143.0" fill="#1b2636" font-size="15" font-weight="600">200</text>
 <text x="16.0" y="173.0" fill="#1b2636" font-size="15">4 CPU, 8 GB</text>
 <path fill="#1763c6" d="M139.1 159h324.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-324.8z"/>
-<text x="473.9" y="173.0" fill="#1b2636" font-size="15" font-weight="600">300</text>
+<text x="473.9" y="173.0" fill="#1b2636" font-size="15" font-weight="600">200</text>
 <text x="16.0" y="203.0" fill="#1b2636" font-size="15">8 CPU, 12 GB</text>
-<path fill="#1763c6" d="M139.1 189h215.2a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-215.2z"/>
-<text x="364.3" y="203.0" fill="#1b2636" font-size="15" font-weight="600">200</text>
+<path fill="#1763c6" d="M139.1 189h324.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-324.8z"/>
+<text x="473.9" y="203.0" fill="#1b2636" font-size="15" font-weight="600">200</text>
 <text x="16.0" y="233.0" fill="#1b2636" font-size="15">12 CPU, 16 GB</text>
 <path fill="#1763c6" d="M139.1 219h324.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-324.8z"/>
-<text x="473.9" y="233.0" fill="#1b2636" font-size="15" font-weight="600">300</text>
+<text x="473.9" y="233.0" fill="#1b2636" font-size="15" font-weight="600">200</text>
 <text x="16.0" y="297.0" fill="#1b2636" font-size="15" font-weight="600">Downloading a cached file of 1 GiB</text>
 <text x="16.0" y="316.0" fill="#536176" font-size="13">Mbps, more is better</text>
 <path d="M139.1 329.0V509.0" stroke="#e3eaf3"/>
 <text x="139.1" y="526.0" fill="#536176" font-size="13" text-anchor="middle">0</text>
-<path d="M260.5 329.0V509.0" stroke="#e3eaf3"/>
-<text x="260.5" y="526.0" fill="#536176" font-size="13" text-anchor="middle">2,000</text>
-<path d="M381.9 329.0V509.0" stroke="#e3eaf3"/>
-<text x="381.9" y="526.0" fill="#536176" font-size="13" text-anchor="middle">4,000</text>
+<path d="M276.0 329.0V509.0" stroke="#e3eaf3"/>
+<text x="276.0" y="526.0" fill="#536176" font-size="13" text-anchor="middle">2,000</text>
+<path d="M412.8 329.0V509.0" stroke="#e3eaf3"/>
+<text x="412.8" y="526.0" fill="#536176" font-size="13" text-anchor="middle">4,000</text>
 <text x="16.0" y="349.0" fill="#1b2636" font-size="15">1 CPU, 512 MB</text>
-<path fill="#1763c6" d="M139.1 335h30.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-30.5z"/>
-<text x="179.6" y="349.0" fill="#1b2636" font-size="15" font-weight="600">569</text>
+<path fill="#1763c6" d="M139.1 335h35.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-35.3z"/>
+<text x="184.4" y="349.0" fill="#1b2636" font-size="15" font-weight="600">574</text>
 <text x="16.0" y="379.0" fill="#1b2636" font-size="15">1 CPU, 1 GB</text>
-<path fill="#1763c6" d="M139.1 365h52.9a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-52.9z"/>
-<text x="202.0" y="379.0" fill="#1b2636" font-size="15" font-weight="600">938</text>
+<path fill="#1763c6" d="M139.1 365h49.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-49.6z"/>
+<text x="198.7" y="379.0" fill="#1b2636" font-size="15" font-weight="600">783</text>
 <text x="16.0" y="409.0" fill="#1b2636" font-size="15">2 CPU, 4 GB</text>
-<path fill="#1763c6" d="M139.1 395h75.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-75.7z"/>
-<text x="224.8" y="409.0" fill="#1b2636" font-size="15" font-weight="600">1,312</text>
+<path fill="#1763c6" d="M139.1 395h93.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-93.3z"/>
+<text x="242.4" y="409.0" fill="#1b2636" font-size="15" font-weight="600">1,421</text>
 <text x="16.0" y="439.0" fill="#1b2636" font-size="15">4 CPU, 8 GB</text>
 <path fill="#1763c6" d="M139.1 425h307.4a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-307.4z"/>
-<text x="456.5" y="439.0" fill="#1b2636" font-size="15" font-weight="600">5,131</text>
+<text x="456.5" y="439.0" fill="#1b2636" font-size="15" font-weight="600">4,551</text>
 <text x="16.0" y="469.0" fill="#1b2636" font-size="15">8 CPU, 12 GB</text>
-<path fill="#1763c6" d="M139.1 455h293.8a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-293.8z"/>
-<text x="442.9" y="469.0" fill="#1b2636" font-size="15" font-weight="600">4,906</text>
+<path fill="#1763c6" d="M139.1 455h288.1a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-288.1z"/>
+<text x="437.2" y="469.0" fill="#1b2636" font-size="15" font-weight="600">4,269</text>
 <text x="16.0" y="499.0" fill="#1b2636" font-size="15">12 CPU, 16 GB</text>
-<path fill="#1763c6" d="M139.1 485h288.0a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-288.0z"/>
-<text x="437.1" y="499.0" fill="#1b2636" font-size="15" font-weight="600">4,811</text>
+<path fill="#1763c6" d="M139.1 485h266.5a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-266.5z"/>
+<text x="415.6" y="499.0" fill="#1b2636" font-size="15" font-weight="600">3,954</text>
 <text x="16.0" y="563.0" fill="#1b2636" font-size="15" font-weight="600">Pages for 600 people who browse at once</text>
 <text x="16.0" y="582.0" fill="#536176" font-size="13">pages each second, more is better</text>
 <path d="M139.1 595.0V775.0" stroke="#e3eaf3"/>
