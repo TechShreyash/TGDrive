@@ -77,16 +77,17 @@ the channel.
 
 ## 5. Add TGDrive to Coolify
 
-1. In Coolify, open **Projects**, choose or add a project, and choose **+ New**.
-2. Choose **Public repository**, paste `https://github.com/TechShreyash/TGDrive` and choose **Check Repository**.
-   Set the branch to **dev**.
-3. Under **General → Build pipeline**, set these and save:
+1. In Coolify, open **Projects**, choose or add a project, and choose **+ New Resource**.
+2. Choose **Public Git Repository**, and your server if Coolify asks.
+3. Paste `https://github.com/TechShreyash/TGDrive/tree/dev` and choose **Check Repository**. The end of this
+   address chooses the branch **dev**. You can't type it in the **Branch** box.
+4. Set these, then choose **Continue**:
 
    | Setting | Value |
    | --- | --- |
-   | **Build strategy** | **Compose** |
-   | **Base Directory** | `/` |
-   | **Docker Compose Location** | `/compose.coolify.yaml` |
+   | **Build pack** | **Docker Compose** |
+   | **Base directory** | `/` |
+   | **Compose file** | `/compose.coolify.yaml` |
 
 This file starts TGDrive and MongoDB together. Nobody can reach the database from the internet.
 
@@ -96,7 +97,7 @@ This file starts TGDrive and MongoDB together. Nobody can reach the database fro
 
 ## 6. Fill in the settings
 
-Open **Environment Variables** and switch to **Developer view**. Replace the whole text with this one, and write
+Open **Environment Variables** and switch to **Developer View**. Replace the whole text with this one, and write
 each value directly after the `=`:
 
 ~~~dotenv
@@ -119,14 +120,16 @@ MONGODB_ROOT_PASSWORD=
   more letters and digits that you use nowhere else.
 - The last three are the lines from [step 4](#4-create-your-key-and-passwords). **Never change them later.**
 
-Save. Keep a copy of the whole text outside the server too: with it you can [open the same drive on a new
+Choose **Save changes** in the bar at the bottom of the page, or nothing is saved. Keep a copy of the whole text
+outside the server too: with it you can [open the same drive on a new
 server](operations.md#move-to-another-host).
 
 ## 7. Add your address and deploy
 
 1. Open **Domains** and choose **Add domain**. Choose the service **app** and the protocol **https**, enter your
    address, such as `drive.example.com`, and set the port to `8000`. Save. Visitors do not type this port: it
-   tells Coolify where TGDrive answers.
+   tells Coolify where TGDrive answers. Coolify may add the same address with `www.` in front: without a DNS
+   record for it, remove that one.
 2. Choose **Deploy** and wait until Coolify shows the application as healthy. The first time takes some minutes.
 
 ## 8. Open and protect your drive
