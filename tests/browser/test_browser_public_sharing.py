@@ -228,8 +228,11 @@ def test_shared_links_compact_views_copy_location_and_indicators(server, desktop
         for width, height in ((1440, 960), (390, 844), (320, 640)):
             page.set_viewport_size({"width": width, "height": height})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            assert page.locator(".share-row").evaluate_all(
-                "rows => rows.every(row => row.scrollWidth <= row.clientWidth + 1)"
+            # The page needs a moment to follow the new window size.
+            page.wait_for_function(
+                """() => [...document.querySelectorAll(".share-row")].every(
+                    row => row.scrollWidth <= row.clientWidth + 1
+                )"""
             )
             page.locator(".share-name").last.focus()
             assert page.evaluate(
