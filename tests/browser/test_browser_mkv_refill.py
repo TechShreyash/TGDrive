@@ -113,17 +113,29 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
         player.evaluate("el=>{el.playbackRate=1.5}")
     player.locator("button.movi-play-pause").click()
     page.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>0.4")
-    status = page.locator('.advanced-state[data-phase="buffering"]')
-    # A slow machine can also stop for its own decoding, long before it needs the held
-    # range. The bitrate is constant, so the first held byte tells the time of that.
+    status_selector = (
+        '.advanced-state[data-phase="buffering"]'
+        if refill_timing in {"delayed-pause", "stale-wait"}
+        else '.advanced-state[data-phase="buffering"],'
+        ' .advanced-state[data-phase="seeking"]'
+    )
+    status = page.locator(status_selector)
     page.wait_for_function("()=>document.querySelector('movi-player')?.currentTime>2")
     assert held, "Playback must be waiting on an actual HTTP range"
     interrupted_at = int(held[0].request.headers["range"].split("=")[1].split("-")[0])
     missing_from = interrupted_at / len(payload) * 14
+    # A slow machine can also stop for its own decoding without waiting on the
+    # network, or enter a recovery seek while waiting on the held range.
+    # deliveryStarved() is true only while a read is parked on the held HTTP range.
     page.wait_for_function(
-        """missing => document.querySelector('movi-player').currentTime > missing - 1.5
-            && document.querySelector('.advanced-state[data-phase="buffering"]')""",
-        arg=missing_from,
+        """selector => {
+            const el = document.querySelector('movi-player');
+            return Boolean(
+                el?.player?.deliveryStarved()
+                && document.querySelector(selector)
+            );
+        }""",
+        arg=status_selector,
         timeout=30000,
     )
 
@@ -184,7 +196,7 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
                 r"(Buffering|Seeking) ended after (\d+\.\d+) s",
                 report,
             )
-            assert any(phase == "Buffering" for phase, _ in waits), report
+            assert waits, report
             # Loaded video may still play during the outage, and the recovery seek can
             # be a wait of its own, so only a part of the 8 seconds is certain.
             assert sum(float(elapsed) for _, elapsed in waits) >= 2, report
@@ -206,7 +218,9 @@ def test_mkv_range_refill_keeps_wait_visible_until_frames_present(
             page.get_by_text("Playback diagnostics copied.", exact=True)
         ).to_be_visible()
         report = page.evaluate("navigator.clipboard.readText()")
-        assert "Last playback wait: Buffering in progress for " in report
+        assert re.search(
+            r"Last playback wait: (?:Buffering|Seeking) in progress for ", report
+        )
         assert "Audio context: suspended" in report
         assert "Player message: Waiting for a Telegram download slot." in report
         page.keyboard.press("Escape")

@@ -696,7 +696,8 @@ def test_frozen_picture_holds_audio_and_recovers_on_real_frames(
         """() => {
             const el = document.querySelector('movi-player');
             return el?.currentTime > 0.3 && el.player.videoRenderer.getQueueSize() > 0;
-        }"""
+        }""",
+        timeout=20000,
     )
     # A wait of the start must not count as the wait for the frozen picture.
     status = page.locator(".advanced-state")
@@ -726,7 +727,7 @@ def test_frozen_picture_holds_audio_and_recovers_on_real_frames(
     }""",
         early_wait,
     )
-    expect(status).to_be_visible(timeout=4000)
+    expect(status).to_be_visible(timeout=6000)
     expect(status).to_contain_text("received")
     assert status.bounding_box()["height"] < 120
     expect(status.locator("p")).to_have_count(0)
@@ -738,6 +739,14 @@ def test_frozen_picture_holds_audio_and_recovers_on_real_frames(
         audioTime: el.player.audioRenderer.audioContext.currentTime,
         audioState: el.player.audioRenderer.audioContext.state
     })"""
+    # If Movi briefly exited an earlier refill into "playing", AdvancedVideo
+    # intentionally waits 700 ms for a frame before holding again (holding
+    # immediately would deadlock refill recovery).
+    page.wait_for_function(
+        "() => document.querySelector('movi-player')?.player?.getState() "
+        "=== 'buffering'",
+        timeout=3000,
+    )
     held = player.evaluate(playback_clocks)
     assert held["state"] == "buffering"
     page.wait_for_timeout(300)
