@@ -316,6 +316,48 @@ async def test_pipeline_flood_feedback_retries_individual_part(
     assert adapter._media_scheduler.effective_limit == max(1, 4 // 2**occurrences)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event, counts",
+    [
+        (None, True),
+        ("retry", True),
+        ("short pauses", True),
+        ("long pause", False),
+        ("other transfer", False),
+    ],
+)
+async def test_a_send_is_measured_unless_something_else_took_the_time(
+    tmp_path, event, counts
+):
+    path = tmp_path / "staged"
+    path.write_bytes(b"x" * (PART * 3))
+    native = Native()
+    adapter = client(native, limit=4)
+    pool = adapter._identity_pool = Mock()
+    scheduler = adapter._media_scheduler
+    if event == "retry":
+        native.fail_part = 1
+
+    def progress(current, _total):
+        if event == "other transfer":
+            scheduler.record_bytes(PART)
+        elif event == "short pauses" and current == PART:
+            scheduler.paused_seconds += 1e-9
+        elif event == "long pause" and current == PART:
+            scheduler.paused_seconds += 60
+
+    await adapter.send_staged(
+        123, path, file_name="file.bin", random_id=1, progress=progress
+    )
+    if not counts:
+        pool.record_upload.assert_not_called()
+        return
+    (account, size, started, ended, paused), _ = pool.record_upload.call_args
+    assert account is adapter and size == PART * 3 and started < ended
+    assert paused == pytest.approx(1e-9 if event == "short pauses" else 0)
+
+
 class EndpointNative:
     def __init__(self, fail=False):
         self.session = SimpleNamespace(

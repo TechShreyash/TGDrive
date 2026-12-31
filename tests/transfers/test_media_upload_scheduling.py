@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import itertools
 import time
+from contextlib import AsyncExitStack, asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,7 +12,12 @@ import pytest
 from telethon import types
 from telethon.errors import FloodWaitError
 
-from tgdrive.telegram.client_pool import ClientPool, ClientPoolNotRunning
+from tgdrive.telegram.client_pool import (
+    LARGE_UPLOAD_BYTES,
+    SLOW_UPLOAD_SECONDS,
+    ClientPool,
+    ClientPoolNotRunning,
+)
 from tgdrive.telegram.clients import Client
 from tgdrive.transfers.file_window import FileWindow
 
@@ -346,3 +352,124 @@ async def test_live_limit_changes_preserve_running_uploads_and_fifo():
             release.set()
         await asyncio.gather(*tasks)
         await pool.stop()
+
+
+PART = 4 * LARGE_UPLOAD_BYTES
+
+
+@asynccontextmanager
+async def running_pool(*names, users=(), **options):
+    pool = ClientPool(
+        [Account(name) for name in names], [Account(name) for name in users], **options
+    )
+    await pool.start()
+    try:
+        yield pool
+    finally:
+        await pool.stop()
+
+
+def sent(pool, *sends, size=PART, ago=0.0):
+    """Record sends of (account, start, seconds) in the order they ended."""
+    clients = {slot.name: slot.client for slot in pool._slots}
+    base = time.monotonic() - 100 - ago
+    for name, start, seconds in sorted(sends, key=lambda send: send[1] + send[2]):
+        pool.record_upload(clients[name], size, base + start, base + start + seconds)
+
+
+# The times of one measured file of 1 GiB: "d" needs twice as long.
+MEASURED = (("a", 0, 14.4), ("b", 0, 15.6), ("c", 0, 16.5), ("d", 0, 30.3))
+
+
+async def chosen(pool, count, **options):
+    """The accounts that get ``count`` large parts at the same time."""
+    options = {"media": True, "upload_size": PART, **options}
+    async with AsyncExitStack() as leases, asyncio.timeout(1):
+        return [
+            (await leases.enter_async_context(pool.lease(**options))).name
+            for _ in range(count)
+        ]
+
+
+async def test_large_uploads_pass_over_a_slow_account_until_the_others_are_busy():
+    async with running_pool("d", "a", "b", "c") as pool:
+        sent(pool, *MEASURED)
+        assert await chosen(pool, 4) == ["a", "b", "c", "d"]
+        for _ in range(3):
+            assert "d" not in await chosen(pool, 3)
+        assert await chosen(pool, 1, client_name="d") == ["d"]
+        # Small files are not slower there, and leave the fast accounts free.
+        assert "d" in await chosen(pool, 4, upload_size=1024)
+
+
+async def test_a_slow_account_goes_before_a_second_upload_on_a_busy_one():
+    async with running_pool("a", "b", "d", uploads_per_bot=2) as pool:
+        sent(pool, ("a", 0, 15), ("b", 0, 15), ("d", 0, 30))
+        assert await chosen(pool, 3) == ["a", "b", "d"]
+
+
+async def test_a_slow_premium_account_does_not_go_before_the_bots():
+    async with running_pool("a", "b", users=["d"]) as pool:
+        premium_first = {"allow_users": True, "prefer_premium": True}
+        assert await chosen(pool, 1, **premium_first) == ["d"]
+        sent(pool, ("a", 0, 15), ("b", 0, 15), ("d", 0, 30))
+        assert await chosen(pool, 3, **premium_first) == ["a", "b", "d"]
+
+
+async def test_a_new_account_is_tried_and_normal_differences_share_the_work():
+    async with running_pool("d", "a", "b", "c", "new") as pool:
+        sent(pool, *MEASURED)
+        # 15 % between "a" and "c" changes nothing: everybody gets a turn.
+        turns = [(await chosen(pool, 1))[0] for _ in range(8)]
+        assert turns == ["a", "b", "c", "new"] * 2
+
+
+async def test_a_slow_account_gets_another_chance_later():
+    async with running_pool("d", "a", "b", "c") as pool:
+        sent(pool, *MEASURED, ago=SLOW_UPLOAD_SECONDS)
+        assert await chosen(pool, 1) == ["d"]
+        sent(pool, *MEASURED)
+        assert "d" not in await chosen(pool, 3)
+        # As fast as the others at the same time: it is normal again at once.
+        sent(pool, ("a", 40, 15), ("b", 40, 15), ("c", 40, 15), ("d", 40, 16))
+        assert await chosen(pool, 1) == ["d"]
+
+
+@pytest.mark.parametrize(
+    "sends",
+    [
+        pytest.param([("a", 0, 15), ("d", 20, 60)], id="at-another-time"),
+        pytest.param([("a", 0, 15), ("d", 10, 60)], id="hardly-together"),
+        pytest.param([(name, 0, 60) for name in "abcd"], id="full-line"),
+        pytest.param([("d", 0, 60)], id="alone"),
+    ],
+)
+async def test_a_busy_line_does_not_make_one_account_look_slow(sends):
+    async with running_pool("d", "a", "b", "c") as pool:
+        sent(pool, *sends)
+        assert await chosen(pool, 4) == ["d", "a", "b", "c"]
+
+
+async def test_paused_seconds_do_not_make_an_account_slow():
+    async with running_pool("d", "a", "b") as pool:
+        clients = {slot.name: slot.client for slot in pool._slots}
+        base = time.monotonic() - 100
+        pool.record_upload(clients["a"], PART, base, base + 15)
+        pool.record_upload(clients["b"], PART, base, base + 16)
+        pool.record_upload(clients["d"], PART, base, base + 25, 8)
+        assert await chosen(pool, 1) == ["d"]
+        # Still twice as slow without its pause.
+        pool.record_upload(clients["d"], PART, base, base + 40, 8)
+        assert "d" not in await chosen(pool, 2)
+
+
+async def test_small_sends_do_not_count():
+    async with running_pool("d", "a", "b", "c") as pool:
+        sent(pool, *MEASURED, size=LARGE_UPLOAD_BYTES - 1)
+        assert await chosen(pool, 1) == ["d"]
+
+
+async def test_the_only_account_is_used_as_before():
+    async with running_pool("d") as pool:
+        pool._slots[0].slow_upload_until = time.monotonic() + 60
+        assert await chosen(pool, 1) == ["d"]

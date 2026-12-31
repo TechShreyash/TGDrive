@@ -1110,6 +1110,9 @@ class Client:
         stall = provider_seconds(PART_STALL_SECONDS)
         replies: set[asyncio.Timeout] = set()
         extra = steady = 0
+        scheduler = self._media_scheduler
+        started, moved = time.monotonic(), scheduler.bytes
+        paused = scheduler.paused_seconds
 
         async def deliver(request: Any) -> Any:
             """Wait for one part, for as long as this file keeps progressing."""
@@ -1226,6 +1229,18 @@ class Client:
                 pending.add(asyncio.create_task(send(request, len(payload))))
             while pending:
                 await collect()
+            pool = getattr(self, "_identity_pool", None)
+            ended = time.monotonic()
+            paused = scheduler.paused_seconds - paused
+            # Nearly every large send has short FloodWaits. They do not count as its
+            # time. A send with long ones, or beside other transfers of this account,
+            # says nothing about its speed.
+            if (
+                pool is not None
+                and paused <= (ended - started) / 4
+                and scheduler.bytes - moved <= 1.1 * length
+            ):
+                pool.record_upload(self, length, started, ended, paused)
             source.verify(None)
         finally:
             for task in pending:

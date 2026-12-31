@@ -573,6 +573,7 @@ async def upload_multipart(manager, record, local_path, destination, file_name, 
                             media=True,
                             request_id=record.id,
                             priority="preload",
+                            upload_size=part["size"],
                         ) as client,
                     ):
                         await registry.update(record.id, error=None, save=False)

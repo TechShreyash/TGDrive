@@ -17,6 +17,7 @@ import tgdrive.transfers.tasks as tasks_module
 from tests.support.mongo_fixtures import new_store, register_test_backend, reopen_store
 from tgdrive.core.config import Settings
 from tgdrive.storage.mongo import for_directory
+from tgdrive.telegram import client_pool
 from tgdrive.telegram.client_pool import ClientPool, NoClientAvailable
 from tgdrive.transfers.manager import TransferError, TransferManager
 from tgdrive.transfers.multipart_transfer import fingerprint
@@ -1108,6 +1109,37 @@ async def test_one_large_file_uses_every_eligible_client_slot(tmp_path, mixed_cl
                 )
                 == b"abcdefghij"
             )
+    finally:
+        ledger.release.set()
+        await dispose(manager)
+
+
+@pytest.mark.parametrize("saved_sender", [False, True])
+async def test_large_file_avoids_a_slow_account_unless_it_is_the_saved_sender(
+    tmp_path, monkeypatch, saved_sender
+):
+    monkeypatch.setattr(client_pool, "LARGE_UPLOAD_BYTES", 1)
+    monkeypatch.setattr(tasks_module, "UPLOAD_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    manager, ledger = await manager_for(tmp_path)
+    slow = manager.pool._slots[0]
+    assert slow.name == "bot-one"
+    # With a lost answer, the account turns slow after it sent the part.
+    ledger.lose_once = ledger.hold = saved_sender
+    if not saved_sender:
+        slow.slow_upload_until = time.monotonic() + 60
+    record = await manager.enqueue_upload(staged(manager, b"abc"), "/", "a.bin", 3)
+    try:
+        if saved_sender:
+            await asyncio.wait_for(ledger.dispatched.wait(), 2)
+            slow.slow_upload_until = time.monotonic() + 60
+            ledger.release.set()
+        assert record.task is not None
+        await record.task
+        assert record.status == TransferStatus.COMPLETED
+        assert [call[0] for call in ledger.calls] == (
+            ["bot-one", "bot-one"] if saved_sender else ["bot-two"]
+        )
+        assert len({call[1] for call in ledger.calls}) == len(ledger.messages) == 1
     finally:
         ledger.release.set()
         await dispose(manager)

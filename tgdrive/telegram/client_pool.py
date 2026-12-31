@@ -7,6 +7,7 @@ import inspect
 import logging
 import math
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -52,6 +53,13 @@ STUCK_FACTOR = 3
 # for a part (17 Mbps), the line itself is slow and a new connection does not help.
 OUTPACED_FACTOR = 2
 GOOD_PART_SECONDS = 0.25
+
+# A shorter send says little about the speed of an account, and may go to any.
+LARGE_UPLOAD_BYTES = 64 * 1024**2
+# Normal bots differ by up to 15 %, slow ones need about twice as long.
+SLOW_UPLOAD_FACTOR = 1.5
+# Then a slow account gets another try: its speed changes over the day.
+SLOW_UPLOAD_SECONDS = 3600.0
 
 
 class TelegramClientLifecycle(Protocol):
@@ -166,6 +174,8 @@ class _ClientSlot:
     media_active: int = 0
     download_active: int = 0
     cooldown_until: float = 0
+    # Large uploads prefer other free accounts until then (monotonic clock).
+    slow_upload_until: float = -math.inf
     error: BaseException | None = None
     needs_stop: bool = False
     # Credential identity used by ``reconfigure`` to keep unchanged clients.
@@ -251,6 +261,8 @@ class ClientPool:
         self._origin = OriginAdmissionQueue(max_queue=max_media_queue)
         # For each data center: when an account was measured, and its seconds a part.
         self._paces: dict[int | None, WeakKeyDictionary[Any, tuple[float, float]]] = {}
+        # The latest large uploads: account, start, end and bytes per second.
+        self._uploads: deque[tuple[_ClientSlot, float, float, float]] = deque(maxlen=64)
         self._slots: list[_ClientSlot] = []
         # Removed clients finish their leases here, then disconnect.
         self._retiring: list[_ClientSlot] = []
@@ -786,6 +798,7 @@ class ClientPool:
         respect_cooldown: bool = False,
         priority: MediaPriority | MediaPriorityScope = "demand",
         request_id: str | None = None,
+        upload_size: int = 0,
     ) -> AsyncIterator[TelegramClientLifecycle]:
         """Lease a healthy client and always release its count.
 
@@ -799,6 +812,8 @@ class ClientPool:
         data center of its file.
         position is the place of a block in its file: the waiting blocks of one
         request go in this order.
+        upload_size is what an upload will send. A large one takes a slow account
+        only if no other is free.
         """
 
         if effective_priority(priority) not in (
@@ -982,6 +997,7 @@ class ClientPool:
                             prefer_premium,
                             preferred_download_client,
                             download_message,
+                            large_upload=upload_size >= LARGE_UPLOAD_BYTES,
                         )
                         self._selection_counter += 1
                         slot.selected_at = self._selection_counter
@@ -1096,6 +1112,7 @@ class ClientPool:
         prefer_premium,
         preferred_download_client,
         download_message=None,
+        large_upload=False,
     ):
         # Recent native half-block times exclude scheduler waits and
         # client bandwidth pacing. Unmeasured or stale lanes get a
@@ -1111,6 +1128,11 @@ class ClientPool:
             3 if best > 0.01 and effective_priority(priority) == "playback" else 1
         )
 
+        now = time.monotonic()
+
+        def slow(item):
+            return large_upload and now < item.slow_upload_until
+
         def load_score(item):
             if download:
                 latency = samples.get((item.index, item.kind), probe)
@@ -1121,8 +1143,10 @@ class ClientPool:
             eligible,
             key=lambda item: (
                 not reads_directly(item.client, download_message),
-                prefer_premium and item.kind != "user",
+                # A slow Premium account is no reason to go before the bots.
+                prefer_premium and (item.kind != "user" or slow(item)),
                 load_score(item),
+                slow(item),
                 download and item.client is not preferred_download_client,
                 item.selected_at,
                 item.index,
@@ -1179,6 +1203,31 @@ class ClientPool:
         )
         good = others[len(others) // 4] if others else GOOD_PART_SECONDS
         return good < GOOD_PART_SECONDS and seconds > OUTPACED_FACTOR * good
+
+    def record_upload(
+        self, current, size: int, started: float, ended: float, paused: float = 0
+    ) -> None:
+        """Remember whether an account sent much slower than others at the same time.
+
+        Only sends that overlap are compared, because the line of the server can be
+        shared by one upload now and by ten a minute later. When a full line is the
+        limit, the last send gets the room of the finished ones and catches up.
+        """
+        slot = next((slot for slot in self._slots if slot.client is current), None)
+        if slot is None or size < LARGE_UPLOAD_BYTES or ended - started <= paused:
+            return
+        speed = size / (ended - started - paused)
+        others = [
+            other_speed
+            for other, start, end, other_speed in self._uploads
+            if other is not slot
+            and min(end, ended) - max(start, started)
+            >= min(end - start, ended - started) / 2
+        ]
+        self._uploads.append((slot, started, ended, speed))
+        if others:
+            slow = speed * SLOW_UPLOAD_FACTOR < median(others)
+            slot.slow_upload_until = ended + SLOW_UPLOAD_SECONDS if slow else -math.inf
 
     def others_deliver(self, current, data_center: int | None, silent: float) -> bool:
         """Whether most other accounts are fast while this one sends nothing.

@@ -58,6 +58,15 @@ async def test_account_requests_bound_concurrency_and_prioritize_demand():
 
 
 @pytest.mark.asyncio
+async def test_overlapping_pauses_count_once():
+    scheduler = MediaScheduler()
+    await scheduler.flood(3)
+    await scheduler.flood(3)
+    await scheduler.flood(5)
+    assert scheduler.paused_seconds == pytest.approx(5, abs=0.1)
+
+
+@pytest.mark.asyncio
 async def test_cancelled_waiter_is_removed_and_flood_reduces_shared_budget():
     scheduler = MediaScheduler(limit=8, rate=24)
     async with scheduler.request():

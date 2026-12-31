@@ -216,6 +216,10 @@ Uploads take the account with the least work, first come, first served, Premium 
 uploads of one account share its [limits](performance.md#upload-pipeline-and-smaller-splits), and [open previews
 come first](performance.md#shared-download-load-and-queues).
 
+An account that sent 64 MiB or more at less than two thirds of the speed of others at the same time is slow for an
+hour. Large parts then take it only if no other account is free. FloodWaits are not counted as sending time, and a
+send that waited for more than a quarter of its time is not compared. This is kept in memory only.
+
 - **Never switch accounts to get around a wait.** A FloodWait is saved and holds after a restart. Another account
   may take work that has not started.
 - **A part that was sent stays with its account and request ID** on every retry. Only unsent parts may move.

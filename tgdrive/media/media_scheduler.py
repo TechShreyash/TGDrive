@@ -112,6 +112,7 @@ class MediaScheduler:
         self.completed = 0
         self.failed = 0
         self.floods = 0
+        self.paused_seconds = 0.0
         self.timeouts = 0
         self.bytes = 0
         self.upload_bytes = 0
@@ -148,7 +149,9 @@ class MediaScheduler:
             if now >= self._cooldown:
                 self.effective_limit = max(1, self.effective_limit // 2)
                 self.effective_rate = max(1.0, self.effective_rate / 2)
-            self._cooldown = max(self._cooldown, now + seconds)
+            until = max(self._cooldown, now + seconds)
+            self.paused_seconds += until - max(self._cooldown, now)
+            self._cooldown = until
             self._condition.notify_all()
 
     def record_bytes(self, amount: int, *, upload: bool = False) -> None:
