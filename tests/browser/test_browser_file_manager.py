@@ -181,7 +181,9 @@ def test_delete_key_trashes_moves_focus_on_and_can_be_undone(
     target.focus()
     page.keyboard.press("Delete")
     expect(target).to_have_count(0)
-    expect(page.locator(".item-name-button").nth(index)).to_be_focused()
+    # Files added in the same moment have no fixed order: this row can be last.
+    names = page.locator(".item-name-button")
+    expect(names.nth(min(index, names.count() - 1))).to_be_focused()
     page.get_by_role("button", name="Undo", exact=True).click()
     expect(page.get_by_text("Restored to your drive.", exact=True)).to_be_visible()
     expect(target).to_be_visible()
@@ -324,7 +326,7 @@ def test_one_missed_check_keeps_the_backup_reading(
     login(page, server.url)
     server.control("/backup/protected", method="POST")
     page.goto(server.url + "/?view=storage")
-    section = page.get_by_role("region", name="MongoDB catalog", exact=True)
+    section = page.get_by_role("region", name="Drive database", exact=True)
     status = section.get_by_role("status")
     expect(status).to_have_text("Saved to MongoDB", timeout=10000)
     missed: list[Any] = []

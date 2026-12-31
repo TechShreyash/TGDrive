@@ -246,6 +246,7 @@ What **Backups** tells you:
 - **Saved to MongoDB:** your changes are in the database, but not yet in a backup.
 - **Last Confirmed Telegram Backup:** the newest backup that TGDrive has checked. It has all changes
   up to this date.
+- **Waiting for the next backup:** normal. TGDrive adds the newest changes by itself.
 - **Saved in the main channel. The backup channel waits until** a time: nothing to do. The backup
   channel gets the changes later.
 - **Backup confirmed,** in **Backups and recovery:** the backup channel has a complete copy. Later

@@ -57,7 +57,15 @@ it("does not claim a wait that is over", () => {
 it.each([
     ["paused", "The backup channel is paused."],
     ["syncing", "Files are being copied to the backup channel."],
-    ["idle", "The backup channel has not confirmed the latest changes yet."],
 ])("describes the %s phase", (phase, text) => {
     expect(notice({ phase })).toBe(`Saved in the main channel. ${text}`);
+});
+
+it("does not sound like a fault between two backups", () => {
+    expect(notice({ phase: "idle" }, 3)).toBe(
+        "Your latest changes are saved in the database. The next backup adds them automatically.",
+    );
+    expect(notice({ phase: "protected" })).toBe(
+        "The backup channel gets the latest changes with its next backup.",
+    );
 });

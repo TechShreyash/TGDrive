@@ -744,16 +744,12 @@ export default function ChannelBackup({
                                               )
                                             : "Not confirmed yet"}
                                     </strong>
-                                    {state.protected_revision > 0
-                                        ? ` · catalog revision ${state.protected_revision}`
-                                        : ""}
                                 </p>
                                 {pending && (
                                     <p>
-                                        Catalog revision {state.revision} is
-                                        waiting to be protected. Files not yet
-                                        confirmed in the backup may still depend
-                                        on the main channel.
+                                        The next backup adds your latest
+                                        changes. Until then, new files may exist
+                                        only in the main channel.
                                     </p>
                                 )}
                             </div>

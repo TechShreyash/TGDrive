@@ -94,7 +94,7 @@ def test_encrypted_original_can_play_and_seek_across_parts(server, desktop):
     "route,chunk,heading",
     [
         ("connections", "SettingsManagement", "Storage Clients"),
-        ("storage", "StorageView", "MongoDB catalog"),
+        ("storage", "StorageView", "Drive database"),
         ("performance", "PerformancePanel", "Your drive"),
         ("settings&section=cache", "PerformanceSettings", "Cache and preloading"),
         ("settings&section=regional", "PerformanceSettings", "Regional settings"),

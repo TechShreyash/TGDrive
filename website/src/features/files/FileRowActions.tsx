@@ -23,6 +23,12 @@ import { isExtractableArchive } from "./archiveApi";
 import { positionItemMenu, registerItemMenu } from "./useItemContextMenu";
 import { fileUrl, itemPath, type DriveItem } from "../../shared/types";
 
+function closeWithoutFocus(menu: HTMLDetailsElement, focused: Node | null) {
+    if (!menu.open || menu.contains(focused)) return;
+    menu.open = false;
+    positionItemMenu(menu);
+}
+
 function ItemActions({
     name,
     contextOnly = false,
@@ -51,14 +57,18 @@ function ItemActions({
             }
             name="file-actions"
             onBlur={({ currentTarget, relatedTarget }) => {
-                if (
-                    currentTarget.open &&
-                    relatedTarget instanceof Node &&
-                    !currentTarget.contains(relatedTarget)
-                ) {
-                    currentTarget.open = false;
-                    positionItemMenu(currentTarget);
-                }
+                if (relatedTarget instanceof Node)
+                    closeWithoutFocus(currentTarget, relatedTarget);
+            }}
+            onKeyDown={({ currentTarget, key }) => {
+                // Behind the last row, Tab leaves the page and names no next element.
+                if (key === "Tab")
+                    setTimeout(() =>
+                        closeWithoutFocus(
+                            currentTarget,
+                            document.activeElement,
+                        ),
+                    );
             }}
             onToggle={({ currentTarget, target }) => {
                 if (target === currentTarget) positionItemMenu(currentTarget);

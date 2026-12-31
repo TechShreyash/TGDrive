@@ -223,6 +223,19 @@ def test_file_options_menu_density_touch_targets_and_focus(
     assert errors == []
 
 
+def test_tab_behind_the_last_row_closes_its_options(server, desktop):
+    _, page = desktop
+    login(page, server.url)
+    page.get_by_role("button", name="Preview samples", exact=True).press("Enter")
+    row = page.locator('.file-row[data-kind="file"]').last
+    row.locator("summary").press("Enter")
+    menu = row.locator(".action-menu")
+    expect(menu).to_be_visible()
+    menu.get_by_role("button", name="Move to Trash", exact=True).focus()
+    page.keyboard.press("Tab")
+    expect(menu).not_to_be_visible()
+
+
 def test_row_options_close_when_scrolled_behind_the_file_toolbar(server, desktop):
     _, page = desktop
     login(page, server.url)

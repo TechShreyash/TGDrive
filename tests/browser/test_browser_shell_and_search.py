@@ -468,18 +468,18 @@ def test_ui_polish_batched_visual_states(
                     page.get_by_role("progressbar", name="Reserved Upload Staging")
                 ).to_have_count(0)
                 expect(
-                    page.get_by_role("region", name="MongoDB catalog", exact=True)
+                    page.get_by_role("region", name="Drive database", exact=True)
                 ).to_be_visible()
             capture(mode.lower() + "-" + route + "-desktop")
             page.set_viewport_size({"width": 390, "height": 844})
             if route == "storage":
                 backup_title = page.get_by_role(
-                    "heading", name="MongoDB catalog", exact=True
+                    "heading", name="Drive database", exact=True
                 )
                 expect(backup_title).to_be_visible()
                 expect(
                     page.get_by_role(
-                        "region", name="MongoDB catalog", exact=True
+                        "region", name="Drive database", exact=True
                     ).get_by_role("button", name="Back Up Now", exact=True)
                 ).to_be_enabled()
                 assert backup_title.bounding_box()["height"] <= 28

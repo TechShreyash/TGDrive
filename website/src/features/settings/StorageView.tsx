@@ -154,7 +154,7 @@ export default function StorageView({
         independent?.error && independent.phase !== "waiting",
     );
     const independentState = confirmedIndependent
-        ? "Current revision confirmed"
+        ? "Up to date"
         : independentAttention
           ? "Needs attention"
           : independent?.phase === "syncing"
@@ -163,7 +163,7 @@ export default function StorageView({
               ? "Paused"
               : independent?.error
                 ? "Waiting"
-                : "Awaiting confirmation";
+                : "Waiting for the next backup";
     const label = loading
         ? "Checking backup status…"
         : unreadable
@@ -226,7 +226,7 @@ export default function StorageView({
                         )}
                     </div>
                     <div>
-                        <h2 id="drive-backup-heading">MongoDB catalog</h2>
+                        <h2 id="drive-backup-heading">Drive database</h2>
                         <p
                             className={
                                 "drive-backup-state " +
@@ -321,7 +321,7 @@ export default function StorageView({
                     )}
                     {independent?.enabled && (
                         <p className="storage-independent-state">
-                            <span>Independent backup</span>
+                            <span>Backup channel</span>
                             <strong
                                 data-state={
                                     confirmedIndependent
@@ -396,8 +396,8 @@ export default function StorageView({
                 />
                 <div className="backup-card-footer">
                     <p>
-                        MongoDB stores your catalog. Files stay in Telegram.
-                        Keep local files until uploads finish.
+                        MongoDB stores names, folders and settings. Your files
+                        are in Telegram. Keep local files until uploads finish.
                     </p>
                     <a
                         className="inline-link backup-guide-link"
