@@ -788,6 +788,14 @@ class ResumableUploads:
             )
         return item
 
+    def ensure_receiving(self, upload_id: str) -> None:
+        """Fail fast before reading a chunk body if the receipt is closed."""
+        item = self._open_item(upload_id)
+        if item["state"] != "receiving":
+            raise UploadError(
+                "This upload no longer accepts chunks", code="UPLOAD_CLOSED"
+            )
+
     async def resize(self, upload_id: str, received: int, *, ended: bool) -> None:
         """Set the size of an upload that did not announce one.
 
@@ -797,7 +805,9 @@ class ResumableUploads:
         async with self.locks.setdefault(upload_id, asyncio.Lock()):
             item = await self._active_item(upload_id)
             if item["state"] != "receiving" or received < item["offset"]:
-                raise UploadError("This upload no longer accepts chunks")
+                raise UploadError(
+                    "This upload no longer accepts chunks", code="UPLOAD_CLOSED"
+                )
             limit = self.settings.upload_limit
             if received > limit - (not ended):
                 raise UploadError("File exceeds the configured upload limit", 413)
@@ -834,7 +844,9 @@ class ResumableUploads:
         async with self.slots, self.locks.setdefault(upload_id, asyncio.Lock()):
             item = await self._active_item(upload_id)
             if item["state"] != "receiving":
-                raise UploadError("This upload no longer accepts chunks")
+                raise UploadError(
+                    "This upload no longer accepts chunks", code="UPLOAD_CLOSED"
+                )
             if type(offset) is not int or offset != item["offset"]:
                 raise UploadError(
                     "Upload offset changed. Read the current offset and resume.",

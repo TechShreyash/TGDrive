@@ -1482,3 +1482,75 @@ async def test_a_replaced_file_of_a_folder_leaves_the_folder(tmp_path):
     page = await manager.registry.task_history()
     assert [job["id"] for job in page["jobs"]] == [record.id]
     assert manager.registry.get(first["id"]).history_hidden
+
+
+async def test_patch_rejects_cancelled_receipt_before_reading_body(tmp_path):
+    import json
+
+    from tgdrive.web.api_v1 import register_routes
+
+    uploads, manager = make(tmp_path)
+    uploads.settings.demo_mode = False
+    manager.uploads = uploads
+    item = await uploads.create_async("closed.bin", "/", 4)
+    await uploads.cancel(item["id"])
+
+    async def authorized(_request: Request):
+        return None
+
+    app = FastAPI()
+    register_routes(
+        app,
+        uploads.settings,
+        require_admin=authorized,
+        is_admin=lambda _: True,
+        get_store=lambda _: manager.store,
+        get_manager=lambda _: cast(Any, manager),
+        get_runtime=lambda _: cast(Any, SimpleNamespace(pool=None, bandwidth=None)),
+    )
+    path = "/api/v1/uploads/" + item["id"]
+    body_read = False
+    sent: list[dict[str, Any]] = []
+
+    async def receive():
+        nonlocal body_read
+        body_read = True
+        return {"type": "http.request", "body": b"abcd", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    try:
+        await asyncio.wait_for(
+            app(
+                {
+                    "type": "http",
+                    "http_version": "1.1",
+                    "method": "PATCH",
+                    "scheme": "https",
+                    "path": path,
+                    "raw_path": path.encode(),
+                    "query_string": b"",
+                    "headers": [
+                        (b"host", b"testserver"),
+                        (b"upload-offset", b"0"),
+                        (b"content-type", b"application/octet-stream"),
+                    ],
+                    "server": ("testserver", 443),
+                    "client": ("test", 123),
+                    "asgi": {"version": "3.0", "spec_version": "2.4"},
+                },
+                receive,
+                send,
+            ),
+            2,
+        )
+        start = next(m for m in sent if m["type"] == "http.response.start")
+        body = b"".join(
+            m.get("body", b"") for m in sent if m["type"] == "http.response.body"
+        )
+        assert start["status"] == 409
+        assert json.loads(body)["code"] == "UPLOAD_CLOSED"
+        assert not body_read
+    finally:
+        uploads.close()

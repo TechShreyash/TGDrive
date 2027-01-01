@@ -24,6 +24,7 @@ async function deviceUpload() {
     let reachable = true;
     const creationIds: unknown[] = [];
     let inspectionOffset: number | undefined;
+    let receiptState: string | undefined;
     let completionFailure = false;
     const requests: string[] = [];
     const receipt = () => ({
@@ -31,6 +32,7 @@ async function deviceUpload() {
         offset,
         total_size: 8,
         chunk_size: 4,
+        ...(receiptState ? { state: receiptState } : {}),
         checksums: Array.from({ length: offset / 4 }, (_, index) => ({
             offset: index * 4,
             size: 4,
@@ -158,6 +160,9 @@ async function deviceUpload() {
         },
         failCompletion: () => {
             completionFailure = true;
+        },
+        setReceiptState: (state: string | undefined) => {
+            receiptState = state;
         },
     };
 }
@@ -427,5 +432,33 @@ describe("device receipt retries", () => {
         expect(
             upload.requests.filter((request) => request.endsWith("/complete")),
         ).toHaveLength(1);
+    });
+
+    it("marks transfer cancelled instead of looping when inspecting a cancelled receipt", async () => {
+        const upload = await deviceUpload();
+        await upload.start();
+        await upload.fail(409, 0, "UPLOAD_OFFSET_CHANGED");
+        upload.setOffset(4);
+        upload.setReceiptState("cancelled");
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(upload.manager.snapshot()[0]).toMatchObject({
+            state: "cancelled",
+            phase: "Cancelled",
+            file: undefined,
+        });
+        expect(upload.pending).toHaveLength(0);
+    });
+
+    it("reconciles a cancelled receipt when PATCH returns UPLOAD_CLOSED", async () => {
+        const upload = await deviceUpload();
+        await upload.start();
+        upload.setReceiptState("cancelled");
+        await upload.fail(409, 0, "UPLOAD_CLOSED");
+        expect(upload.manager.snapshot()[0]).toMatchObject({
+            state: "cancelled",
+            phase: "Cancelled",
+            file: undefined,
+        });
+        expect(upload.pending).toHaveLength(0);
     });
 });

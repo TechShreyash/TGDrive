@@ -703,6 +703,10 @@ export class DeviceReceiptRunner {
             await this.completeReceipt(item, controller);
             return;
         }
+        if (snapshot.state === "cancelled" || snapshot.state === "cancelling") {
+            this.markCancelled(item);
+            return;
+        }
         if (offset) {
             this.host.update(item.key, {
                 state: "verifying",
@@ -736,7 +740,35 @@ export class DeviceReceiptRunner {
             total: file.size,
             error: undefined,
         });
-        await this.sendFile(item, file, offset, chunkSize, controller.signal);
+        try {
+            await this.sendFile(
+                item,
+                file,
+                offset,
+                chunkSize,
+                controller.signal,
+            );
+        } catch (error) {
+            if (
+                error instanceof ApiError &&
+                error.status === 409 &&
+                error.code === "UPLOAD_CLOSED"
+            ) {
+                const latest = await this.host.api.upload(id);
+                if (latest.state === "queued" || latest.state === "finished") {
+                    await this.completeReceipt(item, controller);
+                    return;
+                }
+                if (
+                    latest.state === "cancelled" ||
+                    latest.state === "cancelling"
+                ) {
+                    this.markCancelled(item);
+                    return;
+                }
+            }
+            throw error;
+        }
         if (controller.signal.aborted)
             throw new DOMException("Upload paused", "AbortError");
         this.host.update(item.key, {
@@ -978,6 +1010,17 @@ export class DeviceReceiptRunner {
             });
         this.connection.reached();
         this.acceptJob(item, result.id, result.job);
+    }
+
+    private markCancelled(item: Transfer) {
+        this.clearRetryState(item.key);
+        this.creationIds.delete(item.key);
+        this.host.update(item.key, {
+            state: "cancelled",
+            phase: "Cancelled",
+            error: undefined,
+            file: undefined,
+        });
     }
 
     /** The server owns this file now. */
