@@ -13,6 +13,7 @@ from tgdrive.core.config import Settings
 from tgdrive.media.port import TelegramFileNotFound
 from tgdrive.media.ranges import ByteRange, RangeNotSatisfiable, parse_byte_range
 from tgdrive.observability.traffic import TrafficCounters
+from tgdrive.storage.store import ROOT_ID
 from tgdrive.web.file_bandwidth import FILE_DELIVERY_CHECK
 from tgdrive.web.file_delivery import FileDeliveryService
 from tgdrive.webdav.call import Call, Refused, request_body
@@ -44,10 +45,17 @@ _BROWSER_TEXT = (
 )
 
 
-async def _quota(view: DriveView, wanted: PropertyRequest) -> dict[Name, str]:
+async def _quota(
+    view: DriveView, wanted: PropertyRequest, *, scoped: bool = False
+) -> dict[Name, str]:
     """The size of the drive, from the totals that every change keeps up to date."""
-    if not {QUOTA_USED, QUOTA_AVAILABLE} & set(wanted.names or ()):
+    requested = set(wanted.names or ())
+    if not {QUOTA_USED, QUOTA_AVAILABLE} & requested:
         return {}
+    if scoped:
+        return (
+            {QUOTA_AVAILABLE: str(_FREE_SPACE)} if QUOTA_AVAILABLE in requested else {}
+        )
     totals = await asyncio.to_thread(view.store.statistics)
     return {
         QUOTA_USED: str(totals["total_bytes"]),
@@ -65,16 +73,24 @@ async def propfind(call: Call, view: DriveView, table: LockTable) -> Response:
             condition="propfind-finite-depth",
         )
     wanted = read_propfind(await request_body(call.request))
-    place = await view.find(call.names)
+    place = await view.find(call.names, root_id=call.root_id)
     entry = place.entry
     if entry is None:
         raise Refused(404, "There is nothing with this name.")
 
     def locks(names: list[str]) -> str | None:
-        return None if call.password.read_only else table.describe(names)
+        return (
+            None
+            if call.password.read_only
+            else table.describe(call.canonical_names(names), prefix=call.root_prefix)
+        )
 
     address = href(call.names, folder=entry.folder)
-    quota = await _quota(view, wanted) if entry.folder else {}
+    quota = (
+        await _quota(view, wanted, scoped=call.root_id != ROOT_ID)
+        if entry.folder
+        else {}
+    )
     item = describe(entry, address, wanted, locks=locks(call.names), more=quota)
     start = HEADER + MULTISTATUS_START + item
     if depth == "0" or not entry.folder:
@@ -142,7 +158,7 @@ class FileReader:
 
     async def read(self, call: Call, view: DriveView) -> Response:
         request = call.request
-        entry = (await view.find(call.names)).entry
+        entry = (await view.find(call.names, root_id=call.root_id)).entry
         if entry is None:
             raise Refused(404, "There is nothing with this name.")
         if entry.folder:

@@ -369,9 +369,10 @@ class FixtureTransfers:
             record.context["catalog_started"] = True
             name = record.context["name"]
             destination = record.context["destination"]
-            options = webdav | {
-                key: record.context[key] for key in ("checksums", "modified_at")
-            }
+            options = {
+                "replaces": webdav["replaces"],
+                "trashed": webdav["trashed"],
+            } | {key: record.context[key] for key in ("checksums", "modified_at")}
             options |= {"identity": record.id, "keep_both": True}
         self.store.add_file(
             destination, name, message_id, total, operation_id=record.id, **options

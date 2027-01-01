@@ -34,6 +34,7 @@ from tgdrive.core.security import LoginLimiter, client_group
 from tgdrive.recovery.backup import RecoveryConflict
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo import DatabaseUnavailable
+from tgdrive.storage.store import ROOT_ID
 from tgdrive.transfers.staging import StorageUnavailable
 from tgdrive.transfers.tasks import TransferCapacityError
 from tgdrive.transfers.uploads import ResumableUploads, UploadError
@@ -265,6 +266,20 @@ class WebDav:
     async def _answer(self, request: Request, password: AppPassword) -> Response:
         method = request.method
         allowed = {"Allow": self._methods(password)}
+        store = self.context.store(request)
+        root_id = ROOT_ID
+        root_prefix: tuple[str, ...] = ()
+        if password.folder_id is not None:
+            status, parts = await asyncio.to_thread(
+                store.folder_scope, password.folder_id
+            )
+            if status != "ok":
+                raise Refused(
+                    403,
+                    "The folder for this app password is in Trash or no longer exists.",
+                )
+            root_id = password.folder_id
+            root_prefix = tuple(parts)
         if method == "OPTIONS":
             classes = {"DAV": "1"} if password.read_only else {}
             return Response(
@@ -285,7 +300,16 @@ class WebDav:
             raise Refused(503, "The drive is paused until its recovery completes.")
         view = await self._view(request)
         names = requested_names(request.scope)
-        call = Call(request, runtime, self.access, password, names, writes)
+        call = Call(
+            request,
+            runtime,
+            self.access,
+            password,
+            names,
+            writes,
+            root_id=root_id,
+            root_prefix=root_prefix,
+        )
         if method == "PROPFIND":
             return await propfind(call, view, self.locks)
         if not writes:

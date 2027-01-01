@@ -33,7 +33,8 @@ Does somebody else run the drive? Ask them for an app password and its address. 
 
 1. In TGDrive, open **Settings → WebDAV** (on a phone, tap **More** first) and turn on **Allow WebDAV connections**.
 2. Under **App passwords**, enter a name such as `Laptop`. Turn on **Read-only** if the device
-   should not change anything. Choose **Create app password**.
+   should not change anything. Optionally choose a **Folder** to limit this app password to one
+   folder and its subfolders (mounted as `/dav/`). Choose **Create app password**.
 3. Copy the password now. TGDrive shows it only once.
 
 You now have the three things that every program asks for:
@@ -45,8 +46,14 @@ You now have the three things that every program asks for:
 - **Password:** the app password. In the commands, put it in place of `APP_PASSWORD`. Your website
   password does not work here.
 
-An app password opens the whole drive, so keep it private and create one for each device. If you
-lose the device, choose **Revoke** there, and its access ends at once.
+An app password opens the whole drive unless you scope it to one folder. If you scope it to a
+folder, that folder appears as `/dav/`, renames and moves keep working, and access is blocked if
+the folder is moved to Trash or deleted. Keep each app password private and create one for each
+device. If you lose the device, choose **Revoke** there, and its access ends at once.
+
+WebDAV uploads and large WebDAV folder copies appear on the **Transfers** page and in **Transfer
+history** labeled `WebDAV · <App password name>`, and you can search history by `webdav` or the
+app password name.
 
 > [!NOTE]
 > `http://127.0.0.1:8000/dav/` works only on the computer that runs TGDrive. From any other device, the

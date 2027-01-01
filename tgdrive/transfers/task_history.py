@@ -64,6 +64,7 @@ class TaskMember(TaskPosition):
     status_rank: int
     name: str
     folder_name: str
+    source_text: str
 
 
 class ProjectedTask(TaskPosition):
@@ -129,6 +130,15 @@ def fold_name(name: object) -> str:
     return unicodedata.normalize("NFC", str(name)).casefold()
 
 
+def source_search_text(row: HistoryJob) -> str:
+    webdav = row.get("webdav")
+    if isinstance(webdav, dict):
+        password_name = webdav.get("password_name")
+        extra = password_name if isinstance(password_name, str) else ""
+        return fold_name("webdav " + extra)
+    return ""
+
+
 def task_member(row: HistoryJob) -> TaskMember:
     folder = row.get("folder_upload") or {}
     folder_id = folder_identity(row.get("kind"), folder)
@@ -141,6 +151,7 @@ def task_member(row: HistoryJob) -> TaskMember:
         "status_rank": _RANK[row["status"]],
         "name": fold_name(row.get("name", "")),
         "folder_name": fold_name(folder.get("name", "")) if folder_id else "",
+        "source_text": source_search_text(row),
     }
 
 
@@ -170,7 +181,11 @@ def observe_task(
     )
     task["created_at"] = min(task["created_at"], member["created_at"])
     task["status_rank"] = max(task["status_rank"], member["status_rank"])
-    task["matches"] |= query in member["name"] or query in member["folder_name"]
+    task["matches"] |= (
+        query in member["name"]
+        or query in member["folder_name"]
+        or query in member["source_text"]
+    )
     task["archived"] |= archived
 
 

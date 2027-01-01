@@ -26,6 +26,7 @@ from pymongo.errors import PyMongoError
 from tgdrive.core.concurrency import owned_write
 from tgdrive.settings.managed_settings import SettingsProblem
 from tgdrive.storage.mongo import DatabaseUnavailable
+from tgdrive.storage.store import ROOT_ID
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ class AppPassword:
     read_only: bool
     created_at: float
     last_used_at: float | None = None
+    folder_id: str | None = None
 
     def shown(self) -> dict[str, Any]:
         return {
@@ -54,6 +56,7 @@ class AppPassword:
             "read_only": self.read_only,
             "created_at": self.created_at,
             "last_used_at": self.last_used_at,
+            "folder_id": self.folder_id,
         }
 
 
@@ -100,6 +103,7 @@ class WebDavAccess:
                         read_only=row["read_only"],
                         created_at=row["created_at"],
                         last_used_at=row.get("last_used_at"),
+                        folder_id=row.get("folder_id") or None,
                     )
                     for row in rows
                 }
@@ -147,9 +151,14 @@ class WebDavAccess:
             )
             self._enabled = enabled
 
-    async def create(self, name: str, *, read_only: bool) -> tuple[AppPassword, str]:
+    async def create(
+        self, name: str, *, read_only: bool, folder_id: str | None = None
+    ) -> tuple[AppPassword, str]:
         """Save a new password; only this answer ever contains it."""
         await self.load()
+        normalized_folder = (
+            None if not folder_id or folder_id in {ROOT_ID, "/"} else folder_id
+        )
         async with self._lock:
             if len(self._passwords) >= MAX_PASSWORDS:
                 raise SettingsProblem(
@@ -165,12 +174,20 @@ class WebDavAccess:
                 digest=_digest(password),
                 read_only=read_only,
                 created_at=time.time(),
+                folder_id=normalized_folder,
             )
-            await self._save(
-                "insert_one",
-                {"_id": row.id, "kind": "password", "digest": row.digest}
-                | {key: value for key, value in row.shown().items() if key != "id"},
-            )
+            doc: dict[str, Any] = {
+                "_id": row.id,
+                "kind": "password",
+                "digest": row.digest,
+                "name": row.name,
+                "read_only": row.read_only,
+                "created_at": row.created_at,
+                "last_used_at": row.last_used_at,
+            }
+            if row.folder_id is not None:
+                doc["folder_id"] = row.folder_id
+            await self._save("insert_one", doc)
             self._passwords[row.id] = row
         return row, password
 

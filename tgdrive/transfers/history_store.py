@@ -37,6 +37,7 @@ from tgdrive.transfers.task_history import (
     legacy_statuses,
     observe_task,
     ordered_members,
+    source_search_text,
     task_identity,
     task_key,
 )
@@ -55,6 +56,15 @@ HISTORY_ROWS = 20_000
 CROWDED_HISTORY_DAYS = 7
 # Other changes run between two steps of the cleanup.
 _EXPIRY_PAUSE_SECONDS = 0.2
+
+
+def webdav_summary(record: TransferRecord) -> dict[str, str | None] | None:
+    """Public WebDAV attribution without internal replace/trash fields."""
+    raw = record.committed.lifecycle.extra.get("webdav")
+    if not isinstance(raw, dict):
+        return None
+    name = raw.get("password_name")
+    return {"password_name": name if isinstance(name, str) and name else None}
 
 
 class TransferHistoryStore:
@@ -93,6 +103,9 @@ class TransferHistoryStore:
             "destination": lifecycle.destination or "/",
             "retained": retained,
         }
+        webdav = webdav_summary(committed)
+        if webdav is not None:
+            summary["webdav"] = webdav
         if not retained and not committed.requires_new_upload:
             summary["error"] = (
                 "Transfer failed" if committed.status.value == "error" else None
@@ -247,7 +260,10 @@ class TransferHistoryStore:
                 row.get("kind") != "delete"
                 and row["status"] in statuses
                 and job_key(row) < before
-                and options.query in fold_name(row.get("name", ""))
+                and (
+                    options.query in fold_name(row.get("name", ""))
+                    or options.query in source_search_text(row)
+                )
             )
 
         if self._mongo is None:
@@ -261,13 +277,26 @@ class TransferHistoryStore:
             archive_filter: dict[str, Any] = {
                 "archived": True,
                 "status": {"$in": list(statuses)},
+            }
+            cursor_clause = {
                 "$or": [
                     {"created_at": {"$lt": at}},
                     {"created_at": at, "_id": {"$lt": identity}},
-                ],
+                ]
             }
             if options.query:
-                archive_filter["search_name"] = {"$regex": re.escape(options.query)}
+                literal = {"$regex": re.escape(options.query)}
+                archive_filter["$and"] = [
+                    cursor_clause,
+                    {
+                        "$or": [
+                            {"search_name": literal},
+                            {"archive_source_text": literal},
+                        ]
+                    },
+                ]
+            else:
+                archive_filter.update(cursor_clause)
             cursor = (
                 self._mongo.find(archive_filter)
                 .sort([("created_at", -1), ("_id", -1)])

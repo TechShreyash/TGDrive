@@ -817,3 +817,40 @@ def test_windows_saves_a_new_file(two: tuple[Drive, str]) -> None:
     answer = dav.call("GET", "Docs/w.txt")
     assert answer.content == b"text"
     assert answer.headers["Last-Modified"] == "Tue, 10 Feb 2026 08:09:10 GMT"
+
+
+def test_locks_are_canonical_across_folder_roots_and_hide_parent_names(
+    dav: Drive,
+) -> None:
+    photos = dav.store.create_folder("/", "Photos")
+    created = dav.client.post(
+        "/api/v1/settings/webdav/passwords",
+        json={"name": "Photos Only", "folder_id": photos["id"]},
+    )
+    assert created.status_code == 201
+    scoped = created.json()["password"]
+
+    # Same relative name /dav/a.txt in different roots does NOT collide.
+    assert put(dav, "a.txt", b"root") == 201
+    assert put(dav, "a.txt", b"photos", password=scoped) == 201
+    dav.finish()
+    root_token = lock(dav, "a.txt")
+    assert put(dav, "a.txt", b"photos2", password=scoped) == 204
+    dav.finish()
+    assert unlock(dav, "a.txt", root_token) == 204
+
+    # Same underlying file across whole-drive and scoped roots DOES conflict.
+    photos_token = lock(dav, "Photos/a.txt")
+    conflict = dav.call("PUT", "a.txt", content=b"blocked", password=scoped)
+    assert conflict.status_code == 423
+    assert "Photos" not in conflict.text
+    assert "/dav/a.txt" in conflict.text
+    assert unlock(dav, "Photos/a.txt", photos_token) == 204
+
+    # Deep lock on ancestor above scoped folder reports /dav/ without leaking parent.
+    deep_token = lock(dav, "Photos", headers={"Depth": "infinity"})
+    conflict = dav.call("PUT", "a.txt", content=b"blocked", password=scoped)
+    assert conflict.status_code == 423
+    assert "Photos" not in conflict.text
+    assert "<D:href>/dav/</D:href>" in conflict.text
+    assert unlock(dav, "Photos", deep_token) == 204

@@ -49,6 +49,7 @@ async def copy_items(
     replace: bool = False,
     request_id: str | None = None,
     allow_job: bool = True,
+    webdav: dict[str, Any] | None = None,
 ) -> Copy:
     """Copy visible items into a folder. A taken name gets a number.
 
@@ -68,6 +69,8 @@ async def copy_items(
         "copy_name": name,
         "copy_replace": replace,
     }
+    if webdav is not None:
+        context["webdav"] = dict(webdav)
     identity = secrets.token_urlsafe(16)
     if request_id is not None:
         # Repeating a request whose answer was lost gives the same result.

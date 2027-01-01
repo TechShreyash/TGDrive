@@ -233,7 +233,7 @@ class DriveWriter:
             return []
         password = call.password.id
         lists = read_if(header)
-        changed = (*targets, Target(lock_path(call.names)))
+        changed = (*targets, Target(lock_path(call.canonical_names())))
         for conditions in lists:
             for condition in conditions.conditions:
                 if conditions.elsewhere:
@@ -241,7 +241,8 @@ class DriveWriter:
                 elif condition.is_etag:
                     names = conditions.names
                     place = await self.view.find(
-                        call.names if names is None else list(names)
+                        call.names if names is None else list(names),
+                        root_id=call.root_id,
                     )
                     entry = place.entry
                     true = entry is not None and entry.etag == condition.value
@@ -250,7 +251,7 @@ class DriveWriter:
                     places = (
                         changed
                         if conditions.names is None
-                        else [Target(lock_path(conditions.names))]
+                        else [Target(lock_path(call.canonical_names(conditions.names)))]
                     )
                     if lock is None and not condition.negated:
                         lock = await self._revived(condition.value, password)
@@ -269,15 +270,22 @@ class DriveWriter:
             return []
         raise Refused(412, "The file has changed, or its lock has ended.")
 
-    async def _settled(self, names: Sequence[str], *, deep: bool) -> Place:
+    async def _settled(
+        self,
+        names: Sequence[str],
+        *,
+        deep: bool,
+        root_id: str = ROOT_ID,
+        canonical: Sequence[str] | None = None,
+    ) -> Place:
         """What is at an address when no change of it is being made.
 
         Until the caller waits for something, that stays true.
         """
-        path = lock_path(names)
+        path = lock_path(names if canonical is None else canonical)
         deadline = time.monotonic() + FOLDER_WAIT_SECONDS
         while True:
-            place = await self.view.find(list(names))
+            place = await self.view.find(list(names), root_id=root_id)
             if not self.locks.in_change(path, deep=deep):
                 return place
             if time.monotonic() >= deadline:
@@ -332,7 +340,7 @@ class DriveWriter:
             )
         ):
             return False
-        entry = (await self.view.find(call.names)).entry
+        entry = (await self.view.find(call.names, root_id=call.root_id)).entry
         return entry is not None and header == entry.etag
 
     @asynccontextmanager
@@ -341,7 +349,7 @@ class DriveWriter:
     ) -> AsyncIterator[list[Lock]]:
         """Change something, unless another client has a lock on it."""
         submitted = await self._submitted(call, *targets)
-        with self.locks.changing(targets, submitted):
+        with self.locks.changing(targets, submitted, prefix=call.root_prefix):
             yield submitted
 
     async def _note_replaced(
@@ -357,10 +365,10 @@ class DriveWriter:
         """Refuse a file before its bytes arrive. The end of the upload checks again."""
         if self.locks.empty and "if" not in call.request.headers:
             return []
-        new = (await self.view.find(call.names)).entry is None
-        target = Target(lock_path(call.names), membership=new)
+        new = (await self.view.find(call.names, root_id=call.root_id)).entry is None
+        target = Target(lock_path(call.canonical_names()), membership=new)
         submitted = await self._submitted(call, target)
-        self.locks.check([target], submitted)
+        self.locks.check([target], submitted, prefix=call.root_prefix)
         return submitted
 
     # ----------------------------------------------------------------- files
@@ -383,7 +391,7 @@ class DriveWriter:
             raise Refused(405, "A folder has this name.")
         name = storable_name(call.names[-1])
         size = body_size(request)
-        place = await self.view.find(call.names)
+        place = await self.view.find(call.names, root_id=call.root_id)
         folder = _check_target(place)
         self._check_conditions(request, place.entry)
         modified_at = client_time(request.headers.get("x-oc-mtime"))
@@ -415,9 +423,15 @@ class DriveWriter:
                 before = await self.view.find_in(folder, name)
                 _check_target(before)
                 self._check_conditions(request, before.entry)
-                target = Target(lock_path(call.names), membership=before.entry is None)
+                target = Target(
+                    lock_path(call.canonical_names()),
+                    membership=before.entry is None,
+                )
                 async with self._changing(call, target) as submitted:
-                    details = upload_details(await self._replaced(folder, name, before))
+                    details = upload_details(
+                        await self._replaced(folder, name, before),
+                        password_name=call.password.name,
+                    )
                     record = await self.uploads.complete(item["id"], webdav=details)
                     accepted = True
                     self.pending.add(record)
@@ -544,10 +558,14 @@ class DriveWriter:
             await held.enter_async_context(self._hold((folder, name)))
             before = await self.view.find_in(folder, name)
             _check_target(before)
-            target = Target(lock_path(call.names), membership=before.entry is None)
+            target = Target(
+                lock_path(call.canonical_names()), membership=before.entry is None
+            )
             if submitted is None:
                 submitted = await self._submitted(call, target)
-            held.enter_context(self.locks.changing([target], submitted))
+            held.enter_context(
+                self.locks.changing([target], submitted, prefix=call.root_prefix)
+            )
             if before.entry is not None and (
                 isinstance(before.entry, EmptyEntry) or not replace
             ):
@@ -633,14 +651,14 @@ class DriveWriter:
         if not call.names:
             raise Refused(405, "This folder already exists.")
         name = storable_name(call.names[-1])
-        place = await self.view.find(call.names)
+        place = await self.view.find(call.names, root_id=call.root_id)
         if place.entry is not None:
             raise Refused(405, "This name is already in use.")
         folder = _check_target(place)
         async with self._hold((folder, name)):
             if (await self.view.find_in(folder, name)).entry is not None:
                 raise Refused(405, "This name is already in use.")
-            target = Target(lock_path(call.names), membership=True)
+            target = Target(lock_path(call.canonical_names()), membership=True)
             async with self._changing(call, target):
                 try:
                     await owned_write(
@@ -702,18 +720,22 @@ class DriveWriter:
         await owned_write(self.store.set_trashed, "/" + identity, True)
 
     async def delete(self, call: Call) -> Response:
-        entry = (await self.view.find(call.names)).entry
+        entry = (await self.view.find(call.names, root_id=call.root_id)).entry
         if entry is None:
             raise Refused(404, "There is nothing with this name.")
-        if entry.id == ROOT_ID or entry.parent_id is None:
+        if not call.names or entry.id == call.root_id or entry.parent_id is None:
             raise Refused(403, "The whole drive cannot be deleted.")
         if self._follows_failed_upload(call) and not entry.folder:
             raise Refused(412, "The upload failed, so TGDrive keeps the earlier file.")
         async with self._hold((entry.parent_id, entry.name)):
-            entry = (await self.view.find(call.names)).entry
+            entry = (await self.view.find(call.names, root_id=call.root_id)).entry
             if entry is None:
                 raise Refused(404, "There is nothing with this name.")
-            target = Target(lock_path(call.names), membership=True, below=entry.folder)
+            target = Target(
+                lock_path(call.canonical_names()),
+                membership=True,
+                below=entry.folder,
+            )
             async with self._changing(call, target):
                 await self._remove(entry)
                 await self._forget_empty(entry)
@@ -736,10 +758,10 @@ class DriveWriter:
             raise Refused(403, "A folder cannot replace itself or go into itself.")
         name = storable_name(target[-1])
         overwrite = call.request.headers.get("overwrite", "T").strip().upper() != "F"
-        source = await self.view.find(call.names)
+        source = await self.view.find(call.names, root_id=call.root_id)
         if source.entry is None:
             raise Refused(404, "There is nothing with this name.")
-        folder = (await self.view.find(target[:-1])).entry
+        folder = (await self.view.find(target[:-1], root_id=call.root_id)).entry
         if folder is None or not folder.folder:
             raise Refused(409, "The destination folder does not exist.")
         assert source.parent_id is not None
@@ -750,7 +772,7 @@ class DriveWriter:
         name = target[-1]
         assert source.parent_id is not None and source.entry is not None
         async with self._hold((source.parent_id, source.entry.name), (folder.id, name)):
-            entry = (await self.view.find(call.names)).entry
+            entry = (await self.view.find(call.names, root_id=call.root_id)).entry
             if entry is None:
                 raise Refused(404, "There is nothing with this name.")
             before = await self.view.find_in(folder.id, name)
@@ -763,8 +785,12 @@ class DriveWriter:
                 _check_target(before)
             if before.entry is not None and not overwrite:
                 raise Refused(412, "The destination already exists.")
-            old = Target(lock_path(call.names), membership=True, below=entry.folder)
-            new = self._replacing(target, before.entry)
+            old = Target(
+                lock_path(call.canonical_names()),
+                membership=True,
+                below=entry.folder,
+            )
+            new = self._replacing(call.canonical_names(target), before.entry)
             async with self._changing(call, old, new) as submitted:
                 await self._move(entry, folder.id, name, before.entry)
                 await self._forget_empty(entry)
@@ -840,7 +866,7 @@ class DriveWriter:
             raise Refused(400, "COPY needs Depth 0 or infinity.")
         _, folder, target, overwrite = await self._target(call)
         name = target[-1]
-        entry = await self._stored(call.names)
+        entry = await self._stored(call.names, root_id=call.root_id)
         async with self._hold((folder.id, name)):
             before = await self.view.find_in(folder.id, name)
             replaced = before.entry
@@ -851,10 +877,15 @@ class DriveWriter:
                 raise Refused(412, "The destination already exists.")
             if replaced is not None and replaced.folder:
                 await self._uploads_inside(replaced.id)
-            new = self._replacing(target, replaced)
+            new = self._replacing(call.canonical_names(target), replaced)
             async with self._changing(call, new) as submitted:
                 job = await self._copy_to(
-                    entry, folder.id, name, replaced, whole=depth == "infinity"
+                    entry,
+                    folder.id,
+                    name,
+                    replaced,
+                    whole=depth == "infinity",
+                    password_name=call.password.name,
                 )
                 self.locks.remove_all(new.path, itself=False)
                 await self._note_replaced(submitted, new, folder.id, name)
@@ -872,10 +903,17 @@ class DriveWriter:
         replaced: Entry | None,
         *,
         whole: bool,
+        password_name: str | None = None,
     ) -> TransferRecord | None:
         """Copy and replace. The answer is the job of a very large folder."""
         if not isinstance(entry, EmptyEntry) and (whole or not entry.folder):
-            job = await self._copy(entry, folder, name, replace=replaced is not None)
+            job = await self._copy(
+                entry,
+                folder,
+                name,
+                replace=replaced is not None,
+                password_name=password_name,
+            )
             if job is None or job.status is TransferStatus.COMPLETED:
                 if isinstance(replaced, (PendingEntry, EmptyEntry)):
                     await self._displace(replaced)
@@ -891,10 +929,12 @@ class DriveWriter:
             await self.empty.add(folder, name, stored_time(entry.modified))
         return None
 
-    async def _stored(self, names: list[str]) -> Entry:
+    async def _stored(self, names: list[str], *, root_id: str = ROOT_ID) -> Entry:
         """The item as soon as Telegram has all of it."""
         deadline = time.monotonic() + FOLDER_WAIT_SECONDS
-        while isinstance(entry := (await self.view.find(names)).entry, PendingEntry):
+        while isinstance(
+            entry := (await self.view.find(names, root_id=root_id)).entry, PendingEntry
+        ):
             if time.monotonic() >= deadline:
                 raise StillBusy
             await asyncio.sleep(0.2)
@@ -905,7 +945,13 @@ class DriveWriter:
         return entry
 
     async def _copy(
-        self, entry: Entry, folder: str, name: str, *, replace: bool
+        self,
+        entry: Entry,
+        folder: str,
+        name: str,
+        *,
+        replace: bool,
+        password_name: str | None = None,
     ) -> TransferRecord | None:
         """Copy a stored item. The answer is its job if it is a very large one."""
         wanted = {
@@ -929,6 +975,7 @@ class DriveWriter:
                 _folder_path(folder),
                 name=name,
                 replace=replace,
+                webdav={"password_name": password_name} if password_name else {},
             )
             job = copy.job
             if entry.folder:
@@ -955,12 +1002,12 @@ class DriveWriter:
 
     async def proppatch(self, call: Call) -> Response:
         change = read_proppatch(await request_body(call.request))
-        entry = (await self.view.find(call.names)).entry
+        entry = (await self.view.find(call.names, root_id=call.root_id)).entry
         if entry is None:
             raise Refused(404, "There is nothing with this name.")
         # A change of properties succeeds completely or not at all.
         refused = refused_properties(change, folder=entry.folder)
-        async with self._changing(call, Target(lock_path(call.names))):
+        async with self._changing(call, Target(lock_path(call.canonical_names()))):
             if change.modified_at is not None and not refused and not entry.folder:
                 await self._set_modified(call, entry, change.modified_at)
         address = href(call.names, folder=entry.folder)
@@ -971,7 +1018,7 @@ class DriveWriter:
         """Keep the date of a file, wherever its bytes are at the moment."""
         assert entry.parent_id is not None
         async with self._hold((entry.parent_id, entry.name)):
-            current = (await self.view.find(call.names)).entry
+            current = (await self.view.find(call.names, root_id=call.root_id)).entry
             if current is None or current.folder:
                 raise Refused(404, "There is nothing with this name.")
             if isinstance(current, EmptyEntry):
@@ -996,23 +1043,29 @@ class DriveWriter:
         if depth not in {"0", "infinity"}:
             raise Refused(400, "LOCK needs Depth 0 or infinity.")
         deep = depth == "infinity"
-        path = lock_path(call.names)
+        canonical = call.canonical_names()
+        path = lock_path(canonical)
         submitted = await self._submitted(call, Target(path, membership=True))
-        place = await self._settled(call.names, deep=deep)
+        place = await self._settled(
+            call.names, deep=deep, root_id=call.root_id, canonical=canonical
+        )
         # A lock reserves a new name, which clients then expect to exist.
         creates = place.entry is None
         name = storable_name(call.names[-1]) if creates else ""
         folder = _check_target(place) if creates else ""
         # Nothing may wait from here on until the lock is there.
         if creates:
-            self.locks.check([Target(path, membership=True)], submitted)
+            self.locks.check(
+                [Target(path, membership=True)], submitted, prefix=call.root_prefix
+            )
         lock = self.locks.add(
-            call.names,
+            canonical,
             wanted,
             folder=place.entry is not None and place.entry.folder,
             deep=deep,
             password_id=call.password.id,
             seconds=seconds,
+            prefix=call.root_prefix,
         )
         if place.entry is not None and not place.entry.folder:
             lock.version = place.entry.id
@@ -1027,7 +1080,7 @@ class DriveWriter:
                 raise
             status = 201 if created.status_code == 201 else 200
         return Response(
-            lock_answer(lock.describe()),
+            lock_answer(lock.describe(prefix=call.root_prefix)),
             status,
             headers={"Lock-Token": f"<{lock.token}>"},
             media_type=CONTENT_TYPE,
@@ -1039,7 +1092,7 @@ class DriveWriter:
         submitted = await self._submitted(call)
         locks = [
             lock
-            for lock in self.locks.covering(lock_path(call.names))
+            for lock in self.locks.covering(lock_path(call.canonical_names()))
             if lock in submitted
         ]
         if not locks:
@@ -1050,7 +1103,9 @@ class DriveWriter:
             )
         for lock in locks:
             lock.renew(seconds)
-        answer = lock_answer("".join(lock.describe() for lock in locks))
+        answer = lock_answer(
+            "".join(lock.describe(prefix=call.root_prefix) for lock in locks)
+        )
         return Response(answer, media_type=CONTENT_TYPE)
 
     async def unlock(self, call: Call) -> Response:
@@ -1058,14 +1113,15 @@ class DriveWriter:
         token = call.request.headers.get("lock-token", "").strip().strip("<>")
         if not token:
             raise Refused(400, "UNLOCK needs a Lock-Token header.")
-        for lock in self.locks.covering(lock_path(call.names)):
+        path = lock_path(call.canonical_names())
+        for lock in self.locks.covering(path):
             if lock.token == token:
                 if lock.password_id != call.password.id:
                     raise Refused(403, "Another app password made this lock.")
                 self.locks.remove(lock)
                 return Response(status_code=204)
         lock = self.locks.ended(token, call.password.id)
-        if lock is not None and lock.path == lock_path(call.names):
+        if lock is not None and lock.path == path:
             self.locks.remove(lock)  # Forget it: this client is finished.
             return Response(status_code=204)
         raise Refused(

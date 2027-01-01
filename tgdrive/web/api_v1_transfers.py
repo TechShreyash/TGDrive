@@ -30,6 +30,7 @@ from tgdrive.storage.mongo import DatabaseUnavailable
 from tgdrive.storage.mongo_store import MongoStore
 from tgdrive.storage.store import MAX_NAME_LENGTH
 from tgdrive.telegram.client_pool import current_upload_limit
+from tgdrive.transfers.history_store import webdav_summary
 from tgdrive.transfers.manager import BackupPending
 from tgdrive.transfers.task_history import HistoryPage
 from tgdrive.transfers.tasks import TransferNotFound, TransferRecord
@@ -171,6 +172,9 @@ def _job_row(record: TransferRecord, queue: object) -> dict[str, object]:
         "destination": lc.destination or "/",
         "history_cleared": committed.history_hidden,
     }
+    webdav = webdav_summary(committed)
+    if webdav is not None:
+        result["webdav"] = webdav
     if snapshot["wait_reason"] == "intake_review" and not restricted_writes.get():
         result["bot_intake_review_required"] = True
     return result
@@ -282,6 +286,7 @@ def build_transfers_router(
                 context.store(request),
                 uploads(request).get_unchecked(upload_id),
             )
+        uploads(request).ensure_receiving(upload_id)
         async with chunk_receivers(request):
             body = bytearray()
             try:

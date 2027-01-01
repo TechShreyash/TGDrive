@@ -27,8 +27,16 @@ SETTLE_SECONDS = 20.0
 _ON_ITS_WAY = {TransferStatus.QUEUED, TransferStatus.RUNNING}
 
 
-def upload_details(replaces: Iterable[str] = ()) -> dict[str, Any]:
-    return {"replaces": list(dict.fromkeys(replaces)), "trashed": False}
+def upload_details(
+    replaces: Iterable[str] = (), *, password_name: str | None = None
+) -> dict[str, Any]:
+    details: dict[str, Any] = {
+        "replaces": list(dict.fromkeys(replaces)),
+        "trashed": False,
+    }
+    if password_name:
+        details["password_name"] = password_name
+    return details
 
 
 class StillBusy(RuntimeError):
@@ -168,11 +176,15 @@ class PendingFiles:
         if record is None:
             return False
         self._hide(identity)
+        existing = record.context.get("webdav")
+        password_name = (
+            existing.get("password_name") if isinstance(existing, dict) else None
+        )
         record.context.update(
             name=name,
             destination_id=folder,
             destination="/" if folder == ROOT_ID else "/" + folder,
-            webdav=upload_details(replaces),
+            webdav=upload_details(replaces, password_name=password_name),
         )
         self.add(record)
         await self._registry.persist(record)

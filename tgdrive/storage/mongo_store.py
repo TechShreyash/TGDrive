@@ -617,8 +617,11 @@ class MongoStore:
     def finish_copy(self, job_id, item_id, parent_id, name):
         return self._copies.finish(job_id, item_id, parent_id, name)
 
-    def find_named(self, names: Sequence[str]) -> NamedPlace:
-        return self._names.find(names)
+    def folder_scope(self, folder_id: str) -> tuple[str, list[str]]:
+        return self._names.folder_scope(folder_id)
+
+    def find_named(self, names: Sequence[str], *, root_id: str = ROOT_ID) -> NamedPlace:
+        return self._names.find(names, root_id=root_id)
 
     def find_named_in(self, folder_id: str, name: str) -> NamedPlace:
         return self._names.find_in(folder_id, name)

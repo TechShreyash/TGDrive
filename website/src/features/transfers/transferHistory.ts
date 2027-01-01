@@ -164,8 +164,16 @@ export function matchHistoryTasks(
     if (!term) return items;
     return summarizeBatches(items, Date.now())
         .filter((task) =>
-            [task.name, ...task.items.map((item) => item.name)].some((name) =>
-                name.normalize("NFC").toLocaleLowerCase().includes(term),
+            [
+                task.name,
+                ...task.items.flatMap((item) => [
+                    item.name,
+                    item.webdav
+                        ? "webdav " + (item.webdav.passwordName || "")
+                        : "",
+                ]),
+            ].some((text) =>
+                text.normalize("NFC").toLocaleLowerCase().includes(term),
             ),
         )
         .flatMap((task) => task.items);

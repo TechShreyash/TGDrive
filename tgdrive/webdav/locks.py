@@ -55,6 +55,7 @@ class Lock:
     path: Path
     names: tuple[str, ...]
     address: str
+    folder: bool
     deep: bool  # For a folder: everything in it, and not only its list of names.
     exclusive: bool
     owner: str
@@ -73,6 +74,17 @@ class Lock:
         self.seconds = seconds
         self.expires = time.monotonic() + seconds
 
+    def address_for(self, prefix: Sequence[str] = ()) -> str:
+        if not prefix:
+            return self.address
+        prefix_path = lock_path(prefix)
+        if (
+            len(self.path) >= len(prefix_path)
+            and self.path[: len(prefix_path)] == prefix_path
+        ):
+            return href(list(self.names[len(prefix_path) :]), folder=self.folder)
+        return href([], folder=True)
+
     def touches(self, target: Target) -> bool:
         """Whether this lock protects something that a change of the target needs."""
         inside = len(target.path) - len(self.path)
@@ -82,7 +94,7 @@ class Lock:
             )
         return target.below and self.path[: len(target.path)] == target.path
 
-    def describe(self, *, secret: bool = True) -> str:
+    def describe(self, *, secret: bool = True, prefix: Sequence[str] = ()) -> str:
         """The lock as clients read it. Its token is only for the one that made it.
 
         davfs2 looks for its own forgotten locks by the user name, which is the same
@@ -91,7 +103,7 @@ class Lock:
         left = self.expires - time.monotonic()
         return active_lock(
             token=self.token if secret else "",
-            address=self.address,
+            address=self.address_for(prefix),
             exclusive=self.exclusive,
             deep=self.deep,
             owner=self.owner,
@@ -118,12 +130,12 @@ def note_version(submitted: Iterable[Lock], path: Path, version: str) -> None:
             lock.version = version
 
 
-def _locked(lock: Lock) -> Refused:
+def _locked(lock: Lock, prefix: Sequence[str] = ()) -> Refused:
     return Refused(
         423,
         "Another program has locked this. Try again when it is finished.",
         condition="lock-token-submitted",
-        address=lock.address,
+        address=lock.address_for(prefix),
     )
 
 
@@ -176,10 +188,10 @@ class LockTable:
             and self._live(lock)
         ]
 
-    def describe(self, names: Sequence[str]) -> str:
+    def describe(self, names: Sequence[str], *, prefix: Sequence[str] = ()) -> str:
         """The locks on an address, for anybody who asks."""
         found = self.covering(lock_path(names))
-        return "".join(lock.describe(secret=False) for lock in found)
+        return "".join(lock.describe(secret=False, prefix=prefix) for lock in found)
 
     def held(self, token: str, password_id: str) -> Lock | None:
         """The lock with this token, only for the app password that made it."""
@@ -214,7 +226,13 @@ class LockTable:
 
     # --------------------------------------------------------------- changes
 
-    def check(self, targets: Iterable[Target], submitted: Collection[Lock]) -> None:
+    def check(
+        self,
+        targets: Iterable[Target],
+        submitted: Collection[Lock],
+        *,
+        prefix: Sequence[str] = (),
+    ) -> None:
         """Refuse a change that locks forbid, unless the client named them.
 
         Several shared locks can protect one item. Naming one of them is enough.
@@ -222,7 +240,7 @@ class LockTable:
 
         def permitted(locks: list[Lock]) -> None:
             if locks and not any(lock in submitted for lock in locks):
-                raise _locked(locks[0])
+                raise _locked(locks[0], prefix)
 
         if not self._at:
             return
@@ -236,14 +254,18 @@ class LockTable:
 
     @contextmanager
     def changing(
-        self, targets: Sequence[Target], submitted: Collection[Lock]
+        self,
+        targets: Sequence[Target],
+        submitted: Collection[Lock],
+        *,
+        prefix: Sequence[str] = (),
     ) -> Iterator[None]:
         """Make a change that the locks permit. New locks wait until it is done.
 
         Otherwise a client could lock a file, read it, and then lose the change that
         was already on its way.
         """
-        self.check(targets, submitted)
+        self.check(targets, submitted, prefix=prefix)
         self._changes += targets
         try:
             yield
@@ -291,6 +313,7 @@ class LockTable:
         deep: bool,
         password_id: str,
         seconds: int,
+        prefix: Sequence[str] = (),
     ) -> Lock:
         path = lock_path(names)
         others = self.covering(path) + (self.below(path) if deep else [])
@@ -300,7 +323,7 @@ class LockTable:
                     423,
                     "Another program has locked this. Try again when it is finished.",
                     condition="no-conflicting-lock",
-                    address=other.address,
+                    address=other.address_for(prefix),
                 )
         if self._counts[password_id] >= MAX_LOCKS:
             self._sweep(now=True)
@@ -315,6 +338,7 @@ class LockTable:
             path=path,
             names=tuple(names),
             address=href(list(names), folder=folder),
+            folder=folder,
             deep=deep,
             exclusive=wanted.exclusive,
             owner=wanted.owner,

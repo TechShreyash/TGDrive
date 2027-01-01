@@ -177,6 +177,9 @@ export interface AppPassword {
     read_only: boolean;
     created_at: number;
     last_used_at: number | null;
+    folder_id: string | null;
+    folder_label: string | null;
+    folder_status: "ok" | "trashed" | "deleted";
 }
 export interface WebDavSettings {
     /** False in the public demo. */
@@ -497,10 +500,18 @@ export const api = {
             { method: "PATCH" },
         ),
     /** The only answer that ever contains the password. */
-    createAppPassword: (name: string, readOnly: boolean) =>
+    createAppPassword: (
+        name: string,
+        readOnly: boolean,
+        folderId?: string | null,
+    ) =>
         request<WebDavSettings & { password: string }>(
             "/api/v1/settings/webdav/passwords",
-            { name, read_only: readOnly },
+            {
+                name,
+                read_only: readOnly,
+                ...(folderId ? { folder_id: folderId } : {}),
+            },
         ),
     revokeAppPassword: (id: string) =>
         request<WebDavSettings>(

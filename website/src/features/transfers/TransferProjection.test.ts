@@ -521,4 +521,41 @@ describe("TransferProjection", () => {
             ["finished", ["done-new", "done-old"]],
         ]);
     });
+
+    it("projects WebDAV attribution on active and completed rows", () => {
+        const named = transfer({
+            key: "dav-done",
+            state: "completed",
+            webdav: { passwordName: "Rclone" },
+            location: {
+                available: true,
+                folder_label: "Photos",
+                folder_path: "/photos",
+                display_path: "/Photos",
+            },
+        });
+        expect(
+            projectTransferRow(named, 10000, {
+                deviceStage: false,
+                hasOnLocate: true,
+            }).webdavLabel,
+        ).toBe("WebDAV · Rclone");
+        const legacy = transfer({
+            key: "dav-legacy",
+            state: "uploading",
+            webdav: { passwordName: null },
+        });
+        expect(
+            projectTransferRow(legacy, 10000, {
+                deviceStage: false,
+                hasOnLocate: false,
+            }).webdavLabel,
+        ).toBe("WebDAV");
+        expect(
+            projectTransferRow(transfer({ key: "plain" }), 10000, {
+                deviceStage: false,
+                hasOnLocate: false,
+            }).webdavLabel,
+        ).toBeNull();
+    });
 });

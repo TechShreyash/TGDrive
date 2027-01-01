@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@mantine/core";
-import { Bot, ChevronRight, Folder, FolderLock } from "lucide-react";
+import { Bot, FolderLock } from "lucide-react";
 import { api, errorMessage, type BotUploadSettings } from "../../shared/api";
-import { ErrorNotice, Modal, Spinner } from "../../shared/components";
-import InlineNewFolder, {
-    createdFolderCrumb,
-} from "../../shared/InlineNewFolder";
-import { itemPath, type DriveItem } from "../../shared/types";
+import { ErrorNotice, Spinner } from "../../shared/components";
 import {
     useManualRefresh,
     type RefreshNotice,
 } from "../../shared/useManualRefresh";
 import AllowedUsers from "./AllowedUsers";
+import FolderPicker from "./FolderPicker";
 import { CONNECTIONS_URL, mainBotSummary } from "./mainBot";
 import { SettingRow, SettingsCard, SettingSwitch } from "./SettingsCard";
 
@@ -258,147 +255,5 @@ export default function BotModeSettings({
                 )}
             </SettingsCard>
         </div>
-    );
-}
-
-function FolderPicker({
-    busy,
-    error,
-    onSave,
-    onClose,
-}: {
-    busy: boolean;
-    error: string;
-    onSave: (path: string) => Promise<void>;
-    onClose: () => void;
-}) {
-    const [trail, setTrail] = useState([{ path: "/", name: "My Files" }]);
-    const [folders, setFolders] = useState<DriveItem[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [loadError, setLoadError] = useState("");
-    const [retry, setRetry] = useState(0);
-    const path = trail[trail.length - 1]?.path ?? "/";
-    useEffect(() => {
-        const controller = new AbortController();
-        setLoading(true);
-        setLoadError("");
-        setFolders([]);
-        void api
-            .folders(path, controller.signal)
-            .then((result) => {
-                if (!controller.signal.aborted)
-                    setFolders(
-                        result.sort((a, b) => a.name.localeCompare(b.name)),
-                    );
-            })
-            .catch((cause) => {
-                if (!controller.signal.aborted)
-                    setLoadError(errorMessage(cause));
-            })
-            .finally(() => {
-                if (!controller.signal.aborted) setLoading(false);
-            });
-        return () => controller.abort();
-    }, [path, retry]);
-    return (
-        <Modal title="Choose bot import folder" onClose={onClose}>
-            <p className="muted">
-                Open a folder, then choose Use this folder. All bot imports will
-                go there.
-            </p>
-            <nav
-                className="move-breadcrumbs"
-                aria-label="Bot import folder breadcrumb"
-            >
-                {trail.map((crumb, index) => (
-                    <button
-                        type="button"
-                        key={crumb.path}
-                        className="text-button"
-                        disabled={busy}
-                        onClick={() => setTrail(trail.slice(0, index + 1))}
-                    >
-                        {index > 0 && (
-                            <ChevronRight size={13} aria-hidden="true" />
-                        )}
-                        {crumb.name}
-                    </button>
-                ))}
-            </nav>
-            <div className="folder-picker" aria-busy={loading}>
-                {loading ? (
-                    <p role="status">
-                        <Spinner /> Loading folders…
-                    </p>
-                ) : loadError ? (
-                    <>
-                        <ErrorNotice message={loadError} />
-                        <button
-                            type="button"
-                            className="text-button"
-                            onClick={() => setRetry(retry + 1)}
-                        >
-                            Try again
-                        </button>
-                    </>
-                ) : folders.length ? (
-                    folders.map((folder) => (
-                        <button
-                            type="button"
-                            key={folder.id}
-                            disabled={busy}
-                            onClick={() =>
-                                setTrail([
-                                    ...trail,
-                                    {
-                                        path: itemPath(folder),
-                                        name: folder.name,
-                                    },
-                                ])
-                            }
-                        >
-                            <Folder size={19} aria-hidden="true" />
-                            <span>{folder.name}</span>
-                            <ChevronRight size={16} aria-hidden="true" />
-                        </button>
-                    ))
-                ) : (
-                    <p className="muted">
-                        No subfolders here. You can use this folder.
-                    </p>
-                )}
-            </div>
-            {!loadError && (
-                <InlineNewFolder
-                    parentPath={path}
-                    disabled={busy || loading}
-                    onCreated={(created) =>
-                        setTrail((current) => [
-                            ...current,
-                            createdFolderCrumb(created),
-                        ])
-                    }
-                />
-            )}
-            <ErrorNotice message={error} />
-            <div className="dialog-actions">
-                <button
-                    type="button"
-                    className="secondary-button"
-                    disabled={busy}
-                    onClick={onClose}
-                >
-                    Cancel
-                </button>
-                <button
-                    type="button"
-                    className="primary-button"
-                    disabled={busy || loading || Boolean(loadError)}
-                    onClick={() => void onSave(path)}
-                >
-                    {busy ? "Saving…" : "Use this folder"}
-                </button>
-            </div>
-        </Modal>
     );
 }

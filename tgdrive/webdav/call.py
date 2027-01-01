@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from starlette.requests import Request
 
+from tgdrive.storage.store import ROOT_ID
 from tgdrive.webdav.passwords import AppPassword, WebDavAccess
 from tgdrive.webdav.xml import MAX_REQUEST_BYTES
 
@@ -40,6 +42,13 @@ class Call:
     # As the client sent them: its answers must repeat the same address.
     names: list[str]
     writes: bool = False
+    root_id: str = ROOT_ID
+    root_prefix: tuple[str, ...] = ()
+
+    def canonical_names(self, names: Sequence[str] | None = None) -> list[str]:
+        """Full drive path segments, combining the scoped root with client names."""
+        target = self.names if names is None else names
+        return [*self.root_prefix, *target]
 
     def check_access(self) -> None:
         """End a long request at once when its password is revoked."""

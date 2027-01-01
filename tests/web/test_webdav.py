@@ -108,27 +108,64 @@ class Drive:
         address = path if path.startswith("/dav") else "/dav/" + quote(path)
         return self.client.request(method, address, headers=headers, **options)
 
-    def list(self, path: str = "", depth: str = "1", body: str = "") -> list[Item]:
+    def list(
+        self,
+        path: str = "",
+        depth: str = "1",
+        body: str = "",
+        *,
+        password: str | None = None,
+    ) -> list[Item]:
         return items(
-            self.call("PROPFIND", path, headers={"Depth": depth}, content=body)
+            self.call(
+                "PROPFIND",
+                path,
+                headers={"Depth": depth},
+                content=body,
+                password=password,
+            )
         )
 
-    def names(self, path: str = "") -> list[str]:
+    def names(self, path: str = "", *, password: str | None = None) -> list[str]:
         """What a client sees in a folder, as decoded names."""
-        _, *found = self.list(path)
+        _, *found = self.list(path, password=password)
         return [unquote(item.href.rstrip("/").rsplit("/", 1)[-1]) for item in found]
 
     def size(self, path: str) -> int:
         [item] = self.list(path, "0")
         return int(item.props[D + "getcontentlength"])
 
-    def move(self, source: str, target: str, **headers: str) -> Response:
+    def move(
+        self,
+        source: str,
+        target: str,
+        *,
+        password: str | None = None,
+        **headers: str,
+    ) -> Response:
         address = "https://testserver/dav/" + quote(target)
-        return self.call("MOVE", source, headers={"Destination": address, **headers})
+        return self.call(
+            "MOVE",
+            source,
+            headers={"Destination": address, **headers},
+            password=password,
+        )
 
-    def copy(self, source: str, target: str, **headers: str) -> Response:
+    def copy(
+        self,
+        source: str,
+        target: str,
+        *,
+        password: str | None = None,
+        **headers: str,
+    ) -> Response:
         address = "https://testserver/dav/" + quote(target)
-        return self.call("COPY", source, headers={"Destination": address, **headers})
+        return self.call(
+            "COPY",
+            source,
+            headers={"Destination": address, **headers},
+            password=password,
+        )
 
     def run[T](self, action: Callable[[], Any]) -> Any:
         assert self.client.portal is not None
@@ -1496,3 +1533,144 @@ def test_the_sample_server_keeps_files_from_webdav() -> None:
         upload(b"second", 204)
         assert [name for name in sample.names() if name.startswith("a")] == ["a.txt"]
         assert sample.call("DELETE", "a.txt").status_code == 204
+
+
+# ----------------------------------------- folder-scoped passwords & attribution
+
+
+def test_folder_scoped_password_validates_and_jails_root(dav: Drive) -> None:
+    photos = dav.store.create_folder("/", "Photos")
+    dav.store.create_folder("/", "Secret")
+    dav.store.add_file("/" + photos["id"], "pic.jpg", 1, 5)
+    dav.store.add_file("/", "top.txt", 2, 3)
+
+    # Missing folder refused.
+    bad = dav.client.post(
+        "/api/v1/settings/webdav/passwords",
+        json={"name": "Bad", "folder_id": "missing-id"},
+    )
+    assert bad.status_code == 400
+    assert bad.json()["code"] == "WEBDAV_FOLDER_INVALID"
+
+    # Trashed folder refused.
+    trashed = dav.store.create_folder("/", "Old")
+    dav.store.set_trashed("/" + trashed["id"], True)
+    bad_trashed = dav.client.post(
+        "/api/v1/settings/webdav/passwords",
+        json={"name": "Old", "folder_id": trashed["id"]},
+    )
+    assert bad_trashed.status_code == 400
+    assert bad_trashed.json()["code"] == "WEBDAV_FOLDER_INVALID"
+
+    # Valid scoped password.
+    created = dav.client.post(
+        "/api/v1/settings/webdav/passwords",
+        json={"name": "Phone", "folder_id": photos["id"]},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    scoped = body["password"]
+    row = next(p for p in body["passwords"] if p["id"] == body["created"])
+    assert row["folder_id"] == photos["id"]
+    assert row["folder_label"] == "Photos"
+    assert row["folder_status"] == "ok"
+
+    # Jailed listing sees only Photos contents at /dav/.
+    assert dav.names(password=scoped) == ["pic.jpg"]
+    assert dav.call("GET", "top.txt", password=scoped).status_code == 404
+    assert dav.call("GET", "Secret", password=scoped).status_code == 404
+    assert dav.call("DELETE", "", password=scoped).status_code == 403
+
+    # Write, mkdir, move, copy inside scoped root.
+    assert dav.call("MKCOL", "2026", password=scoped).status_code == 201
+    assert (
+        dav.call("PUT", "2026/a.txt", content=b"hello", password=scoped).status_code
+        == 201
+    )
+    dav.finish()
+    assert dav.move("2026/a.txt", "2026/b.txt", password=scoped).status_code == 201
+    assert dav.copy("2026/b.txt", "2026/c.txt", password=scoped).status_code == 201
+    assert dav.call("GET", "2026/c.txt", password=scoped).content == b"hello"
+    assert dav.call("DELETE", "2026/c.txt", password=scoped).status_code == 204
+    # Whole-drive password sees the same files under /Photos/.
+    assert dav.call("GET", "Photos/2026/b.txt").content == b"hello"
+
+    # Scoped PROPFIND omits quota-used-bytes and keeps quota-available-bytes.
+    quota_req = (
+        '<D:propfind xmlns:D="DAV:"><D:prop>'
+        "<D:quota-used-bytes/><D:quota-available-bytes/>"
+        "</D:prop></D:propfind>"
+    )
+    answer = dav.call(
+        "PROPFIND", "", headers={"Depth": "0"}, content=quota_req, password=scoped
+    )
+    assert answer.status_code == 207
+    assert "quota-used-bytes" not in answer.text.split("<D:propstat>")[1]
+    assert f"<D:quota-available-bytes>{2**50}</D:quota-available-bytes>" in answer.text
+
+    # Rename keeps working because scope binds by ID.
+    dav.store.rename("/" + photos["id"], "Albums")
+    assert dav.names(password=scoped) == ["2026", "pic.jpg"]
+    refreshed = dav.client.get("/api/v1/settings/webdav").json()
+    row = next(p for p in refreshed["passwords"] if p["id"] == body["created"])
+    assert row["folder_label"] == "Albums"
+    assert row["folder_status"] == "ok"
+
+    # Trashing blocks access (including OPTIONS) and marks folder_status trashed.
+    dav.store.set_trashed("/" + photos["id"], True)
+    assert (
+        dav.call("PROPFIND", "", headers={"Depth": "0"}, password=scoped).status_code
+        == 403
+    )
+    assert dav.call("OPTIONS", "", password=scoped).status_code == 403
+    refreshed = dav.client.get("/api/v1/settings/webdav").json()
+    row = next(p for p in refreshed["passwords"] if p["id"] == body["created"])
+    assert row["folder_status"] == "trashed"
+
+    # Restoring restores access.
+    dav.store.set_trashed("/" + photos["id"], False)
+    assert dav.names(password=scoped) == ["2026", "pic.jpg"]
+
+
+def test_webdav_uploads_record_password_name_and_stay_searchable_after_revoke(
+    dav: Drive,
+) -> None:
+    created = dav.client.post(
+        "/api/v1/settings/webdav/passwords", json={"name": "Rclone Sync"}
+    )
+    assert created.status_code == 201
+    password_id = created.json()["created"]
+    password = created.json()["password"]
+
+    dav.hold()
+    assert (
+        dav.call("PUT", "note.txt", content=b"hi", password=password).status_code == 201
+    )
+    # Moving while pending preserves password_name.
+    assert dav.move("note.txt", "moved.txt", password=password).status_code == 201
+    jobs = dav.client.get("/api/v1/jobs").json()["jobs"]
+    assert any(
+        j.get("name") == "moved.txt"
+        and j.get("webdav") == {"password_name": "Rclone Sync"}
+        for j in jobs
+    )
+    dav.finish()
+
+    # Revoking the password keeps the snapshot name in Transfer history.
+    assert (
+        dav.client.delete(
+            f"/api/v1/settings/webdav/passwords/{password_id}"
+        ).status_code
+        == 200
+    )
+    for term in ("webdav", "rclone sync"):
+        history = dav.client.post(
+            "/api/v1/transfers/history/tasks",
+            json={"status": "all", "page": 1, "limit": 20, "q": term},
+        )
+        assert history.status_code == 200, history.text
+        assert any(
+            row.get("name") == "moved.txt"
+            and row.get("webdav") == {"password_name": "Rclone Sync"}
+            for row in history.json()["jobs"]
+        )

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
     hasNewWaitingUpload,
+    matchHistoryTasks,
     mergeHistory,
     visibleHistory,
     waitingUploadKeys,
@@ -343,4 +344,27 @@ it("filters whole folders instead of extracting matching children into duplicate
         state: "completed" as const,
     }));
     expect(mergeHistory([], finished, "completed")).toHaveLength(3);
+});
+
+it("matches webdav and app password name in transfer history search", () => {
+    const items = [
+        local({
+            key: "dav-1",
+            name: "photo.jpg",
+            webdav: { passwordName: "Rclone Backup" },
+        }),
+        local({
+            key: "dav-legacy",
+            name: "old.bin",
+            webdav: { passwordName: null },
+        }),
+        local({ key: "browser-1", name: "notes.txt" }),
+    ];
+    expect(matchHistoryTasks(items, "webdav").map((item) => item.key)).toEqual([
+        "dav-1",
+        "dav-legacy",
+    ]);
+    expect(matchHistoryTasks(items, "rclone").map((item) => item.key)).toEqual([
+        "dav-1",
+    ]);
 });

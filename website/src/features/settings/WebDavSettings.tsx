@@ -18,6 +18,7 @@ import {
 import { copyText } from "../../shared/clipboard";
 import { ErrorNotice, Modal, Spinner } from "../../shared/components";
 import { formatDate, formatTimestamp } from "../../shared/types";
+import FolderPicker from "./FolderPicker";
 import { SettingRow, SettingsCard, SettingSwitch } from "./SettingsCard";
 
 const GUIDE =
@@ -29,8 +30,18 @@ export function webDavAddress(origin = window.location.origin) {
     return origin + "/dav/";
 }
 
+export function passwordFolderText(password: AppPassword) {
+    if (password.folder_status === "trashed")
+        return "Folder in Trash (access blocked)";
+    if (password.folder_status === "deleted")
+        return "Folder deleted (access blocked)";
+    if (password.folder_id) return password.folder_label || "Selected folder";
+    return "Entire drive";
+}
+
 export function passwordDetails(password: AppPassword) {
     return [
+        passwordFolderText(password),
         password.read_only ? "Read-only" : "Read and change",
         `Created ${formatDate(password.created_at)}`,
         password.last_used_at
@@ -179,9 +190,15 @@ export default function WebDavSettings({
     const [name, setName] = useState("");
     const [nameError, setNameError] = useState("");
     const [readOnly, setReadOnly] = useState(false);
+    const [folder, setFolder] = useState<{ id: string | null; label: string }>({
+        id: null,
+        label: "Entire drive",
+    });
+    const [pickingFolder, setPickingFolder] = useState(false);
     const [created, setCreated] = useState<{
         name: string;
         password: string;
+        folderLabel: string | null;
     } | null>(null);
     const [revoking, setRevoking] = useState<AppPassword | null>(null);
     const [error, setError] = useState("");
@@ -238,10 +255,16 @@ export default function WebDavSettings({
             const { password, ...settings } = await api.createAppPassword(
                 wanted,
                 readOnly,
+                folder.id,
             );
-            setCreated({ name: wanted, password });
+            setCreated({
+                name: wanted,
+                password,
+                folderLabel: folder.id ? folder.label : null,
+            });
             setName("");
             setReadOnly(false);
+            setFolder({ id: null, label: "Entire drive" });
             return settings;
         }, "");
     };
@@ -411,6 +434,46 @@ export default function WebDavSettings({
                                     disabled={disabled}
                                     onChange={setReadOnly}
                                 />
+                                <SettingRow
+                                    label="Folder"
+                                    description={
+                                        folder.id
+                                            ? `Only ${folder.label} and its subfolders will be visible as /dav/.`
+                                            : "Access the entire drive."
+                                    }
+                                >
+                                    <div className="settings-inline-actions">
+                                        <span className="settings-value">
+                                            {folder.label}
+                                        </span>
+                                        {folder.id && (
+                                            <Button
+                                                type="button"
+                                                variant="subtle"
+                                                disabled={disabled}
+                                                onClick={() =>
+                                                    setFolder({
+                                                        id: null,
+                                                        label: "Entire drive",
+                                                    })
+                                                }
+                                            >
+                                                Entire drive
+                                            </Button>
+                                        )}
+                                        <Button
+                                            type="button"
+                                            variant="default"
+                                            className="secondary-button"
+                                            disabled={disabled}
+                                            onClick={() =>
+                                                setPickingFolder(true)
+                                            }
+                                        >
+                                            Choose folder
+                                        </Button>
+                                    </div>
+                                </SettingRow>
                                 <div className="settings-form-actions">
                                     <Button
                                         type="submit"
@@ -426,6 +489,28 @@ export default function WebDavSettings({
                         {aboutPasswords && feedback}
                     </SettingsCard>
                 )}
+            {pickingFolder && (
+                <FolderPicker
+                    title="Choose WebDAV folder"
+                    description="Open a folder, then choose Use this folder. This app password will only see that folder as /dav/."
+                    breadcrumbLabel="WebDAV folder breadcrumb"
+                    rootLabel="Entire drive"
+                    busy={busy}
+                    error=""
+                    onSave={(selectedPath, selectedLabel) => {
+                        const id =
+                            selectedPath === "/"
+                                ? null
+                                : selectedPath.replace(/^\/+/, "");
+                        setFolder({
+                            id,
+                            label: id ? selectedLabel : "Entire drive",
+                        });
+                        setPickingFolder(false);
+                    }}
+                    onClose={() => setPickingFolder(false)}
+                />
+            )}
             {created && (
                 <Modal
                     title="Copy your app password"
@@ -434,9 +519,12 @@ export default function WebDavSettings({
                     initialFocus="#webdav-password-done"
                 >
                     <p className="muted">
-                        Enter this in the program on “{created.name}”. TGDrive
-                        shows the password only once. If you lose it, revoke it
-                        and create another.
+                        Enter this in the program on “{created.name}”.
+                        {created.folderLabel
+                            ? ` It opens only “${created.folderLabel}” as /dav/.`
+                            : ""}{" "}
+                        TGDrive shows the password only once. If you lose it,
+                        revoke it and create another.
                     </p>
                     <CopyField label="Address" value={webDavAddress()} />
                     <CopyField label="User name" value={WEBDAV_USER} />

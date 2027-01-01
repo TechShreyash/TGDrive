@@ -69,6 +69,7 @@ class TaskHistoryIndex:
             "archive_task": identity,
             "search_name": item["name"],
             "archive_folder_name": item["folder_name"],
+            "archive_source_text": item["source_text"],
         }
         task_update = UpdateOne(
             {"_id": f"{generation}:{identity}"},
@@ -126,6 +127,7 @@ class TaskHistoryIndex:
                         "summary.status": 1,
                         "summary.created_at": 1,
                         "summary.folder_upload": 1,
+                        "summary.webdav": 1,
                     },
                     session=session,
                 )
@@ -426,7 +428,13 @@ class TaskHistoryIndex:
     @staticmethod
     def _search(term):
         literal = {"$regex": re.escape(term)}
-        return {"$or": [{"search_name": literal}, {"archive_folder_name": literal}]}
+        return {
+            "$or": [
+                {"search_name": literal},
+                {"archive_folder_name": literal},
+                {"archive_source_text": literal},
+            ]
+        }
 
     def _search_tasks(self, filters, term, generation):
         return [

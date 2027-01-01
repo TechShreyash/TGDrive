@@ -212,7 +212,7 @@ the owner password. [What happens to running work](architecture.md#connection-ma
 | `PATCH /api/v1/settings/bot-mode/allowed-users/{user_id}` | Change an Allowed User's nickname: optional `name` | Returns the settings. `404` if they are no longer allowed; it never adds anyone |
 | `DELETE /api/v1/settings/bot-mode/allowed-users/{user_id}` | Remove an Allowed User and stop their queued imports | Returns the settings; repeating it is harmless |
 | `GET`, `PATCH /api/v1/settings/webdav` | Whether [WebDAV](#webdav) is `enabled`, and its app `passwords` | `no-store`. Never returns a password. Demo visitors get `available: false` and no passwords |
-| `POST /api/v1/settings/webdav/passwords` | Create an app password: `name` up to 64 characters, optional `read_only` | `201` with the settings, its ID as `created` and the `password`, only this once. `409 WEBDAV_PASSWORD_LIMIT` above 20 |
+| `POST /api/v1/settings/webdav/passwords` | Create an app password: `name` up to 64 characters, optional `read_only` and `folder_id` | `201` with the settings, its ID as `created` and the `password`, only this once. `400 WEBDAV_FOLDER_INVALID` for missing/trashed folder. `409 WEBDAV_PASSWORD_LIMIT` above 20 |
 | `DELETE /api/v1/settings/webdav/passwords/{password_id}` | Revoke an app password at once, also for running requests | Returns the settings. `404 WEBDAV_PASSWORD_NOT_FOUND` |
 | `POST /api/v1/settings/premium-login/start` | `expected_revision`, `phone`, `label` | Returns `challenge_id`; FloodWait sets `Retry-After` |
 | `POST /api/v1/settings/premium-login/verify` | `challenge_id` plus `code` or `password` | `410 TELEGRAM_LOGIN_EXPIRED` |

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Annotated, Any
@@ -13,6 +14,8 @@ from starlette.routing import Mount, Route
 from tgdrive.core.security import SessionManager
 from tgdrive.observability.log_descriptions import SystemOperation
 from tgdrive.observability.owner_logs_api import log_operation
+from tgdrive.settings.managed_settings import SettingsProblem
+from tgdrive.storage.store import ROOT_ID
 from tgdrive.web.context import AppWebContext
 from tgdrive.web.demo_access import is_demo_restricted
 from tgdrive.web.file_delivery import FileDeliveryService
@@ -33,6 +36,7 @@ class NewAppPassword(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: str = Field(min_length=1, max_length=64)
     read_only: bool = False
+    folder_id: str | None = Field(default=None, min_length=1, max_length=128)
 
     @field_validator("name")
     @classmethod
@@ -41,6 +45,16 @@ class NewAppPassword(BaseModel):
         if not value or not value.isprintable():
             raise ValueError("Give the app password a name")
         return value
+
+    @field_validator("folder_id")
+    @classmethod
+    def normalize_folder(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().strip("/")
+        if not cleaned or cleaned == ROOT_ID:
+            return None
+        return cleaned
 
 
 def register_webdav(
@@ -94,24 +108,59 @@ def _register_settings(
     def logged(operation: SystemOperation) -> list:
         return [admin, Depends(log_operation(operation), scope="function")]
 
+    async def enriched_snapshot(request: Request) -> dict[str, Any]:
+        shown = await access.snapshot()
+        passwords = shown["passwords"]
+        if not passwords:
+            return shown
+        store = context.store(request)
+
+        def describe_folders() -> list[dict[str, Any]]:
+            enriched: list[dict[str, Any]] = []
+            for row in passwords:
+                folder_id = row.get("folder_id")
+                if not folder_id:
+                    enriched.append(
+                        row
+                        | {
+                            "folder_id": None,
+                            "folder_label": "Entire drive",
+                            "folder_status": "ok",
+                        }
+                    )
+                    continue
+                status, parts = store.folder_scope(folder_id)
+                label = " / ".join(parts) if parts else None
+                enriched.append(
+                    row
+                    | {
+                        "folder_id": folder_id,
+                        "folder_label": label,
+                        "folder_status": status,
+                    }
+                )
+            return enriched
+
+        return shown | {"passwords": await asyncio.to_thread(describe_folders)}
+
     @app.get(_SETTINGS, dependencies=[admin])
     async def webdav_settings(
         request: Request, response: Response
     ) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
-        shown = await access.snapshot()
         if is_demo_restricted(request):
+            shown = await access.snapshot()
             # Only the owner of a demo connects. Visitors see no password names.
             return shown | {"available": False, "passwords": []}
-        return shown
+        return await enriched_snapshot(request)
 
     @app.patch(_SETTINGS, dependencies=logged(SystemOperation.WEBDAV_SETTINGS))
     async def change_webdav(
-        change: WebDavChange, response: Response
+        change: WebDavChange, request: Request, response: Response
     ) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
         await access.set_enabled(change.enabled)
-        return await access.snapshot()
+        return await enriched_snapshot(request)
 
     @app.post(
         _SETTINGS + "/passwords",
@@ -119,11 +168,26 @@ def _register_settings(
         status_code=201,
     )
     async def create_app_password(
-        wanted: NewAppPassword, response: Response
+        wanted: NewAppPassword, request: Request, response: Response
     ) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
-        row, password = await access.create(wanted.name, read_only=wanted.read_only)
-        return await access.snapshot() | {"created": row.id, "password": password}
+        folder_id = wanted.folder_id
+        if folder_id is not None:
+            store = context.store(request)
+            status, _parts = await asyncio.to_thread(store.folder_scope, folder_id)
+            if status != "ok":
+                raise SettingsProblem(
+                    "Choose an existing folder that is not in Trash.",
+                    code="WEBDAV_FOLDER_INVALID",
+                    status=400,
+                )
+        row, password = await access.create(
+            wanted.name, read_only=wanted.read_only, folder_id=folder_id
+        )
+        return await enriched_snapshot(request) | {
+            "created": row.id,
+            "password": password,
+        }
 
     @app.delete(
         _SETTINGS + "/passwords/{password_id}",
@@ -131,9 +195,9 @@ def _register_settings(
     )
     async def revoke_app_password(
         password_id: Annotated[str, Path(max_length=64)],
-        _request: Request,
+        request: Request,
         response: Response,
     ) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
         await access.revoke(password_id)
-        return await access.snapshot()
+        return await enriched_snapshot(request)

@@ -109,10 +109,12 @@ class DriveView:
         self.pending = pending
         self.empty = empty
 
-    async def find(self, names: list[str]) -> Place:
+    async def find(self, names: list[str], *, root_id: str = ROOT_ID) -> Place:
         while True:
             token = self.store.change_token
-            place = await asyncio.to_thread(self.store.find_named, names)
+            place = await asyncio.to_thread(
+                self.store.find_named, names, root_id=root_id
+            )
             result = self._with_overlay(place, names[-1] if names else "")
             if not self._outdated(result, token):
                 return result

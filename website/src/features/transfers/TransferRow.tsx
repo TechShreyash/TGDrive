@@ -429,6 +429,11 @@ function RowStatus({
                         : "Waiting for server confirmation. You can keep browsing."}
                 </span>
             )}
+            {row.webdavLabel && (
+                <span className="transfer-source" title={row.webdavLabel}>
+                    {row.webdavLabel}
+                </span>
+            )}
             {row.folder && (
                 <span className="transfer-location" title={row.folder.title}>
                     {row.folder.label}

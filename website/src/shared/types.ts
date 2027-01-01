@@ -140,6 +140,7 @@ export interface Job {
     /** Offered while a multi-file torrent waits for the owner to choose files. */
     torrent_choice?: { path: string; size: number }[];
     location?: TransferLocation;
+    webdav?: { password_name?: string | null };
     id: string;
     status: string;
     phase: string;

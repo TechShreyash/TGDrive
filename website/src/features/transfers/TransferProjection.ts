@@ -666,6 +666,11 @@ export function projectTransferRow(
           : item.phase;
     const recordedAt = item.finishedAt || item.createdAt;
     const validRecordedAt = isValidTimestampMs(recordedAt);
+    const webdavLabel = item.webdav
+        ? item.webdav.passwordName
+            ? "WebDAV · " + item.webdav.passwordName
+            : "WebDAV"
+        : null;
     return {
         canRetry,
         canCancel: canCancelRow(item),
@@ -678,6 +683,7 @@ export function projectTransferRow(
         reviewJobId: item.botIntakeReviewRequired ? item.jobId : undefined,
         interruptionHelp: transferInterruptionHelp(item),
         folder,
+        webdavLabel,
         phase,
         fileCounts: archiveFileCounts(item),
         waitsToRetry: stage.waitReason === "retry_backoff",
@@ -1157,6 +1163,13 @@ export function fromJob(job: Job, previousKind?: string): Partial<Transfer> {
               }
             : {}),
         ...(job.location ? { location: job.location } : {}),
+        ...(job.webdav
+            ? {
+                  webdav: {
+                      passwordName: job.webdav.password_name || null,
+                  },
+              }
+            : {}),
         ...(previousKind === "remote" || previousKind === "torrent"
             ? { kind: previousKind }
             : job.kind

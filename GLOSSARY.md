@@ -106,3 +106,9 @@ _Avoid_: Bot upload, bot intake, bot-mode upload
 **Temporary Copy**:
 A short-lived unencrypted copy of a **Bot Import**'s source file, posted in the storage channel so several Telegram accounts can read it.
 _Avoid_: Intake copy, relay copy, staged copy
+
+## WebDAV
+
+**App Password**:
+A revocable credential for WebDAV access with a name, a read-only setting, and an optional single-folder scope mounted as `/dav/`.
+_Avoid_: WebDAV user, WebDAV token

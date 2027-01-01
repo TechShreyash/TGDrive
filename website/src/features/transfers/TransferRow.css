@@ -176,7 +176,12 @@
 }
 /* The stage stays readable while a longer text gives way. */
 .transfer-row-status
-    > :is(.transfer-location, .transfer-batch-location, .transfer-source-wait) {
+    > :is(
+        .transfer-location,
+        .transfer-batch-location,
+        .transfer-source,
+        .transfer-source-wait
+    ) {
     flex-shrink: 1000;
 }
 .transfer-row-status > .transfer-batch-failed {

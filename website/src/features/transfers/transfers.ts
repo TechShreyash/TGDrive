@@ -115,6 +115,7 @@ export interface Transfer {
     sentElsewhere?: boolean;
     remoteRequestId?: string;
     kind?: string;
+    webdav?: { passwordName: string | null };
     error?: string;
     file?: File;
     controller?: AbortController;

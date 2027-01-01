@@ -14,6 +14,9 @@ const laptop: AppPassword = {
     read_only: false,
     created_at: 1_790_000_000,
     last_used_at: null,
+    folder_id: null,
+    folder_label: "Entire drive",
+    folder_status: "ok",
 };
 
 beforeEach(() => vi.stubGlobal("window", new EventTarget()));
@@ -26,17 +29,37 @@ describe("WebDAV settings", () => {
         );
     });
 
-    it("tells what a password may do and whether it is used", () => {
+    it("tells what a password may do, where it points, and whether it is used", () => {
         expect(passwordDetails(laptop)).toMatch(
-            /^Read and change · Created .*2026 · Never used$/,
+            /^Entire drive · Read and change · Created .*2026 · Never used$/,
         );
         expect(
             passwordDetails({
                 ...laptop,
                 read_only: true,
                 last_used_at: 1_790_086_400,
+                folder_id: "folder-1",
+                folder_label: "Photos / 2026",
             }),
-        ).toMatch(/^Read-only · Created .* · Last used .*2026/);
+        ).toMatch(
+            /^Photos \/ 2026 · Read-only · Created .* · Last used .*2026/,
+        );
+        expect(
+            passwordDetails({
+                ...laptop,
+                folder_id: "folder-1",
+                folder_label: "Photos",
+                folder_status: "trashed",
+            }),
+        ).toMatch(/^Folder in Trash \(access blocked\) · Read and change/);
+        expect(
+            passwordDetails({
+                ...laptop,
+                folder_id: "folder-1",
+                folder_label: null,
+                folder_status: "deleted",
+            }),
+        ).toMatch(/^Folder deleted \(access blocked\) · Read and change/);
     });
 
     it("names the password that a button revokes", () => {
@@ -73,6 +96,7 @@ describe("WebDAV settings", () => {
         vi.stubGlobal("fetch", fetcher);
         await api.saveWebDavSettings(true);
         await api.createAppPassword("Laptop", true);
+        await api.createAppPassword("Photos sync", false, "folder-photos");
         await api.revokeAppPassword("a/1");
         const calls = fetcher.mock.calls as unknown as [string, RequestInit][];
         expect(
@@ -83,6 +107,11 @@ describe("WebDAV settings", () => {
                 "POST",
                 "/api/v1/settings/webdav/passwords",
                 '{"name":"Laptop","read_only":true}',
+            ],
+            [
+                "POST",
+                "/api/v1/settings/webdav/passwords",
+                '{"name":"Photos sync","read_only":false,"folder_id":"folder-photos"}',
             ],
             ["DELETE", "/api/v1/settings/webdav/passwords/a%2F1", undefined],
         ]);
