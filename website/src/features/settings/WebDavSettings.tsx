@@ -427,6 +427,43 @@ export default function WebDavSettings({
                                         }}
                                     />
                                 </SettingRow>
+                                <SettingRow
+                                    label="Folder"
+                                    description={
+                                        folder.id
+                                            ? `${folder.label} · mounted as /dav/`
+                                            : "Entire drive"
+                                    }
+                                    className="settings-row-buttons"
+                                >
+                                    {folder.id && (
+                                        <Button
+                                            type="button"
+                                            variant="subtle"
+                                            className="text-button"
+                                            disabled={disabled}
+                                            onClick={() =>
+                                                setFolder({
+                                                    id: null,
+                                                    label: "Entire drive",
+                                                })
+                                            }
+                                        >
+                                            Entire drive
+                                        </Button>
+                                    )}
+                                    <Button
+                                        type="button"
+                                        variant="default"
+                                        className="secondary-button"
+                                        disabled={disabled}
+                                        onClick={() => setPickingFolder(true)}
+                                    >
+                                        {folder.id
+                                            ? "Change folder"
+                                            : "Choose folder"}
+                                    </Button>
+                                </SettingRow>
                                 <SettingSwitch
                                     label="Read-only"
                                     description="Can open and copy files, but not change them."
@@ -434,46 +471,6 @@ export default function WebDavSettings({
                                     disabled={disabled}
                                     onChange={setReadOnly}
                                 />
-                                <SettingRow
-                                    label="Folder"
-                                    description={
-                                        folder.id
-                                            ? `Only ${folder.label} and its subfolders will be visible as /dav/.`
-                                            : "Access the entire drive."
-                                    }
-                                >
-                                    <div className="settings-inline-actions">
-                                        <span className="settings-value">
-                                            {folder.label}
-                                        </span>
-                                        {folder.id && (
-                                            <Button
-                                                type="button"
-                                                variant="subtle"
-                                                disabled={disabled}
-                                                onClick={() =>
-                                                    setFolder({
-                                                        id: null,
-                                                        label: "Entire drive",
-                                                    })
-                                                }
-                                            >
-                                                Entire drive
-                                            </Button>
-                                        )}
-                                        <Button
-                                            type="button"
-                                            variant="default"
-                                            className="secondary-button"
-                                            disabled={disabled}
-                                            onClick={() =>
-                                                setPickingFolder(true)
-                                            }
-                                        >
-                                            Choose folder
-                                        </Button>
-                                    </div>
-                                </SettingRow>
                                 <div className="settings-form-actions">
                                     <Button
                                         type="submit"
